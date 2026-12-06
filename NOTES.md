@@ -90,7 +90,7 @@ The staggered variant (~50% sparse endorsement coverage + camouflage endorsement
 
 Per `AGENTS.md`, SwarmSec is strictly advisory and never automates containment. Every CLI command (`query`, `feed`, `submit`, `feedback`), Rich terminal dashboard screen, webhook payload, and React web dashboard banner displays the mandatory advisory disclaimer.
 
-The React/Vite web dashboard (`dashboard/`) adds real-time WebSocket streaming (`/feed/stream`) with HTTP polling fallback, CEF export, Threat Hunting DSL filtering, live STIX publishing/endorsement, and an interactive D3 **P2P Network Topology & CTI Endorsement Graph** (`/analytics/topology`).
+The interactive desktop UI now lives in [desktop/](desktop/) (an Electron + React + TypeScript application using encrypted, invite-pinned `wss://` LAN signaling, DTLS WebRTC data channels, embedded `sql.js` persistence, signed STIX 2.1 Indicator/Sighting/Opinion messages, and an interactive D3 network mesh). The legacy browser-only web dashboard and Python shell orchestrators were retired to keep a single installable desktop demo.
 
 ## Sprint 6
 
@@ -115,4 +115,4 @@ Run via `python -m swarmsec.evaluation.report` (or `swarmsec-eval`), comparing *
 1. **Full Registrar 2-of-3 Signature Verification**: Peers verify both 2-of-3 issuance signatures (with duplicate-signature threshold-bypass protection) and 2-of-3 signed revocation updates.
 2. **Replay Prevention & Per-Node Isolation**: Persistent SQLite `seen_messages` + `seq_nums` databases with per-node environment paths (`SWARMSEC_NODE_STATE_DB`, `SWARMSEC_REPLAY_DB`).
 3. **Valid RFC 3339 Timestamps**: Centralized UTC formatting/parsing (`swarmsec.crypto.timeutil`) fixing malformed `+00:00Z` timestamps so vesting and burst-velocity scoring execute reliably.
-4. **Multi-Host LAN Support**: Root CA preservation, LAN IP SAN generation, dynamic peer registration (`/peers/register`), startup history sync (`/messages`), and `join_swarm.sh`.
+4. **Multi-Host LAN Support**: Replaced the legacy Python shell demo scripts (`join_swarm.sh`, `run_everything.sh`, `dashboard/`) with the unified installable Electron desktop application in [desktop/](desktop/) and physical two-laptop runbook in [docs/TWO_LAPTOP_LAN_TEST.md](docs/TWO_LAPTOP_LAN_TEST.md).
