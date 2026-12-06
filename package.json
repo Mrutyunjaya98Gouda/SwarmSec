@@ -1,0 +1,105 @@
+{
+  "name": "swarmsec-desktop",
+  "version": "0.2.0",
+  "description": "SwarmSec — Real-time multi-laptop LAN threat-intelligence sharing desktop application",
+  "license": "MIT",
+  "main": "desktop/dist-electron/main/index.cjs",
+  "bin": {
+    "swarmsec": "./bin/swarmsec.cjs"
+  },
+  "files": [
+    "bin/",
+    "desktop/dist/",
+    "desktop/dist-electron/",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "dev:renderer": "vite --config desktop/vite.config.ts",
+    "build:renderer": "vite build --config desktop/vite.config.ts",
+    "build:main": "esbuild desktop/main/index.ts desktop/main/preload.ts --bundle --platform=node --format=cjs --outdir=desktop/dist-electron/main --out-extension:.js=.cjs --external:electron --external:sql.js --sourcemap",
+    "build": "npm run build:main && npm run build:renderer",
+    "start": "npm run build && node bin/swarmsec.cjs",
+    "start:built": "node bin/swarmsec.cjs",
+    "typecheck": "tsc -p desktop/tsconfig.json --noEmit && tsc -p desktop/tsconfig.main.json --noEmit",
+    "lint": "eslint --config desktop/eslint.config.js desktop/shared desktop/main desktop/renderer/src desktop/tests --max-warnings=0",
+    "test": "vitest run --config desktop/vitest.config.ts",
+    "test:watch": "vitest --config desktop/vitest.config.ts",
+    "pack:dir": "npm run build && electron-builder --dir",
+    "pack:linux": "npm run build && electron-builder --linux AppImage",
+    "pack:win": "npm run build && electron-builder --win nsis",
+    "pack:mac": "npm run build && electron-builder --mac dmg"
+  },
+  "dependencies": {
+    "@fontsource/inter": "^5.2.5",
+    "@fontsource/jetbrains-mono": "^5.2.5",
+    "@radix-ui/react-dialog": "^1.1.14",
+    "@radix-ui/react-select": "^2.2.5",
+    "@radix-ui/react-slot": "^1.2.3",
+    "@radix-ui/react-switch": "^1.2.5",
+    "@radix-ui/react-tabs": "^1.1.12",
+    "@radix-ui/react-tooltip": "^1.2.7",
+    "canonicalize": "^2.0.0",
+    "class-variance-authority": "^0.7.1",
+    "clsx": "^2.1.1",
+    "d3": "^7.9.0",
+    "electron": "^35.2.1",
+    "lucide-react": "^0.511.0",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0",
+    "sql.js": "^1.13.0",
+    "tailwind-merge": "^3.3.0",
+    "ws": "^8.18.2",
+    "zod": "^3.25.0"
+  },
+  "devDependencies": {
+    "@eslint/js": "^9.26.0",
+    "@testing-library/jest-dom": "^6.6.3",
+    "@testing-library/react": "^16.3.0",
+    "@testing-library/user-event": "^14.6.1",
+    "@types/d3": "^7.4.3",
+    "@types/node": "^22.15.0",
+    "@types/react": "^19.1.4",
+    "@types/react-dom": "^19.1.4",
+    "@types/sql.js": "^1.4.9",
+    "@types/ws": "^8.18.1",
+    "@vitejs/plugin-react": "^4.5.0",
+    "autoprefixer": "^10.4.21",
+    "electron-builder": "^26.0.12",
+    "esbuild": "^0.25.4",
+    "eslint": "^9.26.0",
+    "eslint-plugin-react-hooks": "^5.2.0",
+    "globals": "^16.1.0",
+    "jsdom": "^26.1.0",
+    "postcss": "^8.5.3",
+    "tailwindcss": "^3.4.17",
+    "typescript": "^5.8.3",
+    "typescript-eslint": "^8.32.1",
+    "vite": "^6.3.5",
+    "vitest": "^3.1.4"
+  },
+  "build": {
+    "appId": "org.swarmsec.desktop",
+    "productName": "SwarmSec",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "desktop/dist/**/*",
+      "desktop/dist-electron/**/*",
+      "node_modules/sql.js/dist/sql-wasm.wasm",
+      "package.json"
+    ],
+    "linux": {
+      "target": ["AppImage", "dir"],
+      "category": "Network"
+    },
+    "mac": {
+      "target": ["dmg", "dir"],
+      "category": "public.app-category.developer-tools"
+    },
+    "win": {
+      "target": ["nsis", "dir"]
+    }
+  }
+}

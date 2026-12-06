@@ -1,0 +1,140 @@
+/**
+ * Typed transport adapter interface, connection lifecycle state, and IPC bridge contract.
+ *
+ * Networking details are isolated behind TransportAdapter so UI components only
+ * consume verified, typed state transitions.
+ */
+
+import type { LocalIdentitySummary } from "./identity";
+import type { PeerRole, SessionPeer, SignalingMessage } from "./protocol";
+import type { CreateOpinionInput, CreateReportInput, SignedThreatMessage } from "./reports";
+import type { TrustThresholds } from "./trust";
+
+export type ConnectionState =
+  | "idle"
+  | "hosting"
+  | "connecting"
+  | "connected"
+  | "reconnecting"
+  | "disconnected"
+  | "error";
+
+export type TopologyMode = "none" | "direct" | "hybrid" | "relay";
+export type LinkMode = "direct" | "relayed";
+export type SessionMode = "real" | "simulation";
+
+export interface PeerLink {
+  id: string;
+  sourcePeerId: string;
+  targetPeerId: string;
+  mode: LinkMode;
+  establishedAt: string;
+}
+
+export interface ActivityEvent {
+  id: string;
+  timestamp: string;
+  kind:
+    | "session_started"
+    | "session_stopped"
+    | "peer_joined"
+    | "peer_left"
+    | "link_established"
+    | "link_closed"
+    | "report_shared"
+    | "report_received"
+    | "opinion_received"
+    | "connection_changed"
+    | "warning"
+    | "error";
+  message: string;
+  peerId?: string;
+}
+
+export interface HostSessionInfo {
+  sessionId: string;
+  port: number;
+  lanAddresses: string[];
+  inviteCode: string;
+  inviteExpiresAt: string;
+  hostPeerId: string;
+}
+
+export interface JoinSessionParams {
+  hostAddress: string;
+  inviteCode: string;
+}
+
+export interface AppSettings {
+  defaultPort: number;
+  inviteTtlMinutes: number;
+  retentionDays: number;
+  thresholds: TrustThresholds;
+}
+
+export interface StoredThreatRecord {
+  message: SignedThreatMessage;
+  signatureValid: boolean;
+  receivedAt: string;
+  transportMode: LinkMode | "local" | "simulation";
+}
+
+export interface DatabaseStatus {
+  dbPath: string;
+  schemaVersion: number;
+  reportCount: number;
+  opinionCount: number;
+  recoveredFromCorruption: boolean;
+}
+
+export type TransportEvent =
+  | { type: "connection_state_changed"; state: ConnectionState; detail?: string }
+  | { type: "peer_discovered"; peer: SessionPeer }
+  | { type: "peer_connected"; peer: SessionPeer }
+  | { type: "peer_disconnected"; peerId: string; reason: string }
+  | { type: "link_established"; link: PeerLink }
+  | { type: "link_closed"; linkId: string }
+  | { type: "threat_message_received"; message: SignedThreatMessage; mode: LinkMode };
+
+export interface TransportAdapter {
+  readonly mode: SessionMode;
+  onEvent(listener: (event: TransportEvent) => void): () => void;
+  sendThreatMessage(message: SignedThreatMessage): Promise<{ sentDirect: number; sentRelayed: number }>;
+  disconnect(): Promise<void>;
+}
+
+/**
+ * Narrow, typed Preload Bridge API exposed via contextBridge.exposeInMainWorld("swarmsec").
+ * Private keys and raw sockets NEVER cross this boundary.
+ */
+export interface SwarmSecBridgeAPI {
+  getIdentity(): Promise<LocalIdentitySummary>;
+  rotateIdentity(): Promise<LocalIdentitySummary>;
+  getSettings(): Promise<AppSettings>;
+  updateSettings(patch: Partial<AppSettings>): Promise<AppSettings>;
+  getDatabaseStatus(): Promise<DatabaseStatus>;
+  listStoredMessages(): Promise<StoredThreatRecord[]>;
+  wipeLocalData(options: { rotateKeys?: boolean }): Promise<DatabaseStatus>;
+
+  // Host & Join LAN session controls
+  startHost(options: { port: number; inviteTtlMinutes: number }): Promise<HostSessionInfo>;
+  rotateInvite(options: { inviteTtlMinutes: number }): Promise<{ inviteCode: string; inviteExpiresAt: string }>;
+  revokeInvite(): Promise<{ revoked: true }>;
+  stopHost(): Promise<void>;
+  joinSession(params: JoinSessionParams): Promise<{ sessionId: string; hostPeerId: string; peers: SessionPeer[]; maxDirectMeshPeers: number }>;
+  leaveSession(): Promise<void>;
+  reconnectSession(): Promise<{ sessionId: string; hostPeerId: string; peers: SessionPeer[]; maxDirectMeshPeers: number }>;
+
+  // Signaling pass-through for renderer WebRTC RTCPeerConnection negotiation
+  sendSignaling(message: SignalingMessage): Promise<void>;
+  onSignalingMessage(listener: (message: SignalingMessage) => void): () => void;
+  onSessionState(listener: (payload: { state: ConnectionState; detail?: string; role?: PeerRole }) => void): () => void;
+
+  // Cryptographic signing & verification (private key stays strictly in Main Process)
+  createSignedReport(input: CreateReportInput): Promise<SignedThreatMessage>;
+  createSignedOpinion(input: CreateOpinionInput): Promise<SignedThreatMessage>;
+  verifyAndStoreMessage(
+    message: SignedThreatMessage,
+    transportMode: LinkMode | "local" | "simulation"
+  ): Promise<StoredThreatRecord>;
+}

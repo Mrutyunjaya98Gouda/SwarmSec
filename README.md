@@ -1,127 +1,141 @@
 # SwarmSec
 
-**Permissioned Peer-to-Peer Cyber Threat Intelligence (CTI) Exchange**
+**Real-Time, Multi-Laptop Pseudonymous CTI Mesh with Local Corroboration Scoring**
 
-A production-grade, decentralized CTI platform where a central registrar verifies organizations and issues signed pseudonymous credentials. Participants exchange signed STIX 2.1 sightings, and each receiver computes an explainable, local, correlation-aware trust ranking.
+SwarmSec is a decentralized, pseudonymous threat-intelligence sharing desktop application built with **Electron, React, TypeScript, D3, WebSockets, WebRTC Data Channels, and SQLite**. Multiple laptops on a shared Wi-Fi/LAN can host or join an authenticated session, observe real peer joins and departures on a live mesh, exchange Ed25519-signed STIX-aligned threat reports, and compute deterministic, explainable local corroboration scores — with **no blockchain, no staking, no blind signatures, and no hidden telemetry**.
 
----
-
-## Features
-
-- 🔐 **Centralized Identity Plane**: A single registrar verifies organizations and issues 2-of-3 Ed25519-signed pseudonymous credentials.
-- 🌐 **Decentralized Data-Sharing**: Nodes gossip signed STIX 2.1 sightings & opinions over Mutual TLS (mTLS) push-gossip with startup history sync.
-- 🧮 **Local Corroboration Scoring**: Deterministic, fixed-parameter local corroboration scoring and trust ranking (never randomized, never an ensemble).
-- 🛡️ **Credentialed Collusion Resistance**: Correlated-evidence down-weighting for mutually-endorsing clusters, plus vesting and burst-velocity scaling.
-- 📄 **Transparency Log**: Public, RFC 8785 canonicalized, hash-chained append-only log with Merkle inclusion proofs.
-- 📊 **Real-Time Analytics & Topology**: Live Rich terminal dashboard (`swarmsec dashboard`) and interactive React/Vite web dashboard with a D3 P2P Network Topology Graph.
+> [!IMPORTANT]
+> **Advisory Only:** SwarmSec computes local corroboration scores and trust rankings for human analysts. It never automates firewall or EDR block/allow decisions.
 
 ---
 
-## Technology Stack
+> [!WARNING]
+> **Status: implemented desktop PILOT with local multi-process verification — NOT production-ready and NOT yet verified on physical laptops.**
+> - The LAN signaling/relay channel is plain `ws://` — **not encrypted**. Ed25519 signatures prove origin/integrity only, not confidentiality. Use **non-sensitive test data only**.
+> - See [docs/DESKTOP_REMEDIATION_PLAN.md](docs/DESKTOP_REMEDIATION_PLAN.md) for the open issues and the revised plan.
 
-- **Backend / CLI**: Python 3.11+
-- **API Framework**: FastAPI + Uvicorn
-- **CLI Framework**: Click + Rich
-- **Data Schemas**: Pydantic (STIX 2.1 constraints)
-- **Cryptography**: Ed25519 (`cryptography`), RFC 8785 JSON Canonicalization (`jcs`)
+## Networking Status (Truthful Scope)
+
+| Capability | Status | Evidence / Caveat |
+|---|---|---|
+| Host/join over WebSocket signaling + invite + Ed25519 challenge-response | Implemented | Verified only with 3 OS processes on `127.0.0.1` (`multiProcessLan.test.ts`). **Not verified across physical laptops, Wi-Fi routing, or firewalls.** |
+| Direct WebRTC mesh | Implemented in code | **No automated test establishes a real `RTCPeerConnection`.** Limit: 8 total participants **including the host** (28 channels). |
+| Host WebSocket relay fallback | Implemented in code | Unencrypted `ws://`. Limit: 32 total participants including the host. Relay path only exercised at the signaling level. |
+| Offline Simulation Mode | Implemented | Separate, labeled mode; never mixed with real sessions. |
+| Internet / cross-NAT | Not implemented | Needs public `wss://` signaling + STUN/TURN. |
+| npm package `swarmsec-desktop` | Name chosen; registry availability **not checked**; not published | `npm pack` produces a tarball. **`npm install -g` from the tarball in a clean environment has NOT been run.** |
+| Installers (AppImage/DMG/NSIS) | **Not built or smoke-tested** | `npm run build` only. Windows/macOS unverified. |
+| Private key at rest | Electron `safeStorage` when available; **file-`0600` fallback currently exists and is NOT encryption** — scheduled for removal (see plan). |
+| Trust scoring | TypeScript port of the Python model; **parity not yet proven** (no shared test vectors; entropy weights differ). |
+| STIX profile | Custom indicator/opinion payloads; **not yet aligned** to the AGENTS.md constrained STIX 2.1 profile. |
 
 ---
 
-## Installation
+## Installation & Launch
 
 ### Prerequisites
-- Python 3.11+
-- [pipx](https://pipx.pypa.io/stable/) (Recommended for global CLI installation)
+- **Node.js 20+** and **npm 10+**
 
-### Global Installation (Recommended)
-
-To install SwarmSec globally as a command-line tool without polluting your system Python:
-
+### Option 1 — Local Development & Launch
 ```bash
-# Clone the repository
 git clone https://github.com/Mrutyunjaya98Gouda/SwarmSec.git
 cd SwarmSec
-
-# Install globally using pipx
-pipx install .
+npm install
+npm run build
+npm start
 ```
 
-### Local Development Setup
+### Option 2 — Local Global CLI Installation (`swarmsec` command)
+Until `swarmsec-desktop` is published, a local tarball install is the intended path (**not yet verified in a clean environment**):
 
 ```bash
-# Create a virtual environment
-python -m venv .venv
-source .venv/bin/activate
+npm run build
+npm pack
+npm install -g ./swarmsec-desktop-0.2.0.tgz
+swarmsec
+```
 
-# Install dependencies
-pip install -r requirements.txt
-pip install -e .
+### Option 3 — Platform Desktop Installers (`electron-builder`)
+```bash
+npm run pack:linux   # AppImage (Linux)
+npm run pack:mac     # DMG (macOS)
+npm run pack:win     # NSIS Installer (Windows)
 ```
 
 ---
 
-## Usage
+## Multi-Laptop LAN Walkthrough
 
-Once installed, the `swarmsec` CLI is available globally.
+### 1. Host Laptop
+1. Launch `swarmsec` (or `npm start`).
+2. On **Start / Join**, choose a TCP port (default `9443`) and invite expiry (default `30` minutes), then click **Start LAN Host Session**.
+3. Copy the displayed **Host LAN Address** (e.g. `192.168.1.42:9443`) and **Session Invite Code** (`SWARM-XXXX-XXXX-XXXX-XXXX`).
+4. Open **Network Console** to view the live mesh.
 
-1. **Generate a pseudonym keypair**:
-   ```bash
-   swarmsec keygen --out ./keys/
-   ```
-2. **Start the registrar** (in a separate terminal):
-   ```bash
-   uvicorn swarmsec.registrar.app:app --port 8000
-   ```
-3. **Register with the registrar**:
-   ```bash
-   swarmsec register --registrar http://localhost:8000 --identity org-a --key ./keys/pubkey.pem
-   ```
-4. **Launch Live Dashboard**:
-   ```bash
-   swarmsec dashboard
-   ```
+### 2. Joining Laptop(s)
+1. Ensure the laptop is connected to the **same Wi-Fi / LAN** as the host.
+2. Launch `swarmsec` and open **Start / Join**.
+3. Under **Join a Network**, enter:
+   - **Host LAN Address:** `192.168.1.42:9443`
+   - **Session Invite Code:** `SWARM-XXXX-XXXX-XXXX-XXXX`
+4. Click **Authenticate & Join LAN Mesh**.
+   - Your laptop proves ownership of its local Ed25519 key by signing the host's challenge nonce.
+   - Both laptops immediately display the join notification, join pulse, updated peer count, and established Direct/Relayed link on the live mesh.
 
----
-
-## Deployment
-
-### Docker Deployment (Recommended)
-
-This project includes a Dockerfile and `docker-compose.yml` for multi-node deployment.
-
-1. **Build the Image**
-   ```bash
-   docker-compose build
-   ```
-
-2. **Run the Cluster**
-   ```bash
-   docker-compose up -d
-   ```
-   This will spin up the Registrar service and 3 independent peer nodes.
+### 3. Sharing & Corroborating Threat Intelligence
+1. Open the **Threat Intel** tab on any connected laptop.
+2. Create a typed indicator (`ipv4`, `ipv6`, `domain`, `url`, `sha256`), choose TLP (`CLEAR` or `GREEN` only), and click **Sign & Broadcast Report**.
+3. Connected peers verify the RFC 8785 canonical payload hash + Ed25519 signature in their Main Process, persist the record to local SQLite, and display the deterministic **Local Corroboration Score** with a line-by-line **"Why?"** explanation.
 
 ---
 
-## CI/CD Pipeline
+## Firewall & Port Requirements
 
-This project uses GitHub Actions for continuous integration:
-- **Build Verification**: Automatically sets up Python and installs dependencies.
-- **Tests**: Runs the comprehensive unit and integration test suite (`pytest`) on all PRs and pushes to main/sprint branches.
-
----
-
-## Documentation
-
-- [Design Document](docs/DESIGN.md)
-- [Development Plan](docs/DEVELOPMENT_PLAN.md)
-- [Stated Simplifications](NOTES.md)
+- **Host Laptop:** Allow inbound **TCP** on your chosen port (default `9443`) on your private/LAN firewall profile:
+  - **Linux (UFW):** `sudo ufw allow 9443/tcp`
+  - **macOS:** Allow incoming connections for Electron/SwarmSec when prompted in System Settings → Network → Firewall.
+  - **Windows:** Allow TCP port `9443` on Private networks in Windows Defender Firewall.
+- **Direct WebRTC (LAN):** Uses ephemeral local UDP ports on the LAN. If local UDP is blocked by a strict firewall, SwarmSec automatically falls back to the **Relayed via Host WS** path and labels the link accordingly.
 
 ---
 
-## License
+## Scaling & Security Limitations
 
-This project is licensed under the MIT License.
+- **Full-Mesh Peer Cap:** Pairwise WebRTC full mesh scales as $N(N-1)/2$ channels. SwarmSec caps direct full mesh at **8 peers** (28 data channels); sessions between 9 and 32 peers use the honestly labeled Host LAN Relay.
+- **Security & Privacy:** See [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md) for the complete threat model. Key caveats:
+  - Signaling uses `ws://` on the local LAN (not TLS-wrapped by default) — use only on controlled LANs.
+  - Pseudonymous `peer-*` IDs prevent displaying personal names/IPs in the UI, but do **not** provide network-layer anonymity.
+  - Invite codes restrict casual access but do not eliminate credentialed collusion if an invite is shared with malicious actors; SwarmSec uses local correlated-evidence down-weighting to reduce mutual-endorsement inflation.
+- **Local Data & Wipe:** Data is stored in Electron's `userData/swarmsec-data/` (`swarmsec.sqlite` + `swarmsec-identity.json`). Open **Privacy & Data** to inspect paths, adjust retention/thresholds, rotate your Ed25519 keypair, or leave and wipe all local data.
 
 ---
 
-**SwarmSec v0.1.0** - © 2026 Permissioned P2P CTI Exchange
+## Troubleshooting
+
+- **`Port 9443 is already in use`:** Pick another port (e.g. `9444`) in the Host form or stop the conflicting process.
+- **`Unable to reach host` / Timeout:** Confirm both laptops are on the same Wi-Fi/LAN subnet, verify the host's LAN IP (not `127.0.0.1`), check guest-Wi-Fi client isolation (AP isolation blocks laptop-to-laptop traffic!), and verify firewall rules for TCP `9443`.
+- **`INVALID_INVITE` / `EXPIRED_INVITE` / `REVOKED_INVITE`:** Ask the host to click **Rotate Invite** and share the fresh code.
+- **`RATE_LIMITED`:** Too many failed join attempts (max 5/minute per IP); wait 60 seconds before retrying.
+- **Links show `RELAYED` instead of `DIRECT`:** Direct LAN WebRTC ICE did not open within 4.5s (often due to UDP firewall rules or >8 peers). Messaging still works honestly over the Host LAN Relay.
+
+---
+
+## Development, Testing & Legacy Python Prototype
+
+```bash
+# Desktop application checks
+npm run lint
+npm run typecheck
+npm test
+npm run build
+
+# Existing Python FastAPI / STIX / Evaluation prototype (preserved in src/swarmsec/)
+.venv/bin/pytest -v
+.venv/bin/python -m swarmsec.evaluation.report
+```
+
+### Documentation
+- [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md) — Desktop LAN threat model & trust boundaries
+- [NOTES.md](NOTES.md) — Stated simplifications, fixed-parameter trust formula, and evaluation numbers
+- [docs/DESIGN.md](docs/DESIGN.md) — Architectural history & alignment notice
+- [AGENTS.md](AGENTS.md) — Hard architectural & terminology constraints
