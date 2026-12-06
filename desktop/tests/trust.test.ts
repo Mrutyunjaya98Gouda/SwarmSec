@@ -2,49 +2,52 @@ import { describe, expect, it } from "vitest";
 import {
   computePayloadHash,
   formatAsStixPattern,
-  indicatorKey,
   REPORT_SCHEMA_VERSION,
+  TLP_GREEN_MARKING_ID,
   type IndicatorType,
   type SignedThreatMessage,
-  type ThreatOpinionPayload,
-  type ThreatReportPayload,
+  type StixIndicator,
+  type StixOpinion,
+  type StixSighting,
 } from "@shared/reports";
-import { computeIndicatorTrust, type VerifiedThreatRecord } from "@shared/trust";
+import { computePatternCorroboration, type VerifiedThreatRecord } from "@shared/trust";
 
-function makeReport(opts: {
-  peerId: string;
+function makeIndicator(opts: {
+  credId: string;
   type: IndicatorType;
   value: string;
-  reportId: string;
+  id: string;
   offsetMin?: number;
   expired?: boolean;
   externalRef?: string;
   signatureValid?: boolean;
 }): VerifiedThreatRecord {
   const base = Date.now() + (opts.offsetMin ?? 0) * 60_000;
-  const payload: ThreatReportPayload = {
-    kind: "indicator",
-    schemaVersion: REPORT_SCHEMA_VERSION,
-    reportId: opts.reportId,
-    indicatorType: opts.type,
-    indicatorValue: opts.value,
-    stixPattern: formatAsStixPattern(opts.type, opts.value),
-    category: "c2",
-    severity: "high",
-    tlp: "GREEN",
-    timestamp: new Date(base).toISOString(),
-    expiresAt: new Date(opts.expired ? base - 60_000 : base + 72 * 3600_000).toISOString(),
-    ...(opts.externalRef ? { externalRef: opts.externalRef } : {}),
+  const ts = new Date(base).toISOString();
+  const payload: StixIndicator = {
+    spec_version: "2.1",
+    type: "indicator",
+    id: opts.id,
+    created: ts,
+    modified: ts,
+    pattern: formatAsStixPattern(opts.type, opts.value),
+    pattern_type: "stix",
+    valid_from: ts,
+    valid_until: new Date(opts.expired ? base - 60_000 : base + 72 * 3600_000).toISOString(),
+    object_marking_refs: [TLP_GREEN_MARKING_ID],
+    external_references: opts.externalRef
+      ? [{ source_name: "feed", url: opts.externalRef }]
+      : [],
   };
   const message: SignedThreatMessage = {
     envelope: {
-      schemaVersion: REPORT_SCHEMA_VERSION,
-      messageId: `msg-${opts.reportId}`,
-      senderPeerId: opts.peerId,
-      senderPublicKeyB64: "A".repeat(44),
-      sequenceNumber: 1,
-      timestamp: payload.timestamp,
-      payloadHash: computePayloadHash(payload),
+      schema_version: REPORT_SCHEMA_VERSION,
+      credential_id: opts.credId,
+      sender_public_key_b64: "A".repeat(44),
+      sequence_number: 1,
+      timestamp: ts,
+      message_id: `msg-${opts.id}`,
+      payload_hash: computePayloadHash(payload),
     },
     signature: "B".repeat(88),
     payload,
@@ -52,33 +55,33 @@ function makeReport(opts: {
   return { message, signatureValid: opts.signatureValid ?? true };
 }
 
-function makeOpinion(opts: {
-  peerId: string;
-  targetReportId: string;
-  targetKey: string;
-  opinionId: string;
+function makeSighting(opts: {
+  credId: string;
+  sightingOfRef: string;
+  id: string;
   offsetMin?: number;
 }): VerifiedThreatRecord {
-  const ts = new Date(Date.now() + (opts.offsetMin ?? 1) * 60_000).toISOString();
-  const payload: ThreatOpinionPayload = {
-    kind: "opinion",
-    schemaVersion: REPORT_SCHEMA_VERSION,
-    opinionId: opts.opinionId,
-    targetReportId: opts.targetReportId,
-    targetIndicatorKey: opts.targetKey,
-    verdict: "agree",
-    tlp: "GREEN",
-    timestamp: ts,
+  const ts = new Date(Date.now() + (opts.offsetMin ?? 2) * 60_000).toISOString();
+  const payload: StixSighting = {
+    spec_version: "2.1",
+    type: "sighting",
+    id: opts.id,
+    created: ts,
+    modified: ts,
+    sighting_of_ref: opts.sightingOfRef,
+    count: 1,
+    object_marking_refs: [TLP_GREEN_MARKING_ID],
+    external_references: [{ source_name: "local-sensor", url: `https://${opts.credId}.example/s` }],
   };
   const message: SignedThreatMessage = {
     envelope: {
-      schemaVersion: REPORT_SCHEMA_VERSION,
-      messageId: `msg-${opts.opinionId}`,
-      senderPeerId: opts.peerId,
-      senderPublicKeyB64: "A".repeat(44),
-      sequenceNumber: 2,
+      schema_version: REPORT_SCHEMA_VERSION,
+      credential_id: opts.credId,
+      sender_public_key_b64: "A".repeat(44),
+      sequence_number: 2,
       timestamp: ts,
-      payloadHash: computePayloadHash(payload),
+      message_id: `msg-${opts.id}`,
+      payload_hash: computePayloadHash(payload),
     },
     signature: "B".repeat(88),
     payload,
@@ -86,71 +89,105 @@ function makeOpinion(opts: {
   return { message, signatureValid: true };
 }
 
-describe("Deterministic local corroboration scoring", () => {
-  it("marks single-source reports as UNCONFIRMED with score 0.0", () => {
-    const r1 = makeReport({
-      peerId: "peer-000000000001",
+function makeOpinion(opts: {
+  credId: string;
+  targetId: string;
+  id: string;
+  offsetMin?: number;
+}): VerifiedThreatRecord {
+  const ts = new Date(Date.now() + (opts.offsetMin ?? 1) * 60_000).toISOString();
+  const payload: StixOpinion = {
+    spec_version: "2.1",
+    type: "opinion",
+    id: opts.id,
+    created: ts,
+    modified: ts,
+    opinion: "agree",
+    object_refs: [opts.targetId],
+    object_marking_refs: [TLP_GREEN_MARKING_ID],
+  };
+  const message: SignedThreatMessage = {
+    envelope: {
+      schema_version: REPORT_SCHEMA_VERSION,
+      credential_id: opts.credId,
+      sender_public_key_b64: "A".repeat(44),
+      sequence_number: 2,
+      timestamp: ts,
+      message_id: `msg-${opts.id}`,
+      payload_hash: computePayloadHash(payload),
+    },
+    signature: "B".repeat(88),
+    payload,
+  };
+  return { message, signatureValid: true };
+}
+
+describe("Deterministic local corroboration scoring (STIX 2.1)", () => {
+  it("marks single-source reports as UNCONFIRMED and ignores expired indicators", () => {
+    const r1 = makeIndicator({
+      credId: "peer-000000000001",
       type: "ipv4",
       value: "203.0.113.10",
-      reportId: "rep-00000001",
+      id: "indicator--00000001",
     });
-    const res = computeIndicatorTrust(indicatorKey("ipv4", "203.0.113.10"), [r1]);
+    const res = computePatternCorroboration(formatAsStixPattern("ipv4", "203.0.113.10"), [r1]);
     expect(res).not.toBeNull();
     expect(res!.localCorroborationScore).toBe(0);
     expect(res!.rankingTier).toBe("UNCONFIRMED");
     expect(res!.independentSources).toBe(1);
+
+    const expired = makeIndicator({
+      credId: "peer-000000000001",
+      type: "ipv4",
+      value: "203.0.113.99",
+      id: "indicator--00000099",
+      expired: true,
+    });
+    const expRes = computePatternCorroboration(formatAsStixPattern("ipv4", "203.0.113.99"), [
+      expired,
+    ]);
+    expect(expRes!.rankingTier).toBe("EXPIRED");
+    expect(expRes!.flags).toContain("expired");
   });
 
-  it("deduplicates repeated reports from the same peer and ignores invalid signatures", () => {
+  it("counts independent STIX Sightings toward corroboration and deduplicates same-peer repeats", () => {
     const hash = "a".repeat(64);
-    const records = [
-      makeReport({ peerId: "peer-000000000001", type: "sha256", value: hash, reportId: "rep-00000001" }),
-      makeReport({ peerId: "peer-000000000001", type: "sha256", value: hash, reportId: "rep-00000002" }),
-      makeReport({
-        peerId: "peer-000000000002",
-        type: "sha256",
-        value: hash,
-        reportId: "rep-00000003",
-        signatureValid: false,
-      }),
-    ];
-    const res = computeIndicatorTrust(indicatorKey("sha256", hash), records);
-    expect(res!.independentSources).toBe(1);
-    expect(res!.localCorroborationScore).toBe(0);
-  });
-
-  it("flags feed_overlap when two peers cite the same external reference domain", () => {
-    const r1 = makeReport({
-      peerId: "peer-000000000001",
-      type: "domain",
-      value: "bad.example",
-      reportId: "rep-00000001",
-      externalRef: "https://publicfeed.example/list/1",
+    const ind1 = makeIndicator({
+      credId: "peer-000000000001",
+      type: "sha256",
+      value: hash,
+      id: "indicator--00000001",
+      externalRef: "https://org1.example/a",
     });
-    const r2 = makeReport({
-      peerId: "peer-000000000002",
-      type: "domain",
-      value: "bad.example",
-      reportId: "rep-00000002",
-      externalRef: "https://publicfeed.example/list/2",
+    const ind1Dup = makeIndicator({
+      credId: "peer-000000000001",
+      type: "sha256",
+      value: hash,
+      id: "indicator--00000002",
     });
-    const res = computeIndicatorTrust(indicatorKey("domain", "bad.example"), [r1, r2]);
-    expect(res!.flags).toContain("feed_overlap");
-    expect(res!.independentSources).toBe(1);
-    expect(res!.localCorroborationScore).toBe(0);
-  });
+    const badSig = makeIndicator({
+      credId: "peer-000000000002",
+      type: "sha256",
+      value: hash,
+      id: "indicator--00000003",
+      signatureValid: false,
+    });
+    const s2 = makeSighting({
+      credId: "peer-000000000003",
+      sightingOfRef: "indicator--00000001",
+      id: "sighting--00000003",
+    });
 
-  it("advances to HIGH_CORROBORATION with 3 independent SHA-256 reports", () => {
-    const hash = "b".repeat(64);
-    const records = [
-      makeReport({ peerId: "peer-000000000001", type: "sha256", value: hash, reportId: "rep-00000001" }),
-      makeReport({ peerId: "peer-000000000002", type: "sha256", value: hash, reportId: "rep-00000002" }),
-      makeReport({ peerId: "peer-000000000003", type: "sha256", value: hash, reportId: "rep-00000003" }),
-    ];
-    const res = computeIndicatorTrust(indicatorKey("sha256", hash), records);
-    expect(res!.localCorroborationScore).toBe(2.0);
-    expect(res!.rankingTier).toBe("HIGH_CORROBORATION");
-    expect(res!.independentSources).toBe(3);
+    const res = computePatternCorroboration(formatAsStixPattern("sha256", hash), [
+      ind1,
+      ind1Dup,
+      badSig,
+      s2,
+    ]);
+    expect(res!.independentSources).toBe(2);
+    expect(res!.sightingCount).toBe(1);
+    expect(res!.localCorroborationScore).toBe(1.0);
+    expect(res!.rankingTier).toBe("MEDIUM_CORROBORATION");
   });
 
   it("triggers correlated-evidence down-weighting on a dense mutually-endorsing cluster", () => {
@@ -161,33 +198,39 @@ describe("Deterministic local corroboration scoring", () => {
       "peer-cccc00000004",
     ];
     const records: VerifiedThreatRecord[] = [];
-    const repIds: string[] = [];
+    const indIds: string[] = [];
 
-    colluders.forEach((peerId, idx) => {
+    colluders.forEach((credId, idx) => {
       const ip = `198.51.100.${10 + idx}`;
-      const repId = `rep-col-000${idx}`;
-      repIds.push(repId);
-      records.push(makeReport({ peerId, type: "ipv4", value: ip, reportId: repId }));
+      const indId = `indicator--col-000${idx}`;
+      indIds.push(indId);
+      records.push(
+        makeIndicator({
+          credId,
+          type: "ipv4",
+          value: ip,
+          id: indId,
+          externalRef: `https://c${idx}.example/rep`,
+        })
+      );
     });
 
-    // Dense mutual endorsement clique
     let opCounter = 0;
     for (let i = 0; i < colluders.length; i++) {
       for (let j = 0; j < colluders.length; j++) {
         if (i === j) continue;
         records.push(
           makeOpinion({
-            peerId: colluders[i],
-            targetReportId: repIds[j],
-            targetKey: indicatorKey("ipv4", `198.51.100.${10 + j}`),
-            opinionId: `op-col-${opCounter++}`,
-            offsetMin: 2 + opCounter,
+            credId: colluders[i],
+            targetId: indIds[j],
+            id: `opinion--col-${opCounter++}`,
+            offsetMin: 2 + opCounter * 120,
           })
         );
       }
     }
 
-    const res = computeIndicatorTrust(indicatorKey("ipv4", "198.51.100.10"), records);
+    const res = computePatternCorroboration(formatAsStixPattern("ipv4", "198.51.100.10"), records);
     expect(res!.downweighted).toBe(true);
     expect(res!.flags).toContain("feedback_downweighted");
     expect(res!.localCorroborationScore).toBe(0);

@@ -1,23 +1,25 @@
 /**
  * Standalone OS-process worker used by `multiProcessLan.test.ts` to verify
- * real cross-process LAN hosting, joining, Ed25519 authentication, signed
- * STIX-aligned threat report propagation, corroboration scoring, SQLite
- * durability, peer departure, and host shutdown.
+ * real cross-process encrypted WSS hosting, joining, TLS certificate pinning,
+ * Ed25519 challenge-response authentication, signed STIX 2.1 Indicator/Sighting/Opinion
+ * propagation, local corroboration scoring, SQLite durability, leave, and shutdown.
  */
 
 import crypto from "node:crypto";
 import readline from "node:readline";
 import { PROTOCOL_VERSION, type SignalingMessage } from "../../shared/protocol";
 import {
-  REPORT_SCHEMA_VERSION,
   computePayloadHash,
-  indicatorKey,
+  formatAsStixPattern,
   normalizeIndicator,
+  REPORT_SCHEMA_VERSION,
+  TLP_GREEN_MARKING_ID,
   validateSignedMessageStructure,
   type CtiPayload,
   type SignedThreatMessage,
-  type ThreatOpinionPayload,
-  type ThreatReportPayload,
+  type StixIndicator,
+  type StixOpinion,
+  type StixSighting,
 } from "../../shared/reports";
 import { computeAllIndicatorTrust } from "../../shared/trust";
 import { SwarmSecDatabase } from "../../main/database";
@@ -41,7 +43,7 @@ function sendLine(obj: Record<string, unknown>): void {
 }
 
 async function main(): Promise<void> {
-  const keyStore = new IdentityKeyStore(dataDir!);
+  const keyStore = new IdentityKeyStore(dataDir!, { allowInsecurePlaintext: true });
   const db = await SwarmSecDatabase.open(dataDir!);
   let server: LanSignalingServer | null = null;
   let client: LanSignalingClient | null = null;
@@ -51,7 +53,7 @@ async function main(): Promise<void> {
     const struct = validateSignedMessageStructure(msg);
     if (!struct.ok) return false;
     const sigOk = verifyCanonicalSignature(
-      msg.envelope.senderPublicKeyB64,
+      msg.envelope.sender_public_key_b64,
       msg.envelope,
       msg.signature
     );
@@ -66,9 +68,9 @@ async function main(): Promise<void> {
       sendLine({
         event: "threat_received",
         verified: ok,
-        messageId: msg.message.envelope.messageId,
-        kind: msg.message.payload.kind,
-        senderPeerId: msg.message.envelope.senderPeerId,
+        messageId: msg.message.envelope.message_id,
+        stixType: msg.message.payload.type,
+        credentialId: msg.message.envelope.credential_id,
       });
     } else if (msg.type === "peer_joined") {
       sendLine({ event: "peer_joined", peerId: msg.peer.peerId, role: msg.peer.role });
@@ -79,17 +81,17 @@ async function main(): Promise<void> {
     }
   };
 
-  const signPayload = (payload: CtiPayload): SignedThreatMessage => {
+  const signPayload = (payload: CtiPayload, createdIso: string): SignedThreatMessage => {
     const summary = keyStore.getSummary();
     sequence += 1;
     const envelope = {
-      schemaVersion: REPORT_SCHEMA_VERSION,
-      messageId: `msg-${crypto.randomBytes(8).toString("hex")}`,
-      senderPeerId: summary.peerId,
-      senderPublicKeyB64: summary.publicKeyB64,
-      sequenceNumber: sequence,
-      timestamp: new Date().toISOString(),
-      payloadHash: computePayloadHash(payload),
+      schema_version: REPORT_SCHEMA_VERSION,
+      credential_id: summary.peerId,
+      sender_public_key_b64: summary.publicKeyB64,
+      sequence_number: sequence,
+      timestamp: createdIso,
+      message_id: `msg-${crypto.randomUUID()}`,
+      payload_hash: computePayloadHash(payload),
     };
     const signature = keyStore.signCanonical(envelope);
     return { envelope, signature, payload };
@@ -138,26 +140,27 @@ async function main(): Promise<void> {
           const norm = normalizeIndicator("domain", rawVal);
           if (!norm.ok) throw new Error(norm.error);
           const now = Date.now();
-          const payload: ThreatReportPayload = {
-            schemaVersion: REPORT_SCHEMA_VERSION,
-            kind: "indicator",
-            reportId: `rep-${crypto.randomBytes(6).toString("hex")}`,
-            indicatorType: "domain",
-            indicatorValue: norm.value,
-            stixPattern: `[domain-name:value = '${norm.value}']`,
-            category: "c2",
-            severity: "high",
-            tlp: "GREEN",
-            timestamp: new Date(now).toISOString(),
-            expiresAt: new Date(now + 24 * 3600 * 1000).toISOString(),
-            description: "Multi-process integration test indicator",
+          const nowIso = new Date(now).toISOString();
+          const pattern = formatAsStixPattern("domain", norm.value);
+          const payload: StixIndicator = {
+            spec_version: "2.1",
+            type: "indicator",
+            id: `indicator--${crypto.randomUUID()}`,
+            created: nowIso,
+            modified: nowIso,
+            pattern,
+            pattern_type: "stix",
+            valid_from: nowIso,
+            valid_until: new Date(now + 24 * 3600 * 1000).toISOString(),
+            object_marking_refs: [TLP_GREEN_MARKING_ID],
+            external_references: [],
           };
-          const signed = signPayload(payload);
+          const signed = signPayload(payload, nowIso);
           verifyAndPersist(signed);
           const relayMsg: SignalingMessage = {
             v: PROTOCOL_VERSION,
             type: "relay_threat_message",
-            fromPeerId: signed.envelope.senderPeerId,
+            fromPeerId: signed.envelope.credential_id,
             message: signed,
           };
           if (server) {
@@ -169,36 +172,72 @@ async function main(): Promise<void> {
             id: req.id,
             ok: true,
             result: {
-              reportId: payload.reportId,
-              indicatorKey: indicatorKey("domain", norm.value),
-              messageId: signed.envelope.messageId,
+              indicatorId: payload.id,
+              pattern,
+              messageId: signed.envelope.message_id,
+            },
+          });
+          break;
+        }
+        case "send_sighting": {
+          const nowIso = new Date().toISOString();
+          const payload: StixSighting = {
+            spec_version: "2.1",
+            type: "sighting",
+            id: `sighting--${crypto.randomUUID()}`,
+            created: nowIso,
+            modified: nowIso,
+            sighting_of_ref: String(req.args?.targetIndicatorId ?? ""),
+            count: 1,
+            object_marking_refs: [TLP_GREEN_MARKING_ID],
+            external_references: [],
+          };
+          const signed = signPayload(payload, nowIso);
+          verifyAndPersist(signed);
+          const relayMsg: SignalingMessage = {
+            v: PROTOCOL_VERSION,
+            type: "relay_threat_message",
+            fromPeerId: signed.envelope.credential_id,
+            message: signed,
+          };
+          if (server) {
+            server.sendFromHost(relayMsg);
+          } else if (client) {
+            client.send(relayMsg);
+          }
+          sendLine({
+            id: req.id,
+            ok: true,
+            result: {
+              sightingId: payload.id,
+              messageId: signed.envelope.message_id,
             },
           });
           break;
         }
         case "send_opinion": {
-          const payload: ThreatOpinionPayload = {
-            schemaVersion: REPORT_SCHEMA_VERSION,
-            kind: "opinion",
-            opinionId: `op-${crypto.randomBytes(6).toString("hex")}`,
-            targetReportId: String(req.args?.targetReportId ?? ""),
-            targetIndicatorKey: String(req.args?.targetIndicatorKey ?? ""),
-            verdict: "strongly-agree",
-            tlp: "GREEN",
-            timestamp: new Date().toISOString(),
-            rationale: "Corroborated from independent OS process",
+          const nowIso = new Date().toISOString();
+          const payload: StixOpinion = {
+            spec_version: "2.1",
+            type: "opinion",
+            id: `opinion--${crypto.randomUUID()}`,
+            created: nowIso,
+            modified: nowIso,
+            opinion: "strongly-agree",
+            object_refs: [String(req.args?.targetIndicatorId ?? "")],
+            object_marking_refs: [TLP_GREEN_MARKING_ID],
           };
-          const signed = signPayload(payload);
+          const signed = signPayload(payload, nowIso);
           verifyAndPersist(signed);
           if (client) {
             client.send({
               v: PROTOCOL_VERSION,
               type: "relay_threat_message",
-              fromPeerId: signed.envelope.senderPeerId,
+              fromPeerId: signed.envelope.credential_id,
               message: signed,
             });
           }
-          sendLine({ id: req.id, ok: true, result: { opinionId: payload.opinionId } });
+          sendLine({ id: req.id, ok: true, result: { opinionId: payload.id } });
           break;
         }
         case "trust_summaries": {

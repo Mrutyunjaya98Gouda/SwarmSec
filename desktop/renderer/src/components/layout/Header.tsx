@@ -114,7 +114,7 @@ export function Header({
             </Badge>
           ) : (
             <Badge variant="outline" className="text-muted-foreground">
-              REAL LAN · {topologyMode.toUpperCase()}
+              LAN WSS TLS 1.3 · {topologyMode.toUpperCase()}
             </Badge>
           )}
 

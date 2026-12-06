@@ -1,0 +1,109 @@
+/**
+ * Ephemeral per-session X.509v3 TLS identity for the LAN Host `wss://` server.
+ *
+ * Uses pure Node.js `node:crypto` (no external `openssl` CLI dependency) to generate
+ * a fresh Ed25519 keypair and self-signed X.509v3 certificate whose SHA-256
+ * fingerprint is embedded in the session invite token for strict client pinning.
+ */
+
+import crypto from "node:crypto";
+
+export interface EphemeralTlsIdentity {
+  keyPem: string;
+  certPem: string;
+  certDer: Buffer;
+  fingerprintHex: string;
+  fingerprintB64Url: string;
+  fingerprintColon: string;
+}
+
+function encodeDerLength(len: number): Buffer {
+  if (len < 128) return Buffer.from([len]);
+  const bytes: number[] = [];
+  let remaining = len;
+  while (remaining > 0) {
+    bytes.unshift(remaining & 0xff);
+    remaining >>= 8;
+  }
+  return Buffer.from([0x80 | bytes.length, ...bytes]);
+}
+
+function derTlv(tag: number, body: Buffer): Buffer {
+  return Buffer.concat([Buffer.from([tag]), encodeDerLength(body.length), body]);
+}
+
+function derSequence(...items: Buffer[]): Buffer {
+  return derTlv(0x30, Buffer.concat(items));
+}
+
+function derSet(...items: Buffer[]): Buffer {
+  return derTlv(0x31, Buffer.concat(items));
+}
+
+function derOid(bytes: number[]): Buffer {
+  return derTlv(0x06, Buffer.from(bytes));
+}
+
+function derUtf8String(value: string): Buffer {
+  return derTlv(0x0c, Buffer.from(value, "utf8"));
+}
+
+function derUtcTime(date: Date): Buffer {
+  const iso = date.toISOString().replace(/[-:T]/g, "").slice(2, 14) + "Z";
+  return derTlv(0x17, Buffer.from(iso, "ascii"));
+}
+
+function derInteger(raw: Buffer): Buffer {
+  const unsigned = (raw[0] & 0x80) !== 0 ? Buffer.concat([Buffer.from([0x00]), raw]) : raw;
+  return derTlv(0x02, unsigned);
+}
+
+function derBitString(raw: Buffer): Buffer {
+  return derTlv(0x03, Buffer.concat([Buffer.from([0x00]), raw]));
+}
+
+function wrapPem(label: string, der: Buffer): string {
+  const b64 = der.toString("base64");
+  const lines = b64.match(/.{1,64}/g) ?? [];
+  return `-----BEGIN ${label}-----\n${lines.join("\n")}\n-----END ${label}-----\n`;
+}
+
+export function generateEphemeralTlsIdentity(commonName = "swarmsec-lan-host"): EphemeralTlsIdentity {
+  const { privateKey, publicKey } = crypto.generateKeyPairSync("ed25519");
+  const spki = publicKey.export({ type: "spki", format: "der" });
+
+  // OID 1.3.101.112 = Ed25519 (DER: 2b 65 70), OID 2.5.4.3 = commonName (DER: 55 04 03)
+  const ed25519AlgId = derSequence(derOid([0x2b, 0x65, 0x70]));
+  const name = derSequence(derSet(derSequence(derOid([0x55, 0x04, 0x03]), derUtf8String(commonName))));
+
+  const notBefore = new Date(Date.now() - 5 * 60_000);
+  const notAfter = new Date(Date.now() + 7 * 86_400_000);
+  const validity = derSequence(derUtcTime(notBefore), derUtcTime(notAfter));
+
+  const serial = derInteger(crypto.randomBytes(16));
+  const versionV3 = derTlv(0xa0, derInteger(Buffer.from([0x02])));
+
+  // RFC 8410 / X.509v3 TBSCertificate for pure Ed25519
+  const tbs = derSequence(versionV3, serial, ed25519AlgId, name, validity, name, spki);
+  const signature = crypto.sign(null, tbs, privateKey);
+  const certDer = derSequence(tbs, ed25519AlgId, derBitString(signature));
+
+  const certPem = wrapPem("CERTIFICATE", certDer);
+  const keyPem = privateKey.export({ type: "pkcs8", format: "pem" }).toString();
+
+  // Self-check that Node's X509 parser accepts the DER structure cleanly
+  const x509 = new crypto.X509Certificate(certPem);
+  const fingerprintHex = crypto.createHash("sha256").update(x509.raw).digest("hex");
+  const fingerprintB64Url = Buffer.from(fingerprintHex, "hex").toString("base64url");
+  const fingerprintColon =
+    fingerprintHex.toUpperCase().match(/.{1,2}/g)?.join(":") ?? fingerprintHex.toUpperCase();
+
+  return {
+    keyPem,
+    certPem,
+    certDer: x509.raw,
+    fingerprintHex,
+    fingerprintB64Url,
+    fingerprintColon,
+  };
+}

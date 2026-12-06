@@ -4,6 +4,7 @@ import {
   Send,
   ThumbsUp,
   ThumbsDown,
+  Eye,
   Copy,
   Check,
   AlertTriangle,
@@ -16,10 +17,11 @@ import {
   normalizeIndicator,
   type CreateOpinionInput,
   type CreateReportInput,
+  type CreateSightingInput,
   type IndicatorType,
   type ReportCategory,
   type ReportSeverity,
-  type TlpMarking,
+  type TlpLabel,
 } from "@shared/reports";
 import {
   computeAllIndicatorTrust,
@@ -42,6 +44,7 @@ interface ThreatIntelConsoleProps {
   localPeerId: string | null;
   isConnected: boolean;
   onPublishReport: (input: CreateReportInput) => Promise<{ sentDirect: number; sentRelayed: number }>;
+  onPublishSighting: (input: CreateSightingInput) => Promise<void>;
   onPublishOpinion: (input: CreateOpinionInput) => Promise<void>;
 }
 
@@ -51,13 +54,14 @@ export function ThreatIntelConsole({
   localPeerId,
   isConnected,
   onPublishReport,
+  onPublishSighting,
   onPublishOpinion,
 }: ThreatIntelConsoleProps) {
   const [indicatorType, setIndicatorType] = useState<IndicatorType>("ipv4");
   const [indicatorValue, setIndicatorValue] = useState("");
   const [category, setCategory] = useState<ReportCategory>("c2");
   const [severity, setSeverity] = useState<ReportSeverity>("high");
-  const [tlp, setTlp] = useState<TlpMarking>("GREEN");
+  const [tlp, setTlp] = useState<TlpLabel>("GREEN");
   const [ttlHours, setTtlHours] = useState("72");
   const [description, setDescription] = useState("");
   const [externalRef, setExternalRef] = useState("");
@@ -67,7 +71,7 @@ export function ThreatIntelConsole({
 
   const [search, setSearch] = useState("");
   const [tierFilter, setTierFilter] = useState<string>("ALL");
-  const [expandedKey, setExpandedKey] = useState<string | null>(null);
+  const [expandedPattern, setExpandedPattern] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
   const summaries = useMemo(
@@ -86,7 +90,7 @@ export function ThreatIntelConsole({
       if (
         q &&
         !s.indicatorValue.toLowerCase().includes(q) &&
-        !s.stixPattern.toLowerCase().includes(q)
+        !s.pattern.toLowerCase().includes(q)
       ) {
         return false;
       }
@@ -128,7 +132,7 @@ export function ThreatIntelConsole({
       setExternalRef("");
       setPublishNotice(
         isConnected
-          ? `Signed & shared (${delivery.sentDirect} direct WebRTC, ${delivery.sentRelayed} host-relayed).`
+          ? `Signed STIX 2.1 Indicator shared (${delivery.sentDirect} direct WebRTC, ${delivery.sentRelayed} encrypted WSS relay).`
           : "Signed & stored locally (join/host a LAN session to broadcast to peers)."
       );
     } catch (err) {
@@ -138,23 +142,13 @@ export function ThreatIntelConsole({
     }
   };
 
-  const findPrimaryReportId = (key: string): string | null => {
-    const found = storedMessages.find(
-      (m) =>
-        m.signatureValid &&
-        m.message.payload.kind === "indicator" &&
-        `${m.message.payload.indicatorType}:${m.message.payload.indicatorValue}` === key
-    );
-    return found && found.message.payload.kind === "indicator" ? found.message.payload.reportId : null;
-  };
-
   const handleCopyExport = (summary: CorroborationSummary, format: "json" | "cef") => {
     const text =
       format === "json"
         ? JSON.stringify(summary, null, 2)
-        : `CEF:0|SwarmSec|LAN_CTI|1.0|${summary.rankingTier}|SwarmSec Local Corroboration|${summary.localCorroborationScore}|pattern=${summary.stixPattern} sources=${summary.independentSources} downweighted=${summary.downweighted}`;
+        : `CEF:0|SwarmSec|LAN_CTI|2.1|${summary.rankingTier}|SwarmSec Local Corroboration|${summary.localCorroborationScore}|pattern=${summary.pattern} sources=${summary.independentSources} downweighted=${summary.downweighted}`;
     void navigator.clipboard.writeText(text).then(() => {
-      setCopiedId(`${summary.indicatorKey}-${format}`);
+      setCopiedId(`${summary.primaryIndicatorId}-${format}`);
       setTimeout(() => setCopiedId(null), 1600);
     });
   };
@@ -166,8 +160,9 @@ export function ThreatIntelConsole({
         <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-info" />
         <p className="text-foreground/95">
           <strong className="text-info">ADVISORY ONLY:</strong> SwarmSec computes deterministic
-          local corroboration scores and trust rankings from signed reports. This output is NOT an
-          automated block/allow decision — a human analyst must make that call.
+          local corroboration scores and trust rankings from signed STIX 2.1 Indicators, Sightings,
+          and Opinions. This output is NOT an automated block/allow decision — a human analyst must
+          make that call.
         </p>
       </div>
 
@@ -176,11 +171,11 @@ export function ThreatIntelConsole({
         <Card className="p-5 lg:col-span-4">
           <h2 className="flex items-center gap-2 font-mono text-base font-semibold">
             <ShieldAlert className="h-4 w-4 text-primary-light" />
-            Share Signed CTI Report
+            Share Signed STIX 2.1 Indicator
           </h2>
           <p className="mt-1 text-xs text-muted-foreground">
-            Reports are normalized, RFC 8785 canonicalized, and Ed25519-signed in the Main Process
-            before sharing. TLP is constrained to CLEAR/GREEN.
+            Wrapped in a separate SwarmSec transport envelope, RFC 8785 canonicalized, and
+            Ed25519-signed in the Main Process. TLP is constrained to CLEAR/GREEN.
           </p>
 
           <form onSubmit={(e) => void handleSubmit(e)} className="mt-4 space-y-3.5">
@@ -196,7 +191,7 @@ export function ThreatIntelConsole({
                   <option value="ipv4">IPv4 Address (0.5)</option>
                   <option value="ipv6">IPv6 Address (0.5)</option>
                   <option value="domain">Domain Name (0.7)</option>
-                  <option value="url">URL (0.8)</option>
+                  <option value="url">URL (0.8 / 1.2)</option>
                   <option value="sha256">SHA-256 Hash (1.0)</option>
                 </select>
               </div>
@@ -205,7 +200,7 @@ export function ThreatIntelConsole({
                 <select
                   id="ind-tlp"
                   value={tlp}
-                  onChange={(e) => setTlp(e.target.value as TlpMarking)}
+                  onChange={(e) => setTlp(e.target.value as TlpLabel)}
                   className="h-9 w-full rounded-md border border-border bg-input px-2.5 font-mono text-xs text-foreground"
                 >
                   <option value="GREEN">TLP:GREEN</option>
@@ -357,20 +352,19 @@ export function ThreatIntelConsole({
 
           {filtered.length === 0 ? (
             <div className="rounded-lg border border-dashed border-border/70 py-14 text-center font-mono text-xs text-muted-foreground">
-              No verified threat-intelligence reports match your filters yet.
+              No verified STIX 2.1 threat reports match your filters yet.
             </div>
           ) : (
             <div className="space-y-3">
               {filtered.map((item) => {
-                const isExpanded = expandedKey === item.indicatorKey;
-                const primaryReportId = findPrimaryReportId(item.indicatorKey);
+                const isExpanded = expandedPattern === item.pattern;
                 const alreadyReportedBySelf = localPeerId
                   ? item.reporters.includes(localPeerId)
                   : false;
 
                 return (
                   <div
-                    key={item.indicatorKey}
+                    key={item.pattern}
                     className={`rounded-lg border p-4 transition-colors ${
                       item.downweighted
                         ? "border-destructive/40 bg-destructive/5"
@@ -381,7 +375,7 @@ export function ThreatIntelConsole({
                       <div className="min-w-0 flex-1 space-y-1.5">
                         <div className="flex flex-wrap items-center gap-2">
                           <span className="font-mono text-sm font-bold text-foreground break-all">
-                            {item.stixPattern}
+                            {item.pattern}
                           </span>
                           <Badge
                             variant={
@@ -402,27 +396,47 @@ export function ThreatIntelConsole({
                           {item.flags.includes("feed_overlap") && (
                             <Badge variant="warning">FEED OVERLAP</Badge>
                           )}
+                          {item.flags.includes("semantic_overlap") && (
+                            <Badge variant="warning">SEMANTIC OVERLAP</Badge>
+                          )}
+                          {item.flags.includes("velocity_burst_penalty") && (
+                            <Badge variant="warning">VELOCITY BURST</Badge>
+                          )}
                         </div>
 
                         <div className="flex flex-wrap items-center gap-x-4 gap-y-1 font-mono text-[11px] text-muted-foreground">
                           <span>{item.statusText}</span>
                           <span>Sources: {item.independentSources}</span>
-                          <span>Reports: {item.rawReportCount}</span>
+                          <span>Indicators: {item.rawIndicatorCount}</span>
+                          <span>Sightings: {item.sightingCount}</span>
                           <span>Opinions: {item.opinionCount}</span>
-                          <span>Expires: {formatDateTime(item.earliestExpiresAt)}</span>
+                          {item.validUntil && <span>Valid until: {formatDateTime(item.validUntil)}</span>}
                         </div>
                       </div>
 
-                      <div className="flex items-center gap-1.5">
-                        {primaryReportId && !alreadyReportedBySelf && (
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {!alreadyReportedBySelf && (
                           <>
+                            <Button
+                              variant="outline"
+                              size="sm"
+                              onClick={() =>
+                                void onPublishSighting({
+                                  sightingOfRef: item.primaryIndicatorId,
+                                  tlp: "GREEN",
+                                  count: 1,
+                                })
+                              }
+                            >
+                              <Eye className="h-3 w-3" />
+                              Sighting
+                            </Button>
                             <Button
                               variant="success"
                               size="sm"
                               onClick={() =>
                                 void onPublishOpinion({
-                                  targetReportId: primaryReportId,
-                                  targetIndicatorKey: item.indicatorKey,
+                                  targetObjectId: item.primaryIndicatorId,
                                   verdict: "agree",
                                   tlp: "GREEN",
                                 })
@@ -436,8 +450,7 @@ export function ThreatIntelConsole({
                               size="sm"
                               onClick={() =>
                                 void onPublishOpinion({
-                                  targetReportId: primaryReportId,
-                                  targetIndicatorKey: item.indicatorKey,
+                                  targetObjectId: item.primaryIndicatorId,
                                   verdict: "disagree",
                                   tlp: "GREEN",
                                 })
@@ -451,7 +464,7 @@ export function ThreatIntelConsole({
                         <Button
                           variant="ghost"
                           size="sm"
-                          onClick={() => setExpandedKey(isExpanded ? null : item.indicatorKey)}
+                          onClick={() => setExpandedPattern(isExpanded ? null : item.pattern)}
                         >
                           {isExpanded ? (
                             <ChevronUp className="h-4 w-4" />
@@ -467,7 +480,7 @@ export function ThreatIntelConsole({
                       <div className="mt-3 space-y-3 border-t border-border/60 pt-3 font-mono text-xs">
                         <div>
                           <div className="mb-1.5 text-[10px] uppercase tracking-wider text-muted-foreground">
-                            Deterministic Trust Ranking Breakdown
+                            Deterministic Trust Ranking Breakdown (STIX 2.1)
                           </div>
                           <ul className="space-y-1 text-[11px] text-foreground/90">
                             {item.explanation.map((line, i) => (
@@ -488,7 +501,7 @@ export function ThreatIntelConsole({
                               size="sm"
                               onClick={() => handleCopyExport(item, "json")}
                             >
-                              {copiedId === `${item.indicatorKey}-json` ? (
+                              {copiedId === `${item.primaryIndicatorId}-json` ? (
                                 <Check className="h-3 w-3" />
                               ) : (
                                 <Copy className="h-3 w-3" />
@@ -500,7 +513,7 @@ export function ThreatIntelConsole({
                               size="sm"
                               onClick={() => handleCopyExport(item, "cef")}
                             >
-                              {copiedId === `${item.indicatorKey}-cef` ? (
+                              {copiedId === `${item.primaryIndicatorId}-cef` ? (
                                 <Check className="h-3 w-3" />
                               ) : (
                                 <Copy className="h-3 w-3" />

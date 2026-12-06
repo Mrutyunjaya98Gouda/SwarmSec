@@ -8,12 +8,20 @@
 
 import { sha256Hex } from "./hash";
 
+export type KeyStorageMode = "safeStorage" | "insecure-test-plaintext";
+
 export interface LocalIdentitySummary {
   peerId: string;
   publicKeyB64: string;
   fingerprint: string;
   createdAt: string;
-  storageMode: "safeStorage" | "file-0600";
+  storageMode: KeyStorageMode;
+}
+
+export interface KeystoreStatus {
+  available: boolean;
+  storageMode: KeyStorageMode | null;
+  error?: string;
 }
 
 export function derivePeerId(publicKeyB64: string): string {

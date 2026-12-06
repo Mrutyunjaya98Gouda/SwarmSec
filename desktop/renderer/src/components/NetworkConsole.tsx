@@ -173,7 +173,7 @@ export function NetworkConsole({
           </div>
           <div className="mt-2 font-mono text-sm font-bold text-foreground">{topologyLabel}</div>
           <div className="mt-1 font-mono text-[11px] text-muted-foreground">
-            {sessionMode === "simulation" ? "Synthetic Offline Demo" : "LAN Honest State"}
+            {sessionMode === "simulation" ? "Synthetic Offline Demo" : "WSS TLS 1.3 · Honest Links"}
           </div>
           <div className="absolute bottom-0 left-0 right-0 h-0.5 bg-gradient-to-r from-transparent via-primary/40 to-transparent" />
         </Card>

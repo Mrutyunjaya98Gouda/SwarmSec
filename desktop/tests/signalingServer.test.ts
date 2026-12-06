@@ -7,7 +7,7 @@ import { IdentityKeyStore } from "../main/keyStore";
 import { LanSignalingClient } from "../main/lanClient";
 import { LanSignalingServer } from "../main/signalingServer";
 
-describe("Real LAN WebSocket signaling server & client lifecycle", () => {
+describe("Real LAN WSS signaling server & client lifecycle", () => {
   const tempDirs: string[] = [];
   const servers: LanSignalingServer[] = [];
   const clients: LanSignalingClient[] = [];
@@ -15,7 +15,7 @@ describe("Real LAN WebSocket signaling server & client lifecycle", () => {
   const mkStore = () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "swarmsec-lan-test-"));
     tempDirs.push(dir);
-    return new IdentityKeyStore(dir);
+    return new IdentityKeyStore(dir, { allowInsecurePlaintext: true });
   };
 
   afterEach(async () => {
@@ -27,7 +27,7 @@ describe("Real LAN WebSocket signaling server & client lifecycle", () => {
     tempDirs.length = 0;
   });
 
-  it("authenticates multiple peers, broadcasts join/leave, rejects bad/revoked invites, and handles host shutdown", async () => {
+  it("authenticates multiple peers over WSS, broadcasts join/leave, rejects bad/revoked invites, and handles host shutdown", async () => {
     const hostKeys = mkStore();
     const peer1Keys = mkStore();
     const peer2Keys = mkStore();
@@ -39,26 +39,30 @@ describe("Real LAN WebSocket signaling server & client lifecycle", () => {
     servers.push(server);
 
     const hostInfo = await server.start({
-      port: 0, // ephemeral OS-assigned port for parallel test safety
+      port: 0,
       inviteTtlMinutes: 30,
       hostPeerId: hostKeys.getSummary().peerId,
       hostPublicKeyB64: hostKeys.getSummary().publicKeyB64,
       bindHost: "127.0.0.1",
     });
 
-    const address = `127.0.0.1:${hostInfo.port}`;
+    expect(hostInfo.transportSecurity).toBe("wss-tls-pinned");
+    expect(hostInfo.inviteCode).toContain(".");
 
-    // 1. Invalid invite must fail cleanly
+    const address = `127.0.0.1:${hostInfo.port}`;
+    const pinSuffix = hostInfo.inviteCode.split(".")[1];
+
+    // 1. Wrong secret with valid pin must fail with INVALID_INVITE
     const badClient = new LanSignalingClient(peer1Keys, {
       onSignalingMessage: () => {},
       onStateChange: () => {},
     });
     clients.push(badClient);
-    await expect(badClient.connect(address, "SWARM-WRONG-CODE-0000-0000")).rejects.toThrow(
-      /INVALID_INVITE/
-    );
+    await expect(
+      badClient.connect(address, `SWARM-WRNG-CODE-0000-0000.${pinSuffix}`)
+    ).rejects.toThrow(/INVALID_INVITE/);
 
-    // 2. Peer 1 joins with valid invite
+    // 2. Peer 1 joins with valid pinned invite
     const peer1Events: SignalingMessage[] = [];
     const peer1States: string[] = [];
     const client1 = new LanSignalingClient(peer1Keys, {
@@ -90,7 +94,9 @@ describe("Real LAN WebSocket signaling server & client lifecycle", () => {
 
     await new Promise((r) => setTimeout(r, 100));
     expect(
-      peer1Events.some((e) => e.type === "peer_joined" && e.peer.peerId === peer2Keys.getSummary().peerId)
+      peer1Events.some(
+        (e) => e.type === "peer_joined" && e.peer.peerId === peer2Keys.getSummary().peerId
+      )
     ).toBe(true);
 
     // 5. Peer 2 disconnects -> Peer 1 and Host receive real peer_left broadcast
@@ -100,11 +106,15 @@ describe("Real LAN WebSocket signaling server & client lifecycle", () => {
       peer1Events.some((e) => e.type === "peer_left" && e.peerId === peer2Keys.getSummary().peerId)
     ).toBe(true);
 
-    // 6. Revoked invite blocks new joins
-    server.revokeInvite();
-    await expect(client2.connect(address, hostInfo.inviteCode)).rejects.toThrow(/REVOKED_INVITE/);
+    // 6. Invite rotation preserves TLS pin while invalidating the old secret
+    const rotated = server.rotateInvite(15);
+    await expect(client2.connect(address, hostInfo.inviteCode)).rejects.toThrow(/INVALID_INVITE/);
 
-    // 7. Host shutdown notifies remaining connected peer
+    // 7. Revoked invite blocks new joins even with rotated code
+    server.revokeInvite();
+    await expect(client2.connect(address, rotated.inviteCode)).rejects.toThrow(/REVOKED_INVITE/);
+
+    // 8. Host shutdown notifies remaining connected peer
     await server.stop("Demo ended");
     await new Promise((r) => setTimeout(r, 100));
     expect(peer1Events.some((e) => e.type === "host_shutdown")).toBe(true);

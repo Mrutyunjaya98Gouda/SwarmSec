@@ -1,13 +1,18 @@
 // @vitest-environment jsdom
-import { render, screen, fireEvent } from "@testing-library/react";
-import { describe, expect, it, vi } from "vitest";
+import { render, screen, fireEvent, waitFor } from "@testing-library/react";
+import { describe, expect, it, vi, afterEach } from "vitest";
+import App from "@renderer/App";
 import { PeerDetailDrawer } from "@renderer/components/PeerDetailDrawer";
 import { StartJoinView } from "@renderer/components/StartJoinView";
 import { ThreatIntelConsole } from "@renderer/components/ThreatIntelConsole";
 import { DEFAULT_TRUST_THRESHOLDS } from "@shared/trust";
 
 describe("SwarmSec Desktop UI components", () => {
-  it("renders Host/Join controls and clearly separates Offline Simulation mode", () => {
+  afterEach(() => {
+    delete (window as { swarmsec?: unknown }).swarmsec;
+  });
+
+  it("renders Host/Join controls with host-inclusive peer caps and separated Offline Simulation mode", () => {
     const onStartHost = vi.fn().mockResolvedValue(undefined);
     const onJoinSession = vi.fn().mockResolvedValue(undefined);
 
@@ -33,9 +38,9 @@ describe("SwarmSec Desktop UI components", () => {
 
     expect(screen.getByText("Host a Network")).toBeInTheDocument();
     expect(screen.getByText("Join a Network")).toBeInTheDocument();
+    expect(screen.getByText(/8 total participants including the host/i)).toBeInTheDocument();
     expect(screen.getByText(/Offline Simulation Mode/i)).toBeInTheDocument();
 
-    // Empty join form shows validation error instead of silently connecting
     fireEvent.click(screen.getByRole("button", { name: /Authenticate & Join LAN Mesh/i }));
     expect(screen.getByText(/Enter the host LAN address/i)).toBeInTheDocument();
     expect(onJoinSession).not.toHaveBeenCalled();
@@ -80,6 +85,7 @@ describe("SwarmSec Desktop UI components", () => {
         localPeerId="peer-000000000000"
         isConnected={false}
         onPublishReport={onPublish}
+        onPublishSighting={vi.fn().mockResolvedValue(undefined)}
         onPublishOpinion={vi.fn().mockResolvedValue(undefined)}
       />
     );
@@ -90,5 +96,60 @@ describe("SwarmSec Desktop UI components", () => {
     fireEvent.click(screen.getByRole("button", { name: /Sign & Broadcast Report/i }));
     expect(screen.getByText(/Invalid IPv4 address/i)).toBeInTheDocument();
     expect(onPublish).not.toHaveBeenCalled();
+  });
+
+  it("renders fail-closed Keystore Lock screen when safeStorage is unavailable", async () => {
+    (window as { swarmsec?: unknown }).swarmsec = {
+      getKeystoreStatus: vi.fn().mockResolvedValue({
+        available: false,
+        storageMode: null,
+        error: "OS keychain unavailable on Linux headless",
+      }),
+    };
+
+    render(<App />);
+    await waitFor(() => {
+      expect(screen.getByText(/Keystore Encryption Unavailable \(Fail-Closed\)/i)).toBeInTheDocument();
+    });
+    expect(screen.getByText(/--insecure-test-keystore/i)).toBeInTheDocument();
+  });
+
+  it("renders persistent UNPROTECTED TEST KEYSTORE warning banner when insecure opt-in is active", async () => {
+    (window as { swarmsec?: unknown }).swarmsec = {
+      getKeystoreStatus: vi.fn().mockResolvedValue({
+        available: true,
+        storageMode: "insecure-test-plaintext",
+      }),
+      getIdentity: vi.fn().mockResolvedValue({
+        peerId: "peer-111122223333",
+        publicKeyB64: "A".repeat(44),
+        fingerprint: "AA:BB:CC:DD",
+        createdAt: new Date().toISOString(),
+        storageMode: "insecure-test-plaintext",
+      }),
+      getSettings: vi.fn().mockResolvedValue({
+        defaultPort: 9443,
+        inviteTtlMinutes: 30,
+        retentionDays: 30,
+        thresholds: DEFAULT_TRUST_THRESHOLDS,
+      }),
+      getDatabaseStatus: vi.fn().mockResolvedValue({
+        dbPath: "/tmp/swarmsec.sqlite",
+        schemaVersion: 2,
+        reportCount: 0,
+        sightingCount: 0,
+        opinionCount: 0,
+        recoveredFromCorruption: false,
+      }),
+      listStoredMessages: vi.fn().mockResolvedValue([]),
+      onSignalingMessage: vi.fn().mockReturnValue(() => {}),
+      onSessionState: vi.fn().mockReturnValue(() => {}),
+    };
+
+    render(<App />);
+    await waitFor(() => {
+      expect(screen.getByText(/UNPROTECTED TEST KEYSTORE/i)).toBeInTheDocument();
+    });
+    expect(screen.getByText(/LAN WSS TLS 1\.3/i)).toBeInTheDocument();
   });
 });

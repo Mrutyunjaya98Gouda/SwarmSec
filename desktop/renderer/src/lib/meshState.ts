@@ -208,17 +208,20 @@ export function applyTransportEvent(state: MeshState, event: TransportEvent): Me
 
     case "threat_message_received": {
       const p = event.message.payload;
+      const sender = event.message.envelope.credential_id;
       const summary =
-        p.kind === "indicator"
-          ? `Received signed ${p.indicatorType.toUpperCase()} report (${p.indicatorValue}) from ${event.message.envelope.senderPeerId} via ${event.mode}`
-          : `Received signed opinion (${p.verdict}) from ${event.message.envelope.senderPeerId} via ${event.mode}`;
+        p.type === "indicator"
+          ? `Received signed STIX Indicator (${p.pattern}) from ${sender} via ${event.mode}`
+          : p.type === "sighting"
+            ? `Received signed STIX Sighting of ${p.sighting_of_ref} from ${sender} via ${event.mode}`
+            : `Received signed STIX Opinion (${p.opinion}) from ${sender} via ${event.mode}`;
       return {
         ...state,
         events: appendEvent(
           makeEvent(
-            p.kind === "indicator" ? "report_received" : "opinion_received",
+            p.type === "opinion" ? "opinion_received" : "report_received",
             summary,
-            event.message.envelope.senderPeerId
+            sender
           )
         ),
       };

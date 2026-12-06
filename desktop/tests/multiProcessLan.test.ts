@@ -5,8 +5,8 @@ import path from "node:path";
 import readline from "node:readline";
 import { buildSync } from "esbuild";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
-import { SwarmSecDatabase } from "../main/database";
 import { computeAllIndicatorTrust } from "@shared/trust";
+import { SwarmSecDatabase } from "../main/database";
 
 interface WorkerEvent {
   event: string;
@@ -123,7 +123,7 @@ class PeerProcess {
   }
 }
 
-describe("Multi-process LAN session & durable corroboration integration", () => {
+describe("Multi-process encrypted WSS LAN session & STIX 2.1 integration", () => {
   let bundleDir = "";
   let bundlePath = "";
   const tempDirs: string[] = [];
@@ -169,7 +169,7 @@ describe("Multi-process LAN session & durable corroboration integration", () => 
   };
 
   it(
-    "runs 3 separate OS processes with isolated keystores & SQLite DBs across join, signed CTI sharing, corroboration, leave, and host shutdown",
+    "runs 3 separate OS processes over encrypted pinned WSS across join, STIX 2.1 Indicator/Sighting/Opinion sharing, corroboration, leave, and shutdown",
     async () => {
       const hostProc = await spawnPeer();
       const peerA = await spawnPeer();
@@ -178,48 +178,47 @@ describe("Multi-process LAN session & durable corroboration integration", () => 
       const hostId = (await hostProc.call<{ peerId: string }>("whoami")).peerId;
       const peerAId = (await peerA.call<{ peerId: string }>("whoami")).peerId;
       const peerBId = (await peerB.call<{ peerId: string }>("whoami")).peerId;
-
-      // Each OS process has its own unique pseudonymous Ed25519 peer ID
       expect(new Set([hostId, peerAId, peerBId]).size).toBe(3);
 
-      // 1. Host starts real WebSocket signaling server
+      // 1. Host starts encrypted TLS 1.3 WSS server
       const hostInfo = await hostProc.call<{ port: number; inviteCode: string }>("start_host");
       const address = `127.0.0.1:${hostInfo.port}`;
+      const pin = hostInfo.inviteCode.split(".")[1];
 
-      // 2. Peer A joins with valid invite
+      // 2. Peer A joins with valid pinned invite
       await peerA.call("join", { address, inviteCode: hostInfo.inviteCode });
       await hostProc.waitForEvent((e) => e.event === "peer_joined" && e.peerId === peerAId);
 
-      // 3. Peer B rejects bad invite, then joins with valid invite
+      // 3. Peer B rejects bad secret, then joins with valid pinned invite
       await expect(
-        peerB.call("join", { address, inviteCode: "SWARM-0000-0000-0000-0000" })
+        peerB.call("join", { address, inviteCode: `SWARM-0000-0000-0000-0000.${pin}` })
       ).rejects.toThrow(/INVALID_INVITE/);
 
       await peerB.call("join", { address, inviteCode: hostInfo.inviteCode });
       await hostProc.waitForEvent((e) => e.event === "peer_joined" && e.peerId === peerBId);
       await peerA.waitForEvent((e) => e.event === "peer_joined" && e.peerId === peerBId);
 
-      // 4. Peer A broadcasts a signed RFC 8785 STIX-aligned threat report
-      const sentReport = await peerA.call<{
-        reportId: string;
-        indicatorKey: string;
+      // 4. Peer A broadcasts signed RFC 8785 STIX 2.1 Indicator
+      const sentInd = await peerA.call<{
+        indicatorId: string;
+        pattern: string;
         messageId: string;
       }>("send_indicator", { value: "c2-node.example" });
 
       await hostProc.waitForEvent(
         (e) =>
           e.event === "threat_received" &&
-          e.messageId === sentReport.messageId &&
+          e.messageId === sentInd.messageId &&
           e.verified === true
       );
       await peerB.waitForEvent(
         (e) =>
           e.event === "threat_received" &&
-          e.messageId === sentReport.messageId &&
+          e.messageId === sentInd.messageId &&
           e.verified === true
       );
 
-      // Single-source report must be UNCONFIRMED with score 0 on Host
+      // Single-source indicator must be UNCONFIRMED with score 0 on Host
       const beforeCorroboration = await hostProc.call<{
         count: number;
         summaries: Array<{ localCorroborationScore: number; rankingTier: string }>;
@@ -228,38 +227,30 @@ describe("Multi-process LAN session & durable corroboration integration", () => 
       expect(beforeCorroboration.summaries[0].localCorroborationScore).toBe(0);
       expect(beforeCorroboration.summaries[0].rankingTier).toBe("UNCONFIRMED");
 
-      // 5. Peer B submits a signed strongly-agree opinion AND independent report on same indicator
-      await peerB.call("send_opinion", {
-        targetReportId: sentReport.reportId,
-        targetIndicatorKey: sentReport.indicatorKey,
-      });
-      const secondReport = await peerB.call<{
-        reportId: string;
-        indicatorKey: string;
-        messageId: string;
-      }>("send_indicator", { value: "c2-node.example" });
-
+      // 5. Peer B submits a signed STIX 2.1 Sighting targeting Peer A's Indicator
+      const sentSighting = await peerB.call<{ sightingId: string; messageId: string }>(
+        "send_sighting",
+        { targetIndicatorId: sentInd.indicatorId }
+      );
       await hostProc.waitForEvent(
         (e) =>
           e.event === "threat_received" &&
-          e.messageId === secondReport.messageId &&
+          e.messageId === sentSighting.messageId &&
           e.verified === true
       );
 
-      // Host's deterministic local corroboration score must increase with 2 independent sources
       const afterCorroboration = await hostProc.call<{
         count: number;
         summaries: Array<{
           localCorroborationScore: number;
           independentSources: number;
-          rankingTier: string;
+          sightingCount: number;
         }>;
       }>("trust_summaries");
-      expect(afterCorroboration.count).toBe(3);
+      expect(afterCorroboration.count).toBe(2);
       expect(afterCorroboration.summaries[0].independentSources).toBe(2);
-      // Domain entropy weight = 0.7 for the 2nd independent source; same-peer opinion is
-      // deduplicated so Peer B cannot double-count its own weight.
-      expect(afterCorroboration.summaries[0].localCorroborationScore).toBeGreaterThanOrEqual(0.7);
+      expect(afterCorroboration.summaries[0].sightingCount).toBe(1);
+      expect(afterCorroboration.summaries[0].localCorroborationScore).toBe(0.7);
 
       // 6. Peer B leaves -> Host and Peer A observe peer_left
       await peerB.call("disconnect");
@@ -275,11 +266,12 @@ describe("Multi-process LAN session & durable corroboration integration", () => 
       await hostProc.close();
       const reopened = await SwarmSecDatabase.open(hostDataDir);
       const persisted = reopened.listMessages();
-      expect(persisted).toHaveLength(3);
+      expect(persisted).toHaveLength(2);
       const persistedTrust = computeAllIndicatorTrust(
         persisted.map((r) => ({ message: r.message, signatureValid: r.signatureValid }))
       );
       expect(persistedTrust[0].independentSources).toBe(2);
+      expect(persistedTrust[0].sightingCount).toBe(1);
       reopened.close();
     },
     15000

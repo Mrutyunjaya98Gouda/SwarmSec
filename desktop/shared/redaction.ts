@@ -15,7 +15,8 @@ const SENSITIVE_KEYS = new Set([
   "authorization",
 ]);
 
-const INVITE_PATTERN = /SWARM-[A-Z0-9]{4}-[A-Z0-9]{4}-[A-Z0-9]{4}-[A-Z0-9]{4}/gi;
+const INVITE_PATTERN =
+  /SWARM-[A-Z0-9]{4}-[A-Z0-9]{4}-[A-Z0-9]{4}-[A-Z0-9]{4}(?:\.[A-Za-z0-9_-]{20,64})?/gi;
 const PEM_KEY_PATTERN = /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g;
 
 export function redactString(text: string): string {

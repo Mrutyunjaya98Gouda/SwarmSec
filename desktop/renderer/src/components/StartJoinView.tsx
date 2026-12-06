@@ -14,7 +14,7 @@ import {
   RotateCw,
 } from "lucide-react";
 import type { ConnectionState, HostSessionInfo, SessionMode } from "@shared/events";
-import { MAX_DIRECT_MESH_PEERS } from "@shared/protocol";
+import { MAX_DIRECT_MESH_PEERS, MAX_SESSION_PEERS } from "@shared/protocol";
 import { Badge, Button, Card, Input, Label } from "@renderer/components/ui/primitives";
 import { formatDateTime } from "@renderer/lib/utils";
 
@@ -261,7 +261,7 @@ export function StartJoinView({
                   )}
 
                   <div className="mt-2 flex items-center justify-between border-t border-border/60 pt-3">
-                    <span className="text-muted-foreground">SESSION INVITE CODE</span>
+                    <span className="text-muted-foreground">INVITE TOKEN (SECRET + TLS PIN)</span>
                     <button
                       type="button"
                       onClick={() => copyText(hostInfo.inviteCode, "invite")}
@@ -271,8 +271,12 @@ export function StartJoinView({
                       {copiedKey === "invite" ? "Copied" : "Copy"}
                     </button>
                   </div>
-                  <div className="break-all text-sm font-bold tracking-wider text-success">
+                  <div className="break-all text-xs font-bold tracking-wide text-success">
                     {inviteRevoked ? "REVOKED — Rotate to allow new joins" : hostInfo.inviteCode}
+                  </div>
+                  <div className="text-[11px] text-muted-foreground">
+                    TLS 1.3 Pin (SHA-256):{" "}
+                    <span className="text-foreground/85">{hostInfo.tlsFingerprint.slice(0, 23)}…</span>
                   </div>
                   <div className="text-[11px] text-muted-foreground">
                     Expires: {formatDateTime(hostInfo.inviteExpiresAt)}
@@ -335,13 +339,17 @@ export function StartJoinView({
               </li>
               <li>
                 Direct WebRTC mesh supports up to{" "}
-                <strong className="text-foreground">{MAX_DIRECT_MESH_PEERS} peers</strong> on the
-                same Wi-Fi/LAN; larger sessions or restricted firewalls automatically use the
-                honestly labeled Host LAN Relay.
+                <strong className="text-foreground">
+                  {MAX_DIRECT_MESH_PEERS} total participants including the host
+                </strong>{" "}
+                (max 28 pairwise channels); sessions of 9–{MAX_SESSION_PEERS} total participants
+                including the host (or UDP-blocked laptops) automatically use the encrypted Host{" "}
+                <code className="font-mono text-foreground">wss://</code> Relay.
               </li>
               <li>
-                LAN pilot only — do not port-forward to the public internet without TLS + dedicated
-                STUN/TURN infrastructure.
+                LAN signaling &amp; relay use TLS 1.3 with invite-pinned certificates; still do not
+                port-forward to the public internet without dedicated CA-signed{" "}
+                <code className="font-mono text-foreground">wss://</code> + STUN/TURN.
               </li>
             </ul>
           </div>
@@ -375,10 +383,10 @@ export function StartJoinView({
               </div>
 
               <div className="space-y-1.5">
-                <Label htmlFor="join-invite">Session Invite Code</Label>
+                <Label htmlFor="join-invite">Pinned Invite Token</Label>
                 <Input
                   id="join-invite"
-                  placeholder="SWARM-XXXX-XXXX-XXXX-XXXX"
+                  placeholder="SWARM-XXXX-XXXX-XXXX-XXXX.<tls-pin>"
                   value={inviteInput}
                   onChange={(e) => setInviteInput(e.target.value)}
                   autoComplete="off"
@@ -398,9 +406,10 @@ export function StartJoinView({
               Cryptographic Join Handshake
             </div>
             <p className="mt-1.5 leading-relaxed">
-              Your laptop signs a one-time host challenge with its local Ed25519 key before joining.
-              Only your pseudonymous <code className="font-mono text-foreground">peer-*</code> ID is
-              displayed in the mesh — never your personal name, hostname, or IP address.
+              Joining verifies the host&apos;s X.509 certificate SHA-256 pin from the invite token
+              over TLS 1.3 before sending credentials, then signs a host challenge with your local
+              Ed25519 key. Only pseudonymous <code className="font-mono text-foreground">peer-*</code>{" "}
+              IDs appear in the mesh.
             </p>
           </div>
         </Card>

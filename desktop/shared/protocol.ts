@@ -10,10 +10,84 @@ import { SignedThreatMessageSchema } from "./reports";
 
 export const PROTOCOL_VERSION = 1 as const;
 export const MAX_SIGNALING_MESSAGE_BYTES = 64 * 1024; // 64 KiB
-export const MAX_DIRECT_MESH_PEERS = 8; // 8*(8-1)/2 = 28 direct WebRTC data channels max
+/**
+ * Maximum total participants INCLUDING the host in the direct WebRTC full mesh
+ * (8 * 7 / 2 = 28 pairwise DTLS data channels max).
+ */
+export const MAX_DIRECT_MESH_PEERS = 8;
+/**
+ * Maximum total participants INCLUDING the host in an encrypted Host `wss://`
+ * relay session (1 host + up to 31 joiners = 32 total participants).
+ */
+export const MAX_SESSION_PEERS = 32;
 export const HEARTBEAT_INTERVAL_MS = 5_000;
 export const HEARTBEAT_TIMEOUT_MS = 15_000;
 export const MAX_FAILED_JOINS_PER_MINUTE = 5;
+
+const INVITE_SECRET_REGEX = /^SWARM-[A-Z0-9]{4}-[A-Z0-9]{4}-[A-Z0-9]{4}-[A-Z0-9]{4}$/;
+const BASE64URL_SHA256_REGEX = /^[A-Za-z0-9_-]{43}$/;
+
+export type ParsedInviteToken =
+  | {
+      ok: true;
+      secret: string;
+      pinB64Url: string;
+      certFingerprintHex: string;
+      normalizedToken: string;
+    }
+  | { ok: false; error: string };
+
+function decodeBase64UrlToBytes(b64Url: string): Uint8Array | null {
+  if (!BASE64URL_SHA256_REGEX.test(b64Url)) return null;
+  const standard = b64Url.replace(/-/g, "+").replace(/_/g, "/") + "=";
+  try {
+    if (typeof atob === "function") {
+      const bin = atob(standard);
+      const out = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+      return out.length === 32 ? out : null;
+    }
+    const buf = Buffer.from(standard, "base64");
+    return buf.length === 32 ? new Uint8Array(buf) : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Parse a pinned invite token of the form `SWARM-XXXX-XXXX-XXXX-XXXX.<43-char-base64url-sha256>`.
+ * Uppercases ONLY the invite secret prefix so the case-sensitive base64url TLS pin stays intact.
+ */
+export function parseInviteToken(raw: string): ParsedInviteToken {
+  const trimmed = raw.trim();
+  const parts = trimmed.split(".");
+  if (parts.length !== 2) {
+    return {
+      ok: false,
+      error: "Invite must include both the secret code and host TLS pin (SWARM-....<pin>).",
+    };
+  }
+  const secret = parts[0].trim().toUpperCase();
+  const pinB64Url = parts[1].trim();
+  if (!INVITE_SECRET_REGEX.test(secret)) {
+    return { ok: false, error: "Invalid invite secret format (expected SWARM-XXXX-XXXX-XXXX-XXXX)." };
+  }
+  const digestBytes = decodeBase64UrlToBytes(pinB64Url);
+  if (!digestBytes) {
+    return { ok: false, error: "Invalid or malformed TLS certificate pin in invite token." };
+  }
+  let certFingerprintHex = "";
+  for (let i = 0; i < digestBytes.length; i++) {
+    certFingerprintHex += digestBytes[i].toString(16).padStart(2, "0");
+  }
+  return {
+    ok: true,
+    secret,
+    pinB64Url,
+    certFingerprintHex,
+    normalizedToken: `${secret}.${pinB64Url}`,
+  };
+}
 
 export const PeerRoleSchema = z.enum(["host", "peer"]);
 export type PeerRole = z.infer<typeof PeerRoleSchema>;
@@ -37,11 +111,11 @@ export const SignalingMessageSchema = z.discriminatedUnion("type", [
     hostPeerId: z.string().regex(/^peer-[a-f0-9]{12}$/),
     hostPublicKeyB64: z.string().min(32).max(128),
   }),
-  // Joiner -> Host: invite code + Ed25519 signature over canonical(nonce, sessionId, peerId)
+  // Joiner -> Host: invite token (secret + TLS pin) + Ed25519 signature over canonical(nonce, sessionId, peerId)
   z.object({
     v: z.literal(PROTOCOL_VERSION),
     type: z.literal("auth_response"),
-    inviteCode: z.string().min(8).max(128),
+    inviteCode: z.string().min(8).max(160),
     peerId: z.string().regex(/^peer-[a-f0-9]{12}$/),
     publicKeyB64: z.string().min(32).max(128),
     nonceSignature: z.string().min(64).max(256),
@@ -64,6 +138,7 @@ export const SignalingMessageSchema = z.discriminatedUnion("type", [
       "EXPIRED_INVITE",
       "REVOKED_INVITE",
       "INVALID_SIGNATURE",
+      "TLS_PIN_MISMATCH",
       "DUPLICATE_PEER",
       "RATE_LIMITED",
       "SESSION_FULL",

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { AlertTriangle, KeyRound, ShieldOff } from "lucide-react";
 import type {
   AppSettings,
   DatabaseStatus,
@@ -6,14 +7,19 @@ import type {
   StoredThreatRecord,
   TransportAdapter,
 } from "@shared/events";
-import type { LocalIdentitySummary } from "@shared/identity";
-import type { CreateOpinionInput, CreateReportInput } from "@shared/reports";
+import type { KeystoreStatus, LocalIdentitySummary } from "@shared/identity";
+import type {
+  CreateOpinionInput,
+  CreateReportInput,
+  CreateSightingInput,
+} from "@shared/reports";
 import { DEFAULT_TRUST_THRESHOLDS } from "@shared/trust";
 import { Header, type ActiveTab } from "./components/layout/Header";
 import { NetworkConsole } from "./components/NetworkConsole";
 import { PrivacySettingsView } from "./components/PrivacySettingsView";
 import { StartJoinView } from "./components/StartJoinView";
 import { ThreatIntelConsole } from "./components/ThreatIntelConsole";
+import { Card } from "./components/ui/primitives";
 import {
   applyTransportEvent,
   computeTopologyMode,
@@ -32,6 +38,7 @@ const FALLBACK_SETTINGS: AppSettings = {
 
 export default function App() {
   const [activeTab, setActiveTab] = useState<ActiveTab>("start");
+  const [keystoreStatus, setKeystoreStatus] = useState<KeystoreStatus | null>(null);
   const [identity, setIdentity] = useState<LocalIdentitySummary | null>(null);
   const [settings, setSettings] = useState<AppSettings>(FALLBACK_SETTINGS);
   const [dbStatus, setDbStatus] = useState<DatabaseStatus | null>(null);
@@ -99,6 +106,13 @@ export default function App() {
 
     let cancelled = false;
     void (async () => {
+      const ks = await bridge.getKeystoreStatus();
+      if (cancelled) return;
+      setKeystoreStatus(ks);
+      if (!ks.available) {
+        return;
+      }
+
       const [id, cfg, status, msgs] = await Promise.all([
         bridge.getIdentity(),
         bridge.getSettings(),
@@ -136,7 +150,7 @@ export default function App() {
     ensureRealAdapter();
     const info = await bridge.startHost({ port, inviteTtlMinutes });
     setHostInfo(info);
-    showToast(`LAN Host started on port ${info.port}`);
+    showToast(`Encrypted WSS Host started on port ${info.port}`);
   };
 
   const handleRotateInvite = async (inviteTtlMinutes: number) => {
@@ -144,7 +158,7 @@ export default function App() {
     if (!bridge) return;
     const updated = await bridge.rotateInvite({ inviteTtlMinutes });
     setHostInfo((prev) => (prev ? { ...prev, ...updated } : prev));
-    showToast("Session invite rotated.");
+    showToast("Session invite rotated (TLS pin preserved for active peers).");
   };
 
   const handleRevokeInvite = async () => {
@@ -168,7 +182,7 @@ export default function App() {
     ensureRealAdapter();
     setHostInfo(null);
     await bridge.joinSession({ hostAddress, inviteCode });
-    showToast("Authenticated & connected to LAN session.");
+    showToast("Authenticated via pinned TLS 1.3 & joined LAN mesh.");
   };
 
   const handleLeaveSession = async () => {
@@ -183,7 +197,7 @@ export default function App() {
     if (!bridge) return;
     ensureRealAdapter();
     await bridge.reconnectSession();
-    showToast("Reconnected to LAN session.");
+    showToast("Reconnected to encrypted LAN session.");
   };
 
   const handleStartSimulation = () => {
@@ -215,8 +229,17 @@ export default function App() {
       sentDirect: 0,
       sentRelayed: 0,
     };
-    showToast(`Signed & published ${input.indicatorType.toUpperCase()} indicator.`);
+    showToast(`Signed & published STIX 2.1 Indicator (${input.indicatorType.toUpperCase()}).`);
     return delivery;
+  };
+
+  const handlePublishSighting = async (input: CreateSightingInput) => {
+    const bridge = window.swarmsec;
+    if (!bridge) return;
+    const signed = await bridge.createSignedSighting(input);
+    await refreshStore();
+    await adapterRef.current?.sendThreatMessage(signed);
+    showToast("Signed & broadcast STIX 2.1 Sighting corroboration.");
   };
 
   const handlePublishOpinion = async (input: CreateOpinionInput) => {
@@ -225,7 +248,7 @@ export default function App() {
     const signed = await bridge.createSignedOpinion(input);
     await refreshStore();
     await adapterRef.current?.sendThreatMessage(signed);
-    showToast(`Signed & sent "${input.verdict}" corroboration opinion.`);
+    showToast(`Signed & sent STIX 2.1 Opinion ("${input.verdict}").`);
   };
 
   const handleUpdateSettings = async (patch: Partial<AppSettings>) => {
@@ -263,6 +286,51 @@ export default function App() {
   const linkList = useMemo(() => Object.values(meshState.links), [meshState.links]);
   const topologyMode = useMemo(() => computeTopologyMode(meshState.links), [meshState.links]);
 
+  if (keystoreStatus && !keystoreStatus.available) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-background p-6 text-foreground">
+        <Card className="max-w-xl space-y-4 border-destructive/50 bg-destructive/5 p-6">
+          <div className="flex items-center gap-3">
+            <div className="rounded-lg border border-destructive/40 bg-destructive/15 p-2.5">
+              <ShieldOff className="h-6 w-6 text-destructive" />
+            </div>
+            <div>
+              <h1 className="font-mono text-lg font-bold text-destructive">
+                Keystore Encryption Unavailable (Fail-Closed)
+              </h1>
+              <p className="font-mono text-xs text-muted-foreground">
+                SwarmSec refused to store an unencrypted Ed25519 private key on disk.
+              </p>
+            </div>
+          </div>
+
+          <p className="font-mono text-xs leading-relaxed text-foreground/90">
+            {keystoreStatus.error}
+          </p>
+
+          <div className="space-y-2 rounded-md border border-border/70 bg-background/80 p-3.5 font-mono text-xs">
+            <div className="flex items-center gap-1.5 font-semibold text-foreground">
+              <KeyRound className="h-3.5 w-3.5 text-primary-light" />
+              How to proceed
+            </div>
+            <ul className="list-disc space-y-1.5 pl-4 text-muted-foreground">
+              <li>
+                <strong className="text-foreground">Recommended:</strong> Unlock or install your
+                OS keychain provider (Linux GNOME Keyring / KWallet, macOS Keychain, or Windows
+                DPAPI) and restart SwarmSec.
+              </li>
+              <li>
+                <strong className="text-warning">Non-sensitive LAN testing only:</strong> Restart
+                with <code className="text-foreground">swarmsec --insecure-test-keystore</code> to
+                opt in explicitly to unencrypted test key storage.
+              </li>
+            </ul>
+          </div>
+        </Card>
+      </div>
+    );
+  }
+
   return (
     <div className="min-h-screen bg-background text-foreground">
       <Header
@@ -274,6 +342,22 @@ export default function App() {
         peerCount={peerList.length}
         localPeerId={identity?.peerId ?? null}
       />
+
+      {identity?.storageMode === "insecure-test-plaintext" && (
+        <div
+          role="alert"
+          className="border-b border-destructive/50 bg-destructive/15 px-5 py-2 font-mono text-xs text-destructive"
+        >
+          <div className="mx-auto flex max-w-[1440px] items-center gap-2">
+            <AlertTriangle className="h-4 w-4 shrink-0" />
+            <span>
+              <strong>UNPROTECTED TEST KEYSTORE (--insecure-test-keystore):</strong> Ed25519
+              private key is stored on disk without OS keychain encryption. Use non-sensitive test
+              data only.
+            </span>
+          </div>
+        </div>
+      )}
 
       {bannerToast && (
         <div
@@ -335,6 +419,7 @@ export default function App() {
               meshState.connectionState === "hosting" || meshState.connectionState === "connected"
             }
             onPublishReport={handlePublishReport}
+            onPublishSighting={handlePublishSighting}
             onPublishOpinion={handlePublishOpinion}
           />
         )}

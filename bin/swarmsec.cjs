@@ -6,6 +6,33 @@ const path = require("node:path");
 const fs = require("node:fs");
 
 const appRoot = path.resolve(__dirname, "..");
+const pkg = JSON.parse(fs.readFileSync(path.join(appRoot, "package.json"), "utf8"));
+const cliArgs = process.argv.slice(2);
+
+if (cliArgs.includes("--version") || cliArgs.includes("-v")) {
+  console.log(`${pkg.name}@${pkg.version}`);
+  process.exit(0);
+}
+
+if (cliArgs.includes("--help") || cliArgs.includes("-h")) {
+  console.log(
+    [
+      `${pkg.name} v${pkg.version}`,
+      "",
+      "Usage: swarmsec [options]",
+      "",
+      "Options:",
+      "  --insecure-test-keystore   Opt in to unencrypted key storage if OS keychain",
+      "                             (Electron safeStorage) is unavailable. Test data only.",
+      "  -v, --version              Print package version and exit.",
+      "  -h, --help                 Show this help message and exit.",
+      "",
+      "Other flags are forwarded to Electron.",
+    ].join("\n")
+  );
+  process.exit(0);
+}
+
 const mainEntry = path.join(appRoot, "desktop", "dist-electron", "main", "index.cjs");
 
 if (!fs.existsSync(mainEntry)) {
@@ -30,7 +57,7 @@ try {
 const childEnv = { ...process.env };
 delete childEnv.ELECTRON_RUN_AS_NODE;
 
-const args = [appRoot, ...process.argv.slice(2)];
+const args = [appRoot, ...cliArgs];
 const child = spawn(electronBin, args, {
   stdio: "inherit",
   env: childEnv,

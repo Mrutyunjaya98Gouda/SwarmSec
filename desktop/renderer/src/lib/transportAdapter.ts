@@ -41,6 +41,7 @@ export class HybridLanTransportAdapter implements TransportAdapter {
 
   private readonly bridge: SwarmSecBridgeAPI;
   private readonly localPeerId: string;
+  private readonly directConnectTimeoutMs: number;
   private hostPeerId: string | null = null;
   private knownPeers = new Map<string, SessionPeer>();
   private rtcPeers = new Map<string, PeerRtcEntry>();
@@ -49,9 +50,14 @@ export class HybridLanTransportAdapter implements TransportAdapter {
   private unsubSignaling: (() => void) | null = null;
   private unsubState: (() => void) | null = null;
 
-  constructor(bridge: SwarmSecBridgeAPI, localPeerId: string) {
+  constructor(
+    bridge: SwarmSecBridgeAPI,
+    localPeerId: string,
+    options: { directConnectTimeoutMs?: number } = {}
+  ) {
     this.bridge = bridge;
     this.localPeerId = localPeerId;
+    this.directConnectTimeoutMs = options.directConnectTimeoutMs ?? DIRECT_CONNECT_TIMEOUT_MS;
 
     this.unsubSignaling = this.bridge.onSignalingMessage((msg) => {
       void this.handleSignaling(msg);
@@ -187,7 +193,7 @@ export class HybridLanTransportAdapter implements TransportAdapter {
       if (!entry.directOpen) {
         this.activateRelayFallback(remotePeerId);
       }
-    }, DIRECT_CONNECT_TIMEOUT_MS);
+    }, this.directConnectTimeoutMs);
 
     if (isInitiator) {
       const dc = entry.pc.createDataChannel("swarmsec-data", { ordered: true });

@@ -1,44 +1,23 @@
 /**
  * Deterministic, fixed-parameter local corroboration & trust ranking model.
  *
+ * Strictly aligned to `src/swarmsec/node/scoring.py` and `feedback_graph.py`
+ * and verified against shared cross-language JSON vectors (`tests/vectors/trust_scoring_vectors.json`).
+ *
  * AGENTS.md hard constraints:
  * - Single published fixed-parameter formula (never randomized, never an ensemble).
  * - Uses "local corroboration score" / "trust ranking" (never "confidence").
  * - Uses "correlated-evidence down-weighting" (never "collusion detection").
  * - Advisory only — never automates block/allow decisions.
- *
- * Formula (documented in code & README):
- *   1. Validate signature & expiry before counting any report or opinion.
- *   2. Deduplicate repeated reports/opinions by the same pseudonymous peerId.
- *   3. Base score for a single source = 0.0 (UNCONFIRMED — single source).
- *   4. Each additional independent reporter adds entropyWeight(indicatorType):
- *        sha256 = 1.0, url = 0.8, domain = 0.7, ipv4 = 0.5, ipv6 = 0.5
- *      If two reports cite the same externalRef hostname, the duplicate is
- *      flagged `feed_overlap` and contributes 0.0.
- *   5. Signed opinions (endorsements/disagreements) from distinct peers add:
- *        entropyWeight * graphWeight * timeDecay * burstPenalty * sentiment
- *      where:
- *        graphWeight = max(0, 1 - repeatPenalty - mutualAmplification - clusterDensity)
- *        (raises `feedback_downweighted` whenever graphWeight < 1.0)
- *        timeDecay   = 0.5 within 5 min, linearly vesting to 1.0 at 7 days
- *        burstPenalty= 0.7 when consecutive opinions arrive within 1 hour
  */
 
-import type {
-  IndicatorType,
-  SignedThreatMessage,
-  ThreatOpinionPayload,
-  ThreatReportPayload,
+import {
+  extractDisplayFromPattern,
+  type SignedThreatMessage,
+  type StixIndicator,
+  type StixOpinion,
+  type StixSighting,
 } from "./reports";
-import { indicatorKey, isReportExpired } from "./reports";
-
-export const INDICATOR_ENTROPY_WEIGHTS: Record<IndicatorType, number> = {
-  sha256: 1.0,
-  url: 0.8,
-  domain: 0.7,
-  ipv4: 0.5,
-  ipv6: 0.5,
-};
 
 export interface TrustThresholds {
   mediumCorroboration: number;
@@ -62,90 +41,176 @@ export interface VerifiedThreatRecord {
 }
 
 export interface CorroborationSummary {
-  indicatorKey: string;
-  indicatorType: IndicatorType;
+  pattern: string;
+  indicatorTypeLabel: string;
   indicatorValue: string;
-  stixPattern: string;
+  primaryIndicatorId: string;
   localCorroborationScore: number;
   rankingTier: TrustRankingTier;
   statusText: string;
   independentSources: number;
-  rawReportCount: number;
+  rawIndicatorCount: number;
+  sightingCount: number;
   opinionCount: number;
   flags: string[];
   downweighted: boolean;
   explanation: string[];
   reporters: string[];
   latestTimestamp: string;
-  earliestExpiresAt: string;
+  validUntil?: string;
+}
+
+/**
+ * Matches Python `get_pattern_entropy_weight(pattern)` in `src/swarmsec/node/scoring.py`.
+ */
+export function getPatternEntropyWeight(pattern: string): number {
+  const patternLower = pattern.toLowerCase();
+  const trimmed = pattern.trim();
+  let baseWeight = 0.5;
+
+  // 1. Base Entity Entropy
+  if (
+    patternLower.includes("file:hashes") ||
+    patternLower.includes("sha-256") ||
+    patternLower.includes("md5")
+  ) {
+    baseWeight = 1.0;
+  } else if (trimmed.length === 64 && /^[0-9a-f]+$/i.test(trimmed)) {
+    baseWeight = 1.0;
+  } else if (
+    patternLower.includes("windows-registry-key") ||
+    patternLower.includes("mutex:name")
+  ) {
+    baseWeight = 1.2;
+  } else if (patternLower.includes("url:value")) {
+    baseWeight = 0.8;
+  } else if (patternLower.includes("domain-name:value")) {
+    baseWeight = 0.7;
+  } else if (
+    patternLower.includes("ipv4-addr:value") ||
+    patternLower.includes("ipv6-addr:value")
+  ) {
+    baseWeight = 0.5;
+  }
+
+  // 2. Specificity Multipliers
+  let multiplier = 1.0;
+
+  if (patternLower.includes(" and ")) {
+    multiplier *= 1.2;
+  }
+
+  if (patternLower.includes("url:value")) {
+    const regex = /url:value\s*=\s*'([^']+)'/gi;
+    let match: RegExpExecArray | null;
+    while ((match = regex.exec(patternLower)) !== null) {
+      const rawUrl = match[1];
+      let urlPath = "";
+      try {
+        urlPath = new URL(rawUrl).pathname;
+      } catch {
+        const slashIdx = rawUrl.indexOf("/");
+        if (slashIdx >= 0) {
+          urlPath = rawUrl.slice(slashIdx);
+        }
+      }
+      if (urlPath && urlPath.length > 1 && urlPath !== "/") {
+        multiplier *= 1.5;
+        break;
+      }
+    }
+  }
+
+  if (
+    patternLower.includes("network-traffic:dst_port") ||
+    patternLower.includes("network-traffic:src_port")
+  ) {
+    multiplier *= 1.2;
+  }
+
+  if (
+    patternLower.includes("x509-certificate:hashes") ||
+    patternLower.includes("jarm")
+  ) {
+    multiplier *= 1.5;
+  }
+
+  return Math.round(baseWeight * multiplier * 100) / 100;
 }
 
 export interface EndorsementGraph {
-  edges: Map<string, Map<string, number>>; // giver -> (target -> count)
-  totals: Map<string, number>; // giver -> total endorsements given
+  edges: Map<string, Map<string, number>>; // giver_cred -> (target_cred -> count)
+  totals: Map<string, number>; // giver_cred -> total endorsements given
 }
 
 export function buildEndorsementGraph(records: VerifiedThreatRecord[]): EndorsementGraph {
   const edges = new Map<string, Map<string, number>>();
   const totals = new Map<string, number>();
 
-  const reportCreators = new Map<string, string>();
+  const targetCreators = new Map<string, string>();
   for (const rec of records) {
     if (!rec.signatureValid) continue;
-    if (rec.message.payload.kind === "indicator") {
-      reportCreators.set(rec.message.payload.reportId, rec.message.envelope.senderPeerId);
-      reportCreators.set(rec.message.envelope.messageId, rec.message.envelope.senderPeerId);
+    const p = rec.message.payload;
+    if (p.type === "indicator" || p.type === "sighting") {
+      targetCreators.set(p.id, rec.message.envelope.credential_id);
+      targetCreators.set(rec.message.envelope.message_id, rec.message.envelope.credential_id);
     }
   }
 
   for (const rec of records) {
     if (!rec.signatureValid) continue;
-    if (rec.message.payload.kind !== "opinion") continue;
-    const giver = rec.message.envelope.senderPeerId;
-    const target = reportCreators.get(rec.message.payload.targetReportId);
-    if (!target || target === giver) continue;
+    if (rec.message.payload.type !== "opinion") continue;
+    const giver = rec.message.envelope.credential_id;
 
-    let giverMap = edges.get(giver);
-    if (!giverMap) {
-      giverMap = new Map<string, number>();
-      edges.set(giver, giverMap);
+    for (const refId of rec.message.payload.object_refs) {
+      const target = targetCreators.get(refId);
+      if (!target || target === giver) continue;
+
+      let giverMap = edges.get(giver);
+      if (!giverMap) {
+        giverMap = new Map<string, number>();
+        edges.set(giver, giverMap);
+      }
+      giverMap.set(target, (giverMap.get(target) ?? 0) + 1);
+      totals.set(giver, (totals.get(giver) ?? 0) + 1);
     }
-    giverMap.set(target, (giverMap.get(target) ?? 0) + 1);
-    totals.set(giver, (totals.get(giver) ?? 0) + 1);
   }
 
   return { edges, totals };
 }
 
 export function computeClusterDensity(
-  giverPeerId: string,
-  targetPeerId: string,
+  giverCred: string,
+  targetCred: string,
   graph: EndorsementGraph
 ): number {
-  const giverTargets = graph.edges.get(giverPeerId);
+  const giverTargets = graph.edges.get(giverCred);
   if (!giverTargets || giverTargets.size <= 1) return 0;
 
-  const otherTargets = Array.from(giverTargets.keys()).filter((id) => id !== targetPeerId);
+  const otherTargets = Array.from(giverTargets.keys()).filter((id) => id !== targetCred);
   if (otherTargets.length === 0) return 0;
 
   let mutualCount = 0;
   for (const other of otherTargets) {
     const otherEdges = graph.edges.get(other);
-    if (otherEdges && otherEdges.has(targetPeerId)) {
+    if (otherEdges && otherEdges.has(targetCred)) {
       mutualCount += 1;
     }
   }
   return mutualCount / otherTargets.length;
 }
 
+/**
+ * Matches Python `get_feedback_weight(...)` in `src/swarmsec/node/feedback_graph.py`.
+ */
 export function computeFeedbackGraphWeight(
-  giverPeerId: string,
-  targetPeerId: string,
+  giverCred: string,
+  targetCred: string,
   graph: EndorsementGraph
 ): number {
-  const giverEdges = graph.edges.get(giverPeerId);
-  const endorsementsToTarget = giverEdges?.get(targetPeerId) ?? 0;
-  const totalEndorsements = graph.totals.get(giverPeerId) ?? 0;
+  const giverEdges = graph.edges.get(giverCred);
+  const endorsementsToTarget = giverEdges?.get(targetCred) ?? 0;
+  const totalEndorsements = graph.totals.get(giverCred) ?? 0;
 
   // Signal 1: Repeat endorsement penalty
   const repeatPenalty =
@@ -154,9 +219,9 @@ export function computeFeedbackGraphWeight(
       : (endorsementsToTarget - 1) / (totalEndorsements - 1);
 
   // Signal 2: Mutual endorsement amplification
-  const targetEdges = graph.edges.get(targetPeerId);
-  const targetTotal = graph.totals.get(targetPeerId) ?? 0;
-  const targetToGiver = targetEdges?.get(giverPeerId) ?? 0;
+  const targetEdges = graph.edges.get(targetCred);
+  const targetTotal = graph.totals.get(targetCred) ?? 0;
+  const targetToGiver = targetEdges?.get(giverCred) ?? 0;
   let mutualPenalty = 0;
   if (targetToGiver > 0) {
     mutualPenalty =
@@ -165,7 +230,7 @@ export function computeFeedbackGraphWeight(
   const mutualAmplification = repeatPenalty * mutualPenalty;
 
   // Signal 3: Cluster density penalty
-  const clusterPenalty = computeClusterDensity(giverPeerId, targetPeerId, graph);
+  const clusterPenalty = computeClusterDensity(giverCred, targetCred, graph);
 
   const finalWeight = Math.max(0, 1 - repeatPenalty - mutualAmplification - clusterPenalty);
   return Math.round(finalWeight * 100) / 100;
@@ -174,14 +239,14 @@ export function computeFeedbackGraphWeight(
 function extractUrlHost(urlStr?: string): string | null {
   if (!urlStr) return null;
   try {
-    return new URL(urlStr).hostname.toLowerCase();
+    return new URL(urlStr).host.toLowerCase() || urlStr.trim().toLowerCase();
   } catch {
     return urlStr.trim().toLowerCase() || null;
   }
 }
 
-export function computeIndicatorTrust(
-  key: string,
+export function computePatternCorroboration(
+  pattern: string,
   allRecords: VerifiedThreatRecord[],
   options: {
     nowMs?: number;
@@ -191,183 +256,288 @@ export function computeIndicatorTrust(
   const nowMs = options.nowMs ?? Date.now();
   const thresholds = options.thresholds ?? DEFAULT_TRUST_THRESHOLDS;
 
-  const validReports: { message: SignedThreatMessage; payload: ThreatReportPayload }[] = [];
-  const validOpinions: { message: SignedThreatMessage; payload: ThreatOpinionPayload }[] = [];
+  const indicatorRecords: { message: SignedThreatMessage; payload: StixIndicator }[] = [];
+  const indicatorIds = new Set<string>();
+  const indicatorMsgIds = new Set<string>();
 
   for (const rec of allRecords) {
     if (!rec.signatureValid) continue;
-    if (rec.message.payload.kind === "indicator") {
-      const k = indicatorKey(rec.message.payload.indicatorType, rec.message.payload.indicatorValue);
-      if (k === key) {
-        validReports.push({ message: rec.message, payload: rec.message.payload });
-      }
-    } else if (rec.message.payload.kind === "opinion") {
-      if (rec.message.payload.targetIndicatorKey === key) {
-        validOpinions.push({ message: rec.message, payload: rec.message.payload });
+    if (rec.message.payload.type === "indicator" && rec.message.payload.pattern === pattern) {
+      indicatorRecords.push({ message: rec.message, payload: rec.message.payload });
+      indicatorIds.add(rec.message.payload.id);
+      indicatorMsgIds.add(rec.message.envelope.message_id);
+    }
+  }
+
+  if (indicatorRecords.length === 0) return null;
+
+  // Collect verified Sightings referencing any matching Indicator ID
+  const sightingRecords: { message: SignedThreatMessage; payload: StixSighting }[] = [];
+  const sightingIds = new Set<string>();
+  const sightingMsgIds = new Set<string>();
+
+  for (const rec of allRecords) {
+    if (!rec.signatureValid) continue;
+    if (
+      rec.message.payload.type === "sighting" &&
+      indicatorIds.has(rec.message.payload.sighting_of_ref)
+    ) {
+      sightingRecords.push({ message: rec.message, payload: rec.message.payload });
+      sightingIds.add(rec.message.payload.id);
+      sightingMsgIds.add(rec.message.envelope.message_id);
+    }
+  }
+
+  // Collect verified Opinions referencing any Indicator, Sighting, or Message ID in this group
+  const relevantOpinions: { message: SignedThreatMessage; payload: StixOpinion }[] = [];
+  for (const rec of allRecords) {
+    if (!rec.signatureValid) continue;
+    if (rec.message.payload.type === "opinion") {
+      const targetsGroup = rec.message.payload.object_refs.some(
+        (ref) =>
+          indicatorIds.has(ref) ||
+          indicatorMsgIds.has(ref) ||
+          sightingIds.has(ref) ||
+          sightingMsgIds.has(ref)
+      );
+      if (targetsGroup) {
+        relevantOpinions.push({ message: rec.message, payload: rec.message.payload });
       }
     }
   }
 
-  if (validReports.length === 0) return null;
-
-  validReports.sort(
+  indicatorRecords.sort(
     (a, b) => Date.parse(a.message.envelope.timestamp) - Date.parse(b.message.envelope.timestamp)
   );
-  const activeReports = validReports.filter((r) => !isReportExpired(r.payload, nowMs));
-  const first = validReports[0];
-  const latest = validReports[validReports.length - 1];
-  const entropyWeight = INDICATOR_ENTROPY_WEIGHTS[first.payload.indicatorType];
+  const firstIndicator = indicatorRecords[0];
+  const display = extractDisplayFromPattern(pattern);
+  const entropyWeight = getPatternEntropyWeight(pattern);
 
-  if (activeReports.length === 0) {
+  // Filter expired indicators if valid_until is present
+  const activeIndicators = indicatorRecords.filter(
+    (r) => !r.payload.valid_until || Date.parse(r.payload.valid_until) >= nowMs
+  );
+  if (activeIndicators.length === 0) {
+    const latestTs =
+      indicatorRecords[indicatorRecords.length - 1].message.envelope.timestamp;
     return {
-      indicatorKey: key,
-      indicatorType: first.payload.indicatorType,
-      indicatorValue: first.payload.indicatorValue,
-      stixPattern: first.payload.stixPattern,
+      pattern,
+      indicatorTypeLabel: display.indicatorTypeLabel,
+      indicatorValue: display.indicatorValue,
+      primaryIndicatorId: firstIndicator.payload.id,
       localCorroborationScore: 0,
       rankingTier: "EXPIRED",
-      statusText: "EXPIRED — all reports past validity window",
+      statusText: "EXPIRED — all indicator validity windows elapsed",
       independentSources: 0,
-      rawReportCount: validReports.length,
-      opinionCount: validOpinions.length,
+      rawIndicatorCount: indicatorRecords.length,
+      sightingCount: sightingRecords.length,
+      opinionCount: relevantOpinions.length,
       flags: ["expired"],
       downweighted: false,
-      explanation: ["All signed reports for this indicator have passed their expiresAt timestamp."],
-      reporters: Array.from(new Set(validReports.map((r) => r.message.envelope.senderPeerId))),
-      latestTimestamp: latest.message.envelope.timestamp,
-      earliestExpiresAt: first.payload.expiresAt,
+      explanation: ["All signed STIX indicators for this pattern have passed their valid_until time."],
+      reporters: Array.from(
+        new Set([
+          ...indicatorRecords.map((r) => r.message.envelope.credential_id),
+          ...sightingRecords.map((s) => s.message.envelope.credential_id),
+        ])
+      ),
+      latestTimestamp: latestTs,
+      validUntil: firstIndicator.payload.valid_until,
     };
   }
 
-  const seenPeers = new Set<string>();
-  const seenHosts = new Set<string>();
+  // Merge active indicators & sightings chronologically for observation corroboration
+  const activeIndicatorIds = new Set(activeIndicators.map((i) => i.payload.id));
+  const activeSightings = sightingRecords.filter((s) =>
+    activeIndicatorIds.has(s.payload.sighting_of_ref)
+  );
+
+  const sortedObservations: {
+    message: SignedThreatMessage;
+    payload: StixIndicator | StixSighting;
+  }[] = [...activeIndicators, ...activeSightings].sort(
+    (a, b) => Date.parse(a.message.envelope.timestamp) - Date.parse(b.message.envelope.timestamp)
+  );
+
+  const seenCredentials = new Set<string>();
+  const seenFeeds = new Set<string>();
+  const seenDescriptions: Set<string>[] = [];
   const flags = new Set<string>();
   const explanation: string[] = [];
+
+  const observationCreators = new Map<string, string>();
+  for (const obs of sortedObservations) {
+    observationCreators.set(obs.payload.id, obs.message.envelope.credential_id);
+    observationCreators.set(obs.message.envelope.message_id, obs.message.envelope.credential_id);
+  }
 
   let independentSources = 0;
   let score = 0;
 
-  for (const rep of activeReports) {
-    const peerId = rep.message.envelope.senderPeerId;
-    if (seenPeers.has(peerId)) {
-      explanation.push(`Deduplicated repeat report from ${peerId}.`);
+  for (const obs of sortedObservations) {
+    const credId = obs.message.envelope.credential_id;
+    if (seenCredentials.has(credId)) {
+      explanation.push(`Deduplicated repeat ${obs.payload.type} from ${credId}.`);
       continue;
     }
-    seenPeers.add(peerId);
+    seenCredentials.add(credId);
 
-    const refHost = extractUrlHost(rep.payload.externalRef);
-    let independent = true;
-    if (refHost) {
-      if (seenHosts.has(refHost)) {
-        independent = false;
-        flags.add("feed_overlap");
-        explanation.push(
-          `Report from ${peerId} shares external reference host "${refHost}" (flagged feed_overlap, +0.00).`
-        );
-      } else {
-        seenHosts.add(refHost);
+    let isIndependent = true;
+    let hasReferences = false;
+
+    for (const ref of obs.payload.external_references ?? []) {
+      if (ref.url) {
+        hasReferences = true;
+        const domain = extractUrlHost(ref.url);
+        if (domain) {
+          if (seenFeeds.has(domain)) {
+            isIndependent = false;
+            flags.add("feed_overlap");
+            explanation.push(
+              `${obs.payload.type} from ${credId} shares external reference host "${domain}" (flagged feed_overlap, +0.00).`
+            );
+          } else {
+            seenFeeds.add(domain);
+          }
+        }
       }
     }
 
-    if (independent) {
+    const desc =
+      obs.payload.description || ("name" in obs.payload ? obs.payload.name ?? "" : "");
+    if (desc) {
+      const tokens = new Set(desc.toLowerCase().trim().split(/\s+/).filter(Boolean));
+      if (tokens.size > 0) {
+        for (const seenDesc of seenDescriptions) {
+          let intersection = 0;
+          for (const t of tokens) {
+            if (seenDesc.has(t)) intersection += 1;
+          }
+          const union = tokens.size + seenDesc.size - intersection;
+          if (union > 0 && intersection / union > 0.8) {
+            isIndependent = false;
+            flags.add("semantic_overlap");
+            explanation.push(
+              `${obs.payload.type} from ${credId} exhibits >80% text similarity to prior report (flagged semantic_overlap, +0.00).`
+            );
+          }
+        }
+        seenDescriptions.push(tokens);
+      }
+    }
+
+    if (independentSources > 0 && !hasReferences) {
+      flags.add("missing_external_references");
+    }
+
+    if (isIndependent) {
       independentSources += 1;
       if (independentSources === 1) {
         explanation.push(
-          `Initial verified report by ${peerId} (${rep.payload.indicatorType}, entropy weight ${entropyWeight.toFixed(1)}; base score 0.00).`
+          `Initial verified ${obs.payload.type} by ${credId} (entropy weight ${entropyWeight.toFixed(2)}; base score 0.00).`
         );
       } else {
         score += entropyWeight;
         explanation.push(
-          `Independent corroborating report from ${peerId} added +${entropyWeight.toFixed(2)}.`
+          `Independent corroborating ${obs.payload.type} from ${credId} added +${entropyWeight.toFixed(2)}.`
         );
       }
     }
   }
 
-  // Correlated-evidence down-weighting on signed opinions
-  if (validOpinions.length > 0) {
+  // Process Opinions using exact Python graph-based correlated-evidence down-weighting + vesting + burst
+  if (relevantOpinions.length > 0) {
     const graph = buildEndorsementGraph(allRecords);
-    const reportCreators = new Map<string, string>();
-    for (const r of activeReports) {
-      reportCreators.set(r.payload.reportId, r.message.envelope.senderPeerId);
-      reportCreators.set(r.message.envelope.messageId, r.message.envelope.senderPeerId);
-    }
 
-    validOpinions.sort(
+    relevantOpinions.sort(
       (a, b) => Date.parse(a.message.envelope.timestamp) - Date.parse(b.message.envelope.timestamp)
     );
 
-    const publishMs = Date.parse(activeReports[0].message.envelope.timestamp);
+    const publishMs = Date.parse(sortedObservations[0].message.envelope.timestamp);
     let prevOpinionMs: number | null = null;
 
-    for (const op of validOpinions) {
-      const giver = op.message.envelope.senderPeerId;
-      const targetPeer =
-        reportCreators.get(op.payload.targetReportId) ?? activeReports[0].message.envelope.senderPeerId;
+    for (const op of relevantOpinions) {
+      const giver = op.message.envelope.credential_id;
 
-      if (giver === targetPeer || seenPeers.has(giver)) {
+      let targetCredId: string | undefined;
+      for (const ref of op.payload.object_refs) {
+        const found = observationCreators.get(ref);
+        if (found) {
+          targetCredId = found;
+          break;
+        }
+      }
+      if (!targetCredId) {
+        targetCredId = sortedObservations[0].message.envelope.credential_id;
+      }
+
+      if (giver === targetCredId || seenCredentials.has(giver)) {
         continue;
       }
 
       let sentiment = 1.0;
-      if (op.payload.verdict === "disagree" || op.payload.verdict === "strongly-disagree") {
+      if (op.payload.opinion === "disagree" || op.payload.opinion === "strongly-disagree") {
         sentiment = -1.0;
-      } else if (op.payload.verdict === "neutral") {
+      } else if (op.payload.opinion === "neutral") {
         sentiment = 0.0;
       }
 
-      const graphWeight = computeFeedbackGraphWeight(giver, targetPeer, graph);
+      const graphWeight = computeFeedbackGraphWeight(giver, targetCredId, graph);
       if (graphWeight < 1.0) {
         flags.add("feedback_downweighted");
       }
 
       const opMs = Date.parse(op.message.envelope.timestamp);
-      const deltaSec = (opMs - publishMs) / 1000;
       let timeDecay = 0.5;
-      if (deltaSec > 7 * 86400) {
-        timeDecay = 1.0;
-      } else if (deltaSec > 300) {
-        timeDecay = 0.5 + 0.5 * ((deltaSec - 300) / (7 * 86400 - 300));
-      }
-
       let burstPenalty = 1.0;
-      if (prevOpinionMs !== null) {
-        const sincePrevSec = (opMs - prevOpinionMs) / 1000;
-        if (sincePrevSec >= 0 && sincePrevSec < 3600) {
-          burstPenalty = 0.7;
-          flags.add("velocity_burst_penalty");
+      if (!Number.isNaN(publishMs) && !Number.isNaN(opMs)) {
+        const deltaSincePublish = (opMs - publishMs) / 1000;
+        if (deltaSincePublish > 7 * 86400) {
+          timeDecay = 1.0;
+        } else if (deltaSincePublish > 300) {
+          const fraction = (deltaSincePublish - 300) / (7 * 86400 - 300);
+          timeDecay = 0.5 + 0.5 * fraction;
         }
-      }
-      prevOpinionMs = opMs;
 
-      const effectiveWeight = graphWeight * timeDecay * burstPenalty;
-      if (effectiveWeight > 0 && sentiment !== 0) {
-        seenPeers.add(giver);
-        if (sentiment > 0) independentSources += 1;
-        const delta = entropyWeight * effectiveWeight * sentiment;
+        if (prevOpinionMs !== null) {
+          const deltaSincePrev = (opMs - prevOpinionMs) / 1000;
+          if (deltaSincePrev >= 0 && deltaSincePrev < 3600) {
+            burstPenalty = 0.7;
+            flags.add("velocity_burst_penalty");
+          }
+        }
+        prevOpinionMs = opMs;
+      }
+
+      const weight = graphWeight * timeDecay * burstPenalty;
+      if (weight > 0 && sentiment !== 0.0) {
+        seenCredentials.add(giver);
+        if (sentiment > 0) {
+          independentSources += 1;
+        }
+        const delta = entropyWeight * weight * sentiment;
         score += delta;
         explanation.push(
-          `Opinion (${op.payload.verdict}) from ${giver}: graphWeight=${graphWeight.toFixed(2)}, vesting=${timeDecay.toFixed(2)}, burst=${burstPenalty.toFixed(2)} -> ${delta >= 0 ? "+" : ""}${delta.toFixed(2)}.`
+          `STIX Opinion (${op.payload.opinion}) from ${giver}: graphWeight=${graphWeight.toFixed(2)}, vesting=${timeDecay.toFixed(2)}, burst=${burstPenalty.toFixed(2)} -> ${delta >= 0 ? "+" : ""}${delta.toFixed(2)}.`
         );
       } else if (graphWeight === 0) {
         explanation.push(
-          `Opinion from ${giver} down-weighted to 0.00 due to dense mutual endorsement clustering.`
+          `STIX Opinion from ${giver} down-weighted to 0.00 due to dense mutual endorsement clustering.`
         );
       }
     }
   }
 
-  const roundedScore = Math.round(score * 100) / 100;
   let rankingTier: TrustRankingTier;
   let statusText: string;
 
   if (independentSources <= 1) {
     rankingTier = "UNCONFIRMED";
     statusText = "UNCONFIRMED — single source, awaiting corroboration";
-  } else if (roundedScore >= thresholds.highCorroboration) {
+  } else if (score >= thresholds.highCorroboration) {
     rankingTier = "HIGH_CORROBORATION";
     statusText = "CONFIRMED — high corroboration";
-  } else if (roundedScore >= thresholds.mediumCorroboration) {
+  } else if (score >= thresholds.mediumCorroboration) {
     rankingTier = "MEDIUM_CORROBORATION";
     statusText = "CONFIRMED — medium corroboration";
   } else {
@@ -375,23 +545,26 @@ export function computeIndicatorTrust(
     statusText = "UNCONFIRMED — insufficient corroboration score";
   }
 
+  const allObsLatest = sortedObservations[sortedObservations.length - 1];
+
   return {
-    indicatorKey: key,
-    indicatorType: first.payload.indicatorType,
-    indicatorValue: first.payload.indicatorValue,
-    stixPattern: first.payload.stixPattern,
-    localCorroborationScore: roundedScore,
+    pattern,
+    indicatorTypeLabel: display.indicatorTypeLabel,
+    indicatorValue: display.indicatorValue,
+    primaryIndicatorId: activeIndicators[0].payload.id,
+    localCorroborationScore: Math.round(score * 100) / 100,
     rankingTier,
     statusText,
     independentSources,
-    rawReportCount: activeReports.length,
-    opinionCount: validOpinions.length,
+    rawIndicatorCount: activeIndicators.length,
+    sightingCount: activeSightings.length,
+    opinionCount: relevantOpinions.length,
     flags: Array.from(flags).sort(),
     downweighted: flags.has("feedback_downweighted"),
     explanation,
-    reporters: Array.from(new Set(activeReports.map((r) => r.message.envelope.senderPeerId))),
-    latestTimestamp: latest.message.envelope.timestamp,
-    earliestExpiresAt: activeReports[0].payload.expiresAt,
+    reporters: Array.from(new Set(sortedObservations.map((r) => r.message.envelope.credential_id))),
+    latestTimestamp: allObsLatest.message.envelope.timestamp,
+    validUntil: activeIndicators[0].payload.valid_until,
   };
 }
 
@@ -399,16 +572,16 @@ export function computeAllIndicatorTrust(
   allRecords: VerifiedThreatRecord[],
   options: { nowMs?: number; thresholds?: TrustThresholds } = {}
 ): CorroborationSummary[] {
-  const keys = new Set<string>();
+  const patterns = new Set<string>();
   for (const rec of allRecords) {
-    if (rec.signatureValid && rec.message.payload.kind === "indicator") {
-      keys.add(indicatorKey(rec.message.payload.indicatorType, rec.message.payload.indicatorValue));
+    if (rec.signatureValid && rec.message.payload.type === "indicator") {
+      patterns.add(rec.message.payload.pattern);
     }
   }
 
   const summaries: CorroborationSummary[] = [];
-  for (const k of keys) {
-    const s = computeIndicatorTrust(k, allRecords, options);
+  for (const pat of patterns) {
+    const s = computePatternCorroboration(pat, allRecords, options);
     if (s) summaries.push(s);
   }
 

@@ -68,8 +68,10 @@ export function PrivacySettingsView({
               Local Pseudonymous Identity
             </h3>
             {identity && (
-              <Badge variant={identity.storageMode === "safeStorage" ? "success" : "warning"}>
-                {identity.storageMode === "safeStorage" ? "OS Keychain Encrypted" : "0600 File Fallback"}
+              <Badge variant={identity.storageMode === "safeStorage" ? "success" : "destructive"}>
+                {identity.storageMode === "safeStorage"
+                  ? "OS Keychain Encrypted (safeStorage)"
+                  : "UNENCRYPTED TEST KEYSTORE"}
               </Badge>
             )}
           </div>
@@ -120,8 +122,8 @@ export function PrivacySettingsView({
             <div className="space-y-1.5 rounded bg-background/60 p-3 font-mono text-[11px]">
               <div className="break-all text-foreground/90">Path: {dbStatus.dbPath}</div>
               <div className="text-muted-foreground">
-                Schema v{dbStatus.schemaVersion} · {dbStatus.reportCount} reports ·{" "}
-                {dbStatus.opinionCount} opinions
+                Schema v{dbStatus.schemaVersion} · {dbStatus.reportCount} indicators ·{" "}
+                {dbStatus.sightingCount} sightings · {dbStatus.opinionCount} opinions
               </div>
               {dbStatus.recoveredFromCorruption && (
                 <div className="text-warning">

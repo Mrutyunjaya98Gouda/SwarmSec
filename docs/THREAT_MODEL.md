@@ -1,7 +1,7 @@
 # SwarmSec Desktop LAN Pilot — Threat Model & Security Boundaries
 
 > [!IMPORTANT]
-> **Scope Notice:** This desktop application is designed for a **controlled shared-LAN pilot**. It is **not** an anonymous network, is **not** internet-ready without external TLS + STUN/TURN infrastructure, and does **not** eliminate credentialed Sybil/collusion attacks by invite codes alone.
+> **Scope Notice:** SwarmSec Desktop is designed for a **controlled shared-LAN environment**. It uses encrypted `wss://` TLS 1.3 (with invite-pinned self-signed certificates) and DTLS WebRTC data channels on the local network, is **not** an anonymous mixnet, is **not** internet-ready without dedicated CA-signed `wss://` + STUN/TURN infrastructure, and is currently **verified locally on Linux (awaiting physical multi-laptop Wi-Fi sign-off in [docs/TWO_LAPTOP_LAN_TEST.md](TWO_LAPTOP_LAN_TEST.md))**.
 
 ---
 
@@ -9,10 +9,10 @@
 
 | Asset | Storage / Location | Protection |
 |---|---|---|
-| Local Ed25519 Private Key | Electron `userData/swarmsec-data/swarmsec-identity.json` | Encrypted at rest via OS keychain (`safeStorage`) when available, or `0o600` file fallback. Never exposed to renderer or IPC. |
-| Session Invite Code | In-memory on Host Main Process only | 128-bit cryptographically random token (`SWARM-XXXX-XXXX-XXXX-XXXX`), time-bounded TTL, one-click rotation & revocation, constant-time comparison, redacted from logs. |
-| Threat-Intelligence Reports & Opinions | `userData/swarmsec-data/swarmsec.sqlite` | RFC 8785 canonicalized + Ed25519-signed envelopes separated from STIX-aligned payloads; constrained to TLP `CLEAR` / `GREEN` only. |
-| Local Privacy & Pseudonymity | Renderer UI & Main Process logs | Mesh UI renders only `peer-<hash>` pseudonyms; personal names, hostnames, and IP addresses are omitted from peer cards/graph. |
+| **Local Ed25519 Private Key** | Electron `userData/swarmsec-data/swarmsec-identity.json` | **Fail-closed default:** requires OS keychain encryption via Electron `safeStorage` (`DPAPI` / `Keychain` / `GNOME Keyring` / `KWallet`). If unavailable, startup fails closed without writing key material. Unencrypted key storage (`storageMode: "insecure-test-plaintext"`, POSIX `0o600` access control — *not* encryption) requires an explicit `--insecure-test-keystore` CLI opt-in and renders a persistent red warning banner in the UI. Private keys never cross IPC. |
+| **Session Invite Token** | In-memory on Host Main Process only | Wire format `SWARM-XXXX-XXXX-XXXX-XXXX.<pin>`: 128-bit random secret + 43-char base64url SHA-256 pin of the Host's ephemeral X.509v3 TLS cert. Time-bounded TTL, one-click rotate/revoke, constant-time comparison, and redacted from structured logs (`desktop/shared/redaction.ts`). |
+| **Threat-Intelligence Objects** | `userData/swarmsec-data/swarmsec.sqlite` | Constrained STIX 2.1 profile (`Indicator`, `Sighting`, `Opinion`, `Observed-Data-lite`, `Identity`, `Marking-Definition`) restricted to official `TLP:CLEAR` and `TLP:GREEN` marking UUIDs (`TLP:AMBER` and `TLP:RED` rejected). Separated strictly from the SwarmSec transport envelope, RFC 8785 canonicalized, and Ed25519-signed. |
+| **Local Pseudonymity** | Renderer UI & Main Process logs | Mesh UI renders only `peer-<12-hex>` pseudonyms derived from SPKI public keys; personal names, hostnames, and IP addresses are omitted from peer cards and the graph. |
 
 ---
 
@@ -20,25 +20,27 @@
 
 1. **Renderer ↔ Main Process (IPC Boundary)**
    - Renderer runs with `contextIsolation: true`, `sandbox: true`, `nodeIntegration: false`, `webSecurity: true`, and strict `Content-Security-Policy` (`default-src 'self'`).
-   - All external navigation (`will-navigate`) and popup windows (`setWindowOpenHandler`) are blocked; OS device permissions (camera/mic/geolocation) are denied.
-   - Only narrow, Zod-validated IPC channels exist via `desktop/main/preload.ts`. Private keys and raw sockets never cross into the renderer.
-2. **Host Laptop ↔ LAN Peers (Signaling & Relay Boundary)**
-   - Host binds `0.0.0.0:<port>` on the local LAN.
-   - Joining peers must present a valid, non-expired, non-revoked invite code AND sign a host-issued 24-byte random challenge nonce with their Ed25519 private key before admission.
-   - All signaling frames are capped at **64 KiB** and validated against strict Zod schemas; failed joins are rate-limited to **5 attempts per IP per 60 seconds**.
+   - External navigation (`will-navigate`) and popup windows (`setWindowOpenHandler`) are blocked; OS device permissions (camera/mic/geolocation) are denied.
+   - Only narrow, Zod-validated IPC channels exist via `desktop/main/preload.ts`. Private keys and sockets stay in the Main Process.
+2. **Host Laptop ↔ LAN Peers (`wss://` TLS 1.3 + Certificate Pinning Boundary)**
+   - Host binds `0.0.0.0:<port>` over HTTPS/TLS using a fresh per-session ephemeral Ed25519 X.509v3 certificate (`desktop/main/tlsCert.ts`).
+   - Plaintext `ws://` URLs are rejected (`normalizeHostWssUrl` in `desktop/main/lanClient.ts`).
+   - Joiners verify the peer certificate's SHA-256 fingerprint against the invite-embedded pin in constant time **before** transmitting `auth_response` or the invite secret (`TLS_PIN_MISMATCH` terminates the handshake immediately on mismatch).
+   - After TLS pinning succeeds, joiners prove key possession by signing a 24-byte random host nonce with Ed25519.
+   - All signaling & relay frames are capped at **64 KiB**, schema-validated with Zod, and rate-limited at **5 failed join attempts per IP per 60 seconds**.
 3. **Peer ↔ Peer Direct WebRTC DataChannel Boundary**
-   - Direct data channels (`RTCDataChannel`) use WebRTC's mandatory **DTLS/SCTP transport encryption** over LAN host ICE candidates (no external STUN/TURN).
-   - Every received threat report or opinion is verified independently by the receiving node's Main Process (`payloadHash` + `derivePeerId(pubKey)` + Ed25519 signature over RFC 8785 canonical envelope) before being stored or counted toward corroboration.
+   - Direct `RTCDataChannel` connections use WebRTC's mandatory **DTLS/SCTP transport encryption** over LAN host ICE candidates (`iceServers: []`, mDNS local-IP hiding disabled for LAN candidate visibility).
+   - Both direct and relayed CTI messages undergo independent Main-Process verification (`payload_hash`, `derivePeerId(sender_public_key_b64) === credential_id`, STIX schema, Ed25519 signature over RFC 8785 canonical envelope) before storage or scoring.
 
 ---
 
-## 3. Attacker Assumptions & Known Limitations
+## 3. Attacker Assumptions, Caps & Known Limitations
 
 | Threat / Gap | Current Mitigation | Known Remaining Limitation |
 |---|---|---|
-| **Passive LAN Eavesdropper** | Direct WebRTC channels use DTLS encryption; reports carry only TLP `CLEAR`/`GREEN`. | Host WebSocket signaling currently uses plaintext `ws://` on the LAN (no CA-signed LAN TLS certificate by default). Do **not** run over untrusted public Wi-Fi or port-forward to the internet without wrapping signaling in TLS (`wss://`). |
-| **Network-Level De-Anonymization** | Mesh UI hides IPs and hostnames behind `peer-*` IDs. | Pseudonymity is **not** anonymity: LAN observers and the Host laptop see source IP addresses at the TCP/UDP layer. |
-| **Invite Leakage / Credentialed Collusion** | Session-specific TTL invites, instant revoke/rotate, rate limiting, and correlated-evidence down-weighting on mutual endorsement clusters. | Anyone possessing a valid invite code can join with fresh keypairs. Invite controls raise the bar for casual disruption but do **not** prevent a determined adversary with the invite from spawning multiple peers. |
-| **Full-Mesh Scaling Exhaustion** | Direct WebRTC full-mesh is capped at **8 peers** (28 pairwise channels); sessions above 8 peers (up to 32) automatically fall back to the honestly labeled Host LAN Relay. | Beyond 32 peers, a dedicated federated/SFU or pubsub broker architecture is required. |
-| **Compromised Endpoint** | Private key encrypted with OS `safeStorage` when available; local data wipe control. | A compromised OS/host can access keys in memory or unlocked keychain. |
-| **Cross-Network / Internet Operation** | Explicitly out of scope for the LAN pilot (`iceServers: []`). | Internet connectivity across NATs requires dedicated public TLS signaling + STUN + TURN servers. |
+| **Passive / Active LAN Eavesdropper** | Host signaling & fallback relay run exclusively over **TLS 1.3 (`wss://`)** with invite-pinned X.509 SHA-256 fingerprints (`ws://` disabled); direct WebRTC channels use DTLS. | In `RELAYED` mode, the Host terminates `wss://` TLS and therefore sees relayed TLP `CLEAR`/`GREEN` traffic while forwarding between peers. Direct WebRTC channels remain peer-to-peer encrypted. |
+| **Network-Level De-Anonymization** | Mesh UI hides IPs and hostnames behind `peer-*` IDs. | Pseudonymity is **not** anonymity: the Host and local switch/AP observe IP addresses at the TCP/UDP layer. |
+| **Invite Leakage / Credentialed Collusion** | TTL-bounded invite tokens, instant revoke/rotate, rate limiting, and correlated-evidence down-weighting (`desktop/shared/trust.ts` aligned to `src/swarmsec/node/scoring.py`). | Anyone with a valid invite token can join with fresh keypairs (**credentialed collusion resistance** raises cost, not an absolute Sybil proof). |
+| **Scaling Limits (Host-Inclusive)** | Direct WebRTC full mesh is capped at **8 total participants including the host** (1 host + up to 7 peers; max 28 pairwise channels); sessions of **9–32 total participants including the host** (or UDP-blocked peers) use encrypted Host `wss://` Relay (`MAX_SESSION_PEERS = 32`). | Sessions larger than 32 total participants require a dedicated federated pubsub/SFU broker. |
+| **Compromised Endpoint / Disabled OS Keyring** | Fail-closed by default when Electron `safeStorage` is unavailable; `--insecure-test-keystore` requires explicit opt-in and renders a persistent red banner. | A compromised OS account can access unlocked keychain secrets or in-memory keys; `--insecure-test-keystore` stores the Ed25519 key in plaintext protected only by file permissions (`0o600`). |
+| **Physical Wi-Fi & Cross-Platform Installers** | Automated localhost multi-process `wss://`, TLS MITM pin-mismatch, paired WebRTC/relay, Linux AppImage & `linux-unpacked` checks pass. | Physical two-laptop Wi-Fi routing/firewall traversal and Windows NSIS / macOS DMG installers remain **unverified** until tested on target hardware. |

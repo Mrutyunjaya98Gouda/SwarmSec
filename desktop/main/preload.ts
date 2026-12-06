@@ -13,6 +13,7 @@ import type { ConnectionState, SwarmSecBridgeAPI } from "../shared/events";
 import type { PeerRole, SignalingMessage } from "../shared/protocol";
 
 const api: SwarmSecBridgeAPI = {
+  getKeystoreStatus: () => ipcRenderer.invoke("swarmsec:get-keystore-status"),
   getIdentity: () => ipcRenderer.invoke("swarmsec:get-identity"),
   rotateIdentity: () => ipcRenderer.invoke("swarmsec:rotate-identity"),
   getSettings: () => ipcRenderer.invoke("swarmsec:get-settings"),
@@ -45,6 +46,7 @@ const api: SwarmSecBridgeAPI = {
   },
 
   createSignedReport: (input) => ipcRenderer.invoke("swarmsec:create-report", input),
+  createSignedSighting: (input) => ipcRenderer.invoke("swarmsec:create-sighting", input),
   createSignedOpinion: (input) => ipcRenderer.invoke("swarmsec:create-opinion", input),
   verifyAndStoreMessage: (message, transportMode) =>
     ipcRenderer.invoke("swarmsec:verify-and-store", { message, transportMode }),

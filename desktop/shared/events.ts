@@ -5,9 +5,14 @@
  * consume verified, typed state transitions.
  */
 
-import type { LocalIdentitySummary } from "./identity";
+import type { KeystoreStatus, LocalIdentitySummary } from "./identity";
 import type { PeerRole, SessionPeer, SignalingMessage } from "./protocol";
-import type { CreateOpinionInput, CreateReportInput, SignedThreatMessage } from "./reports";
+import type {
+  CreateOpinionInput,
+  CreateReportInput,
+  CreateSightingInput,
+  SignedThreatMessage,
+} from "./reports";
 import type { TrustThresholds } from "./trust";
 
 export type ConnectionState =
@@ -58,6 +63,8 @@ export interface HostSessionInfo {
   inviteCode: string;
   inviteExpiresAt: string;
   hostPeerId: string;
+  tlsFingerprint: string;
+  transportSecurity: "wss-tls-pinned";
 }
 
 export interface JoinSessionParams {
@@ -83,6 +90,7 @@ export interface DatabaseStatus {
   dbPath: string;
   schemaVersion: number;
   reportCount: number;
+  sightingCount: number;
   opinionCount: number;
   recoveredFromCorruption: boolean;
 }
@@ -108,6 +116,7 @@ export interface TransportAdapter {
  * Private keys and raw sockets NEVER cross this boundary.
  */
 export interface SwarmSecBridgeAPI {
+  getKeystoreStatus(): Promise<KeystoreStatus>;
   getIdentity(): Promise<LocalIdentitySummary>;
   rotateIdentity(): Promise<LocalIdentitySummary>;
   getSettings(): Promise<AppSettings>;
@@ -132,6 +141,7 @@ export interface SwarmSecBridgeAPI {
 
   // Cryptographic signing & verification (private key stays strictly in Main Process)
   createSignedReport(input: CreateReportInput): Promise<SignedThreatMessage>;
+  createSignedSighting(input: CreateSightingInput): Promise<SignedThreatMessage>;
   createSignedOpinion(input: CreateOpinionInput): Promise<SignedThreatMessage>;
   verifyAndStoreMessage(
     message: SignedThreatMessage,

@@ -1,15 +1,21 @@
 /**
- * Joiner LAN WebSocket Signaling Client.
+ * Joiner LAN Encrypted WebSocket (`wss://`) Signaling Client.
  *
- * Runs in Electron's Main Process so invite codes and Ed25519 challenge signing
- * never expose private keys to the renderer.
+ * Security invariants:
+ * - Enforces encrypted `wss://` transport and rejects plaintext `ws://` URLs.
+ * - Verifies the Host's self-signed X.509 certificate SHA-256 fingerprint against
+ *   the invite-embedded pin BEFORE sending `auth_response` or the invite secret.
+ * - Runs in Electron's Main Process so private keys never cross into the renderer.
  */
 
+import crypto from "node:crypto";
+import type tls from "node:tls";
 import { WebSocket } from "ws";
 import type { ConnectionState } from "../shared/events";
 import {
   HEARTBEAT_INTERVAL_MS,
   HEARTBEAT_TIMEOUT_MS,
+  parseInviteToken,
   parseSignalingMessage,
   PROTOCOL_VERSION,
   type SessionPeer,
@@ -18,7 +24,7 @@ import {
 import type { IdentityKeyStore } from "./keyStore";
 import { createLogger } from "./logger";
 
-const CONNECT_TIMEOUT_MS = 8_000;
+const DEFAULT_CONNECT_TIMEOUT_MS = 8_000;
 const logger = createLogger("LanClient");
 
 export interface JoinResult {
@@ -33,25 +39,48 @@ export interface LanClientCallbacks {
   onStateChange: (state: ConnectionState, detail?: string) => void;
 }
 
-export function normalizeHostWsUrl(rawAddress: string): string {
+export function normalizeHostWssUrl(rawAddress: string): string {
   const trimmed = rawAddress.trim();
   if (!trimmed) {
     throw new Error("Host address is required (e.g. 192.168.1.42:9443).");
   }
-  const withScheme = /^wss?:\/\//i.test(trimmed) ? trimmed : `ws://${trimmed}`;
+  if (/^ws:\/\//i.test(trimmed)) {
+    throw new Error(
+      "Plaintext ws:// is disabled; SwarmSec requires encrypted wss:// LAN transport."
+    );
+  }
+  const withScheme = /^wss:\/\//i.test(trimmed) ? trimmed : `wss://${trimmed}`;
   let parsed: URL;
   try {
     parsed = new URL(withScheme);
   } catch {
     throw new Error("Invalid host address format. Use host:port (e.g. 192.168.1.42:9443).");
   }
-  if (parsed.protocol !== "ws:" && parsed.protocol !== "wss:") {
-    throw new Error("Host address must use ws:// or wss://.");
+  if (parsed.protocol !== "wss:") {
+    throw new Error("Host address must use wss:// (or host:port which upgrades to wss://).");
   }
   if (!parsed.port) {
     parsed.port = "9443";
   }
   return parsed.toString();
+}
+
+export function verifyPinnedPeerCertificate(
+  ws: WebSocket,
+  expectedFingerprintHex: string
+): boolean {
+  const sock = (ws as unknown as { _socket?: tls.TLSSocket })._socket;
+  if (!sock || typeof sock.getPeerX509Certificate !== "function") {
+    return false;
+  }
+  const cert = sock.getPeerX509Certificate();
+  if (!cert || !cert.raw) {
+    return false;
+  }
+  const actualHex = crypto.createHash("sha256").update(cert.raw).digest("hex");
+  const actualBuf = Buffer.from(actualHex, "hex");
+  const expectedBuf = Buffer.from(expectedFingerprintHex, "hex");
+  return actualBuf.length === 32 && expectedBuf.length === 32 && crypto.timingSafeEqual(actualBuf, expectedBuf);
 }
 
 export class LanSignalingClient {
@@ -72,25 +101,54 @@ export class LanSignalingClient {
     return this.ws !== null && this.ws.readyState === WebSocket.OPEN;
   }
 
-  public async connect(hostAddress: string, inviteCode: string): Promise<JoinResult> {
+  public async connect(
+    hostAddress: string,
+    inviteCode: string,
+    options: { connectTimeoutMs?: number } = {}
+  ): Promise<JoinResult> {
     await this.disconnect();
 
-    const wsUrl = normalizeHostWsUrl(hostAddress);
-    const cleanedInvite = inviteCode.trim().toUpperCase();
-    if (!cleanedInvite) {
-      throw new Error("Session invite code is required.");
+    const wssUrl = normalizeHostWssUrl(hostAddress);
+    const parsedInvite = parseInviteToken(inviteCode);
+    if (!parsedInvite.ok) {
+      this.callbacks.onStateChange("error", parsedInvite.error);
+      throw new Error(`INVALID_INVITE: ${parsedInvite.error}`);
     }
 
-    this.lastParams = { hostAddress, inviteCode: cleanedInvite };
+    const timeoutMs = options.connectTimeoutMs ?? DEFAULT_CONNECT_TIMEOUT_MS;
+    this.lastParams = { hostAddress, inviteCode: parsedInvite.normalizedToken };
     this.intentionalClose = false;
-    this.callbacks.onStateChange("connecting", "Connecting to LAN host...");
+    this.callbacks.onStateChange("connecting", "Establishing TLS 1.3 connection to LAN host...");
 
     const identity = this.keyStore.getSummary();
 
     return new Promise<JoinResult>((resolve, reject) => {
       let settled = false;
-      const ws = new WebSocket(wsUrl, { handshakeTimeout: CONNECT_TIMEOUT_MS });
+      let pinVerified = false;
+
+      // Ephemeral self-signed certs cannot rely on system CAs; we enforce explicit
+      // SHA-256 certificate pinning against the invite token before sending credentials.
+      const ws = new WebSocket(wssUrl, {
+        handshakeTimeout: timeoutMs,
+        rejectUnauthorized: false,
+      });
       this.ws = ws;
+
+      const failPinMismatch = () => {
+        if (settled) return;
+        settled = true;
+        this.intentionalClose = true;
+        clearTimeout(timeout);
+        try {
+          ws.terminate();
+        } catch {
+          // ignore
+        }
+        const msg =
+          "TLS_PIN_MISMATCH: Host TLS certificate fingerprint did not match the invite pin (possible LAN MITM or stale invite).";
+        this.callbacks.onStateChange("error", msg);
+        reject(new Error(msg));
+      };
 
       const timeout = setTimeout(() => {
         if (!settled) {
@@ -104,9 +162,23 @@ export class LanSignalingClient {
           this.callbacks.onStateChange("error", msg);
           reject(new Error(msg));
         }
-      }, CONNECT_TIMEOUT_MS);
+      }, timeoutMs);
+
+      ws.on("open", () => {
+        if (!verifyPinnedPeerCertificate(ws, parsedInvite.certFingerprintHex)) {
+          failPinMismatch();
+          return;
+        }
+        pinVerified = true;
+      });
 
       ws.on("message", (raw) => {
+        if (!pinVerified && !verifyPinnedPeerCertificate(ws, parsedInvite.certFingerprintHex)) {
+          failPinMismatch();
+          return;
+        }
+        pinVerified = true;
+
         const buf = typeof raw === "string" ? raw : new Uint8Array(raw as Buffer);
         const parsed = parseSignalingMessage(buf);
         if (!parsed.ok) {
@@ -124,7 +196,7 @@ export class LanSignalingClient {
           this.safeSend({
             v: PROTOCOL_VERSION,
             type: "auth_response",
-            inviteCode: cleanedInvite,
+            inviteCode: parsedInvite.normalizedToken,
             peerId: identity.peerId,
             publicKeyB64: identity.publicKeyB64,
             nonceSignature,
@@ -137,7 +209,7 @@ export class LanSignalingClient {
           clearTimeout(timeout);
           this.lastAckMs = Date.now();
           this.startHeartbeat(identity.peerId);
-          this.callbacks.onStateChange("connected", "Authenticated on LAN session");
+          this.callbacks.onStateChange("connected", "Authenticated on encrypted WSS LAN session");
           this.callbacks.onSignalingMessage(msg);
           resolve({
             sessionId: msg.sessionId,

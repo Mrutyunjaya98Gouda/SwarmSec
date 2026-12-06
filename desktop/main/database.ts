@@ -2,8 +2,8 @@
  * Durable embedded SQLite persistence via sql.js (WASM SQLite 3).
  *
  * Features:
- * - Versioned schema migrations (`schema_migrations` table).
- * - Separates durable CTI reports/opinions/settings from transient session peers.
+ * - Versioned schema migrations (`schema_migrations` table, currently v2 for STIX 2.1).
+ * - Separates durable STIX 2.1 Indicators/Sightings/Opinions/settings from transient peers.
  * - Atomic disk persistence (write tmp + rename).
  * - Safe recovery from corrupted local database files (quarantines & re-initializes).
  * - Configurable retention pruning and complete local data wipe.
@@ -16,7 +16,7 @@ import type { AppSettings, DatabaseStatus, LinkMode, StoredThreatRecord } from "
 import type { SignedThreatMessage } from "../shared/reports";
 import { DEFAULT_TRUST_THRESHOLDS } from "../shared/trust";
 
-const CURRENT_SCHEMA_VERSION = 1;
+const CURRENT_SCHEMA_VERSION = 2;
 
 export const DEFAULT_APP_SETTINGS: AppSettings = {
   defaultPort: 9443,
@@ -28,6 +28,21 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
 let sqlPromise: Promise<SqlJsStatic> | null = null;
 
 function locateWasmFile(file: string): string {
+  const packagedResourcesPath = (process as { resourcesPath?: string }).resourcesPath;
+  if (packagedResourcesPath) {
+    const unpackedCandidate = path.join(
+      packagedResourcesPath,
+      "app.asar.unpacked",
+      "node_modules",
+      "sql.js",
+      "dist",
+      file
+    );
+    if (fs.existsSync(unpackedCandidate)) {
+      return unpackedCandidate;
+    }
+  }
+
   if (typeof require === "function") {
     try {
       const resolved = require.resolve(`sql.js/dist/${file}`);
@@ -38,6 +53,7 @@ function locateWasmFile(file: string): string {
       // Fall back to filesystem probing below.
     }
   }
+
   const candidates = [
     path.join(process.cwd(), "node_modules", "sql.js", "dist", file),
     path.resolve(__dirname, "..", "..", "..", "node_modules", "sql.js", "dist", file),
@@ -80,12 +96,6 @@ const MIGRATIONS: { version: number; sql: string }[] = [
         message_json TEXT NOT NULL
       );
 
-      CREATE INDEX IF NOT EXISTS idx_threat_messages_indicator
-        ON threat_messages (indicator_key);
-
-      CREATE INDEX IF NOT EXISTS idx_threat_messages_received
-        ON threat_messages (received_at);
-
       CREATE TABLE IF NOT EXISTS app_settings (
         key TEXT PRIMARY KEY,
         value_json TEXT NOT NULL
@@ -97,7 +107,40 @@ const MIGRATIONS: { version: number; sql: string }[] = [
       );
     `,
   },
+  {
+    version: 2,
+    sql: `
+      DROP TABLE IF EXISTS threat_messages;
+
+      CREATE TABLE threat_messages (
+        message_id TEXT PRIMARY KEY,
+        stix_type TEXT NOT NULL,
+        stix_id TEXT NOT NULL,
+        sender_cred_id TEXT NOT NULL,
+        target_ref TEXT NOT NULL,
+        payload_timestamp TEXT NOT NULL,
+        valid_until TEXT,
+        received_at TEXT NOT NULL,
+        signature_valid INTEGER NOT NULL,
+        transport_mode TEXT NOT NULL,
+        message_json TEXT NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_threat_messages_target
+        ON threat_messages (target_ref);
+
+      CREATE INDEX IF NOT EXISTS idx_threat_messages_received
+        ON threat_messages (received_at);
+    `,
+  },
 ];
+
+function extractTargetRef(message: SignedThreatMessage): string {
+  const p = message.payload;
+  if (p.type === "indicator") return p.pattern;
+  if (p.type === "sighting") return p.sighting_of_ref;
+  return p.object_refs[0] ?? p.id;
+}
 
 export class SwarmSecDatabase {
   private readonly dbPath: string;
@@ -123,7 +166,6 @@ export class SwarmSecDatabase {
       try {
         const bytes = fs.readFileSync(this.dbPath);
         const loaded = new SQL.Database(bytes);
-        // Verify SQLite integrity
         const check = loaded.exec("PRAGMA integrity_check;");
         const status = check[0]?.values?.[0]?.[0];
         if (status !== "ok") {
@@ -131,7 +173,6 @@ export class SwarmSecDatabase {
         }
         this.db = loaded;
       } catch {
-        // Quarantine corrupted DB and start clean
         this.recoveredFromCorruption = true;
         const backupPath = `${this.dbPath}.corrupt.${Date.now()}`;
         try {
@@ -182,9 +223,9 @@ export class SwarmSecDatabase {
     fs.renameSync(tmp, this.dbPath);
   }
 
-  public nextSequenceNumber(peerId: string): number {
+  public nextSequenceNumber(credId: string): number {
     const stmt = this.db.prepare("SELECT seq FROM local_sequences WHERE peer_id = ?;");
-    stmt.bind([peerId]);
+    stmt.bind([credId]);
     let current = 0;
     if (stmt.step()) {
       current = Number(stmt.get()[0] ?? 0);
@@ -194,7 +235,7 @@ export class SwarmSecDatabase {
     const next = current + 1;
     this.db.run(
       "INSERT OR REPLACE INTO local_sequences (peer_id, seq) VALUES (?, ?);",
-      [peerId, next]
+      [credId, next]
     );
     this.persist();
     return next;
@@ -206,25 +247,23 @@ export class SwarmSecDatabase {
     transportMode: LinkMode | "local" | "simulation"
   ): StoredThreatRecord {
     const receivedAt = new Date().toISOString();
-    const indKey =
-      message.payload.kind === "indicator"
-        ? `${message.payload.indicatorType}:${message.payload.indicatorValue}`
-        : message.payload.targetIndicatorKey;
-    const expiresAt = message.payload.kind === "indicator" ? message.payload.expiresAt : null;
+    const targetRef = extractTargetRef(message);
+    const validUntil = message.payload.type === "indicator" ? message.payload.valid_until ?? null : null;
 
     this.db.run(
       `INSERT OR IGNORE INTO threat_messages (
-        message_id, kind, sender_peer_id, indicator_key,
-        payload_timestamp, expires_at, received_at,
+        message_id, stix_type, stix_id, sender_cred_id, target_ref,
+        payload_timestamp, valid_until, received_at,
         signature_valid, transport_mode, message_json
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?);`,
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);`,
       [
-        message.envelope.messageId,
-        message.payload.kind,
-        message.envelope.senderPeerId,
-        indKey,
-        message.payload.timestamp,
-        expiresAt,
+        message.envelope.message_id,
+        message.payload.type,
+        message.payload.id,
+        message.envelope.credential_id,
+        targetRef,
+        message.payload.created,
+        validUntil,
         receivedAt,
         signatureValid ? 1 : 0,
         transportMode,
@@ -269,7 +308,7 @@ export class SwarmSecDatabase {
     const stmt = this.db.prepare("SELECT value_json FROM app_settings WHERE key = 'app';");
     let merged: AppSettings = {
       ...DEFAULT_APP_SETTINGS,
-      thresholds: { ...DEFAULT_APP_SETTINGS.thresholds },
+      thresholds: { ...DEFAULT_TRUST_THRESHOLDS },
     };
     if (stmt.step()) {
       try {
@@ -310,14 +349,16 @@ export class SwarmSecDatabase {
   public pruneExpired(nowMs = Date.now()): number {
     const settings = this.getSettings();
     const cutoffIso = new Date(nowMs - settings.retentionDays * 86400 * 1000).toISOString();
-    const before = this.getStatus().reportCount + this.getStatus().opinionCount;
+    const statusBefore = this.getStatus();
+    const before = statusBefore.reportCount + statusBefore.sightingCount + statusBefore.opinionCount;
     this.db.run(
       `DELETE FROM threat_messages
        WHERE received_at < ?
-          OR (expires_at IS NOT NULL AND expires_at < ?);`,
+          OR (valid_until IS NOT NULL AND valid_until < ?);`,
       [cutoffIso, cutoffIso]
     );
-    const after = this.getStatus().reportCount + this.getStatus().opinionCount;
+    const statusAfter = this.getStatus();
+    const after = statusAfter.reportCount + statusAfter.sightingCount + statusAfter.opinionCount;
     if (after !== before) {
       this.persist();
     }
@@ -333,18 +374,21 @@ export class SwarmSecDatabase {
 
   public getStatus(): DatabaseStatus {
     const counts = this.db.exec(
-      "SELECT kind, COUNT(*) FROM threat_messages GROUP BY kind;"
+      "SELECT stix_type, COUNT(*) FROM threat_messages GROUP BY stix_type;"
     );
     let reportCount = 0;
+    let sightingCount = 0;
     let opinionCount = 0;
     for (const row of counts[0]?.values ?? []) {
       if (row[0] === "indicator") reportCount = Number(row[1]);
+      if (row[0] === "sighting") sightingCount = Number(row[1]);
       if (row[0] === "opinion") opinionCount = Number(row[1]);
     }
     return {
       dbPath: this.dbPath,
       schemaVersion: CURRENT_SCHEMA_VERSION,
       reportCount,
+      sightingCount,
       opinionCount,
       recoveredFromCorruption: this.recoveredFromCorruption,
     };

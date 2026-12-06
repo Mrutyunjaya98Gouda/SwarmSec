@@ -12,8 +12,11 @@ import path from "node:path";
 import { app, BrowserWindow, safeStorage, session } from "electron";
 import { SwarmSecDatabase } from "./database";
 import { registerIpcHandlers, type SessionRuntime } from "./ipc";
-import { IdentityKeyStore } from "./keyStore";
+import { IdentityKeyStore, KeyStoreUnavailableError } from "./keyStore";
 import { createLogger } from "./logger";
+
+// Gather real LAN IPv4 ICE candidates on Wi-Fi networks where mDNS (.local) multicast is blocked.
+app.commandLine.appendSwitch("disable-features", "WebRtcHideLocalIpsWithMdns");
 
 const logger = createLogger("Main");
 
@@ -90,21 +93,43 @@ function createWindow(): BrowserWindow {
 app.whenReady().then(async () => {
   applyStrictCsp();
 
+  const allowInsecurePlaintext =
+    process.argv.includes("--insecure-test-keystore") ||
+    process.env.SWARMSEC_INSECURE_TEST_KEYSTORE === "1";
+
   const dataDir = path.join(app.getPath("userData"), "swarmsec-data");
-  const keyStore = new IdentityKeyStore(dataDir, safeStorage);
+  let keyStore: IdentityKeyStore | null = null;
+  let keystoreError: string | undefined;
+  try {
+    keyStore = new IdentityKeyStore(dataDir, {
+      safeStorage,
+      allowInsecurePlaintext,
+    });
+  } catch (err) {
+    if (err instanceof KeyStoreUnavailableError) {
+      keystoreError = err.message;
+      logger.error("Fail-closed keystore initialization aborted", { error: keystoreError });
+    } else {
+      throw err;
+    }
+  }
+
   database = await SwarmSecDatabase.open(dataDir);
 
   runtime = registerIpcHandlers({
     getWindow: () => mainWindow,
     keyStore,
+    keystoreError,
     database,
   });
 
   mainWindow = createWindow();
-  logger.info("SwarmSec Desktop initialized", {
-    peerId: keyStore.getSummary().peerId,
-    storageMode: keyStore.getSummary().storageMode,
-  });
+  if (keyStore) {
+    logger.info("SwarmSec Desktop initialized", {
+      peerId: keyStore.getSummary().peerId,
+      storageMode: keyStore.getSummary().storageMode,
+    });
+  }
 
   app.on("activate", () => {
     if (BrowserWindow.getAllWindows().length === 0) {

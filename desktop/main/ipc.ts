@@ -18,11 +18,13 @@ import {
   ReportCategorySchema,
   ReportSeveritySchema,
   SignedThreatMessageSchema,
-  TlpMarkingSchema,
+  TlpLabelSchema,
+  tlpLabelToMarkingRef,
   validateSignedMessageStructure,
   type SignedThreatMessage,
-  type ThreatOpinionPayload,
-  type ThreatReportPayload,
+  type StixIndicator,
+  type StixOpinion,
+  type StixSighting,
 } from "../shared/reports";
 import type { SwarmSecDatabase } from "./database";
 import { verifyCanonicalSignature, type IdentityKeyStore } from "./keyStore";
@@ -43,7 +45,7 @@ const RotateInviteSchema = z.object({
 
 const JoinSessionSchema = z.object({
   hostAddress: z.string().min(1).max(256),
-  inviteCode: z.string().min(4).max(128),
+  inviteCode: z.string().min(4).max(160),
 });
 
 const CreateReportSchema = z.object({
@@ -51,19 +53,25 @@ const CreateReportSchema = z.object({
   indicatorValue: z.string().min(1).max(512),
   category: ReportCategorySchema,
   severity: ReportSeveritySchema,
-  tlp: TlpMarkingSchema,
+  tlp: TlpLabelSchema,
   ttlHours: z.number().min(1).max(24 * 90),
   description: z.string().max(500).optional(),
-  evidenceSummary: z.string().max(400).optional(),
+  externalRef: z.string().max(256).optional(),
+});
+
+const CreateSightingSchema = z.object({
+  sightingOfRef: z.string().regex(/^indicator--[0-9a-zA-Z_-]{4,80}$/),
+  count: z.number().int().min(1).max(1_000_000).optional(),
+  tlp: TlpLabelSchema,
+  description: z.string().max(500).optional(),
   externalRef: z.string().max(256).optional(),
 });
 
 const CreateOpinionSchema = z.object({
-  targetReportId: z.string().min(8).max(64),
-  targetIndicatorKey: z.string().min(1).max(600),
+  targetObjectId: z.string().min(8).max(100),
   verdict: OpinionVerdictSchema,
-  tlp: TlpMarkingSchema,
-  rationale: z.string().max(300).optional(),
+  tlp: TlpLabelSchema,
+  explanation: z.string().max(300).optional(),
 });
 
 const VerifyAndStoreSchema = z.object({
@@ -89,16 +97,27 @@ const WipeSchema = z.object({
 
 export interface SessionRuntime {
   server: LanSignalingServer;
-  client: LanSignalingClient;
+  client: LanSignalingClient | null;
   shutdown(): Promise<void>;
 }
 
 export function registerIpcHandlers(deps: {
   getWindow: () => BrowserWindow | null;
-  keyStore: IdentityKeyStore;
+  keyStore: IdentityKeyStore | null;
+  keystoreError?: string;
   database: SwarmSecDatabase;
 }): SessionRuntime {
-  const { getWindow, keyStore, database } = deps;
+  const { getWindow, keyStore, keystoreError, database } = deps;
+
+  const requireKeyStore = (): IdentityKeyStore => {
+    if (!keyStore) {
+      throw new Error(
+        keystoreError ??
+          "SwarmSec keystore is locked because OS keychain encryption (safeStorage) is unavailable."
+      );
+    }
+    return keyStore;
+  };
 
   const pushToRenderer = (channel: string, payload: unknown) => {
     const win = getWindow();
@@ -115,13 +134,29 @@ export function registerIpcHandlers(deps: {
     onSignalingMessage: (msg) => pushToRenderer("swarmsec:signaling", msg),
   });
 
-  const client = new LanSignalingClient(keyStore, {
-    onSignalingMessage: (msg) => pushToRenderer("swarmsec:signaling", msg),
-    onStateChange: (state, detail) => emitState(state, detail, "peer"),
+  const client = keyStore
+    ? new LanSignalingClient(keyStore, {
+        onSignalingMessage: (msg) => pushToRenderer("swarmsec:signaling", msg),
+        onStateChange: (state, detail) => emitState(state, detail, "peer"),
+      })
+    : null;
+
+  ipcMain.handle("swarmsec:get-keystore-status", () => {
+    if (!keyStore) {
+      return {
+        available: false,
+        storageMode: null,
+        error: keystoreError ?? "OS keychain encryption unavailable.",
+      };
+    }
+    return {
+      available: true,
+      storageMode: keyStore.getSummary().storageMode,
+    };
   });
 
-  ipcMain.handle("swarmsec:get-identity", () => keyStore.getSummary());
-  ipcMain.handle("swarmsec:rotate-identity", () => keyStore.rotate());
+  ipcMain.handle("swarmsec:get-identity", () => requireKeyStore().getSummary());
+  ipcMain.handle("swarmsec:rotate-identity", () => requireKeyStore().rotate());
   ipcMain.handle("swarmsec:get-settings", () => database.getSettings());
   ipcMain.handle("swarmsec:update-settings", (_evt, raw) => {
     const patch = SettingsPatchSchema.parse(raw);
@@ -132,35 +167,38 @@ export function registerIpcHandlers(deps: {
 
   ipcMain.handle("swarmsec:wipe-data", async (_evt, raw) => {
     const opts = WipeSchema.parse(raw ?? {});
-    await client.disconnect();
+    if (client) await client.disconnect();
     await server.stop("Local data wipe requested");
     emitState("idle", "Session closed and local data wiped");
-    if (opts.rotateKeys) {
+    if (opts.rotateKeys && keyStore) {
       keyStore.rotate();
     }
     return database.wipeAllData();
   });
 
   ipcMain.handle("swarmsec:start-host", async (_evt, raw) => {
+    const ks = requireKeyStore();
     const opts = StartHostSchema.parse(raw);
-    await client.disconnect();
-    const identity = keyStore.getSummary();
+    if (client) await client.disconnect();
+    const identity = ks.getSummary();
     const info = await server.start({
       port: opts.port,
       inviteTtlMinutes: opts.inviteTtlMinutes,
       hostPeerId: identity.peerId,
       hostPublicKeyB64: identity.publicKeyB64,
     });
-    emitState("hosting", `Listening on port ${info.port}`, "host");
+    emitState("hosting", `Encrypted WSS host listening on port ${info.port}`, "host");
     return info;
   });
 
   ipcMain.handle("swarmsec:rotate-invite", (_evt, raw) => {
+    requireKeyStore();
     const opts = RotateInviteSchema.parse(raw);
     return server.rotateInvite(opts.inviteTtlMinutes);
   });
 
   ipcMain.handle("swarmsec:revoke-invite", () => {
+    requireKeyStore();
     server.revokeInvite();
     return { revoked: true as const };
   });
@@ -171,28 +209,51 @@ export function registerIpcHandlers(deps: {
   });
 
   ipcMain.handle("swarmsec:join-session", async (_evt, raw) => {
+    requireKeyStore();
     const params = JoinSessionSchema.parse(raw);
     await server.stop("Switching to joiner mode");
-    return client.connect(params.hostAddress, params.inviteCode);
+    return client!.connect(params.hostAddress, params.inviteCode);
   });
 
   ipcMain.handle("swarmsec:leave-session", async () => {
-    await client.disconnect();
+    if (client) await client.disconnect();
     emitState("disconnected", "Left LAN session");
   });
 
   ipcMain.handle("swarmsec:reconnect-session", async () => {
-    return client.reconnect();
+    requireKeyStore();
+    return client!.reconnect();
   });
 
   ipcMain.handle("swarmsec:send-signaling", (_evt, raw) => {
     const msg = SignalingMessageSchema.parse(raw) as SignalingMessage;
     if (server.isRunning()) {
       server.sendFromHost(msg);
-    } else if (client.isConnected()) {
+    } else if (client?.isConnected()) {
       client.send(msg);
     }
   });
+
+  const signAndStore = (
+    payload: StixIndicator | StixSighting | StixOpinion,
+    nowIso: string
+  ): SignedThreatMessage => {
+    const ks = requireKeyStore();
+    const identity = ks.getSummary();
+    const envelope = {
+      schema_version: REPORT_SCHEMA_VERSION,
+      credential_id: identity.peerId,
+      sender_public_key_b64: identity.publicKeyB64,
+      sequence_number: database.nextSequenceNumber(identity.peerId),
+      timestamp: nowIso,
+      message_id: `msg-${crypto.randomUUID()}`,
+      payload_hash: computePayloadHash(payload),
+    };
+    const signature = ks.signCanonical(envelope);
+    const signed: SignedThreatMessage = { envelope, signature, payload };
+    database.saveMessage(signed, true, "local");
+    return signed;
+  };
 
   ipcMain.handle("swarmsec:create-report", (_evt, raw) => {
     const input = CreateReportSchema.parse(raw);
@@ -201,73 +262,74 @@ export function registerIpcHandlers(deps: {
       throw new Error(normalized.error);
     }
     const now = new Date();
-    const expires = new Date(now.getTime() + input.ttlHours * 3600_000);
-    const identity = keyStore.getSummary();
+    const nowIso = now.toISOString();
+    const validUntil = new Date(now.getTime() + input.ttlHours * 3600_000).toISOString();
+    const trimmedRef = input.externalRef?.trim();
 
-    const payload: ThreatReportPayload = {
-      kind: "indicator",
-      schemaVersion: REPORT_SCHEMA_VERSION,
-      reportId: `report-${crypto.randomUUID()}`,
-      indicatorType: input.indicatorType,
-      indicatorValue: normalized.value,
-      stixPattern: formatAsStixPattern(input.indicatorType, normalized.value),
-      category: input.category,
-      severity: input.severity,
-      tlp: input.tlp,
-      timestamp: now.toISOString(),
-      expiresAt: expires.toISOString(),
+    const payload: StixIndicator = {
+      spec_version: "2.1",
+      type: "indicator",
+      id: `indicator--${crypto.randomUUID()}`,
+      created: nowIso,
+      modified: nowIso,
+      name: `${input.category.toUpperCase()} (${input.severity}): ${normalized.value}`,
       ...(input.description?.trim() ? { description: input.description.trim() } : {}),
-      ...(input.evidenceSummary?.trim() ? { evidenceSummary: input.evidenceSummary.trim() } : {}),
-      ...(input.externalRef?.trim() ? { externalRef: input.externalRef.trim() } : {}),
+      indicator_types: [input.category],
+      pattern: formatAsStixPattern(input.indicatorType, normalized.value),
+      pattern_type: "stix",
+      valid_from: nowIso,
+      valid_until: validUntil,
+      object_marking_refs: [tlpLabelToMarkingRef(input.tlp)],
+      external_references: trimmedRef
+        ? [{ source_name: "analyst-reference", url: trimmedRef }]
+        : [],
     };
 
-    const envelope = {
-      schemaVersion: REPORT_SCHEMA_VERSION,
-      messageId: `msg-${crypto.randomUUID()}`,
-      senderPeerId: identity.peerId,
-      senderPublicKeyB64: identity.publicKeyB64,
-      sequenceNumber: database.nextSequenceNumber(identity.peerId),
-      timestamp: now.toISOString(),
-      payloadHash: computePayloadHash(payload),
+    return signAndStore(payload, nowIso);
+  });
+
+  ipcMain.handle("swarmsec:create-sighting", (_evt, raw) => {
+    const input = CreateSightingSchema.parse(raw);
+    const nowIso = new Date().toISOString();
+    const trimmedRef = input.externalRef?.trim();
+
+    const payload: StixSighting = {
+      spec_version: "2.1",
+      type: "sighting",
+      id: `sighting--${crypto.randomUUID()}`,
+      created: nowIso,
+      modified: nowIso,
+      sighting_of_ref: input.sightingOfRef,
+      first_seen: nowIso,
+      last_seen: nowIso,
+      count: input.count ?? 1,
+      ...(input.description?.trim() ? { description: input.description.trim() } : {}),
+      object_marking_refs: [tlpLabelToMarkingRef(input.tlp)],
+      external_references: trimmedRef
+        ? [{ source_name: "sighting-reference", url: trimmedRef }]
+        : [],
     };
 
-    const signature = keyStore.signCanonical(envelope);
-    const signed: SignedThreatMessage = { envelope, signature, payload };
-    database.saveMessage(signed, true, "local");
-    return signed;
+    return signAndStore(payload, nowIso);
   });
 
   ipcMain.handle("swarmsec:create-opinion", (_evt, raw) => {
     const input = CreateOpinionSchema.parse(raw);
-    const now = new Date();
-    const identity = keyStore.getSummary();
+    const nowIso = new Date().toISOString();
 
-    const payload: ThreatOpinionPayload = {
-      kind: "opinion",
-      schemaVersion: REPORT_SCHEMA_VERSION,
-      opinionId: `opinion-${crypto.randomUUID()}`,
-      targetReportId: input.targetReportId,
-      targetIndicatorKey: input.targetIndicatorKey,
-      verdict: input.verdict,
-      tlp: input.tlp,
-      timestamp: now.toISOString(),
-      ...(input.rationale?.trim() ? { rationale: input.rationale.trim() } : {}),
+    const payload: StixOpinion = {
+      spec_version: "2.1",
+      type: "opinion",
+      id: `opinion--${crypto.randomUUID()}`,
+      created: nowIso,
+      modified: nowIso,
+      opinion: input.verdict,
+      ...(input.explanation?.trim() ? { explanation: input.explanation.trim() } : {}),
+      object_refs: [input.targetObjectId],
+      object_marking_refs: [tlpLabelToMarkingRef(input.tlp)],
     };
 
-    const envelope = {
-      schemaVersion: REPORT_SCHEMA_VERSION,
-      messageId: `msg-${crypto.randomUUID()}`,
-      senderPeerId: identity.peerId,
-      senderPublicKeyB64: identity.publicKeyB64,
-      sequenceNumber: database.nextSequenceNumber(identity.peerId),
-      timestamp: now.toISOString(),
-      payloadHash: computePayloadHash(payload),
-    };
-
-    const signature = keyStore.signCanonical(envelope);
-    const signed: SignedThreatMessage = { envelope, signature, payload };
-    database.saveMessage(signed, true, "local");
-    return signed;
+    return signAndStore(payload, nowIso);
   });
 
   ipcMain.handle("swarmsec:verify-and-store", (_evt, raw) => {
@@ -279,16 +341,16 @@ export function registerIpcHandlers(deps: {
     const structureCheck = validateSignedMessageStructure(message);
     let signatureValid = false;
     if (structureCheck.ok) {
-      const derived = derivePeerId(message.envelope.senderPublicKeyB64);
-      if (derived === message.envelope.senderPeerId) {
+      const derived = derivePeerId(message.envelope.sender_public_key_b64);
+      if (derived === message.envelope.credential_id) {
         signatureValid = verifyCanonicalSignature(
-          message.envelope.senderPublicKeyB64,
+          message.envelope.sender_public_key_b64,
           message.envelope,
           message.signature
         );
       }
     } else {
-      logger.warn("Rejected malformed threat message", { reason: structureCheck.reason });
+      logger.warn("Rejected malformed STIX threat message", { reason: structureCheck.reason });
     }
 
     return database.saveMessage(message, signatureValid, transportMode);
@@ -298,7 +360,7 @@ export function registerIpcHandlers(deps: {
     server,
     client,
     shutdown: async () => {
-      await client.disconnect();
+      if (client) await client.disconnect();
       await server.stop("Application closing");
     },
   };

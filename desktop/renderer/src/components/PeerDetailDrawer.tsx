@@ -29,10 +29,16 @@ export function PeerDetailDrawer({
   const relayedLinks = peerLinks.filter((l) => l.mode === "relayed");
 
   const peerReports = storedMessages.filter(
-    (m) => m.signatureValid && m.message.payload.kind === "indicator" && m.message.envelope.senderPeerId === peer.peerId
+    (m) =>
+      m.signatureValid &&
+      (m.message.payload.type === "indicator" || m.message.payload.type === "sighting") &&
+      m.message.envelope.credential_id === peer.peerId
   );
   const peerOpinions = storedMessages.filter(
-    (m) => m.signatureValid && m.message.payload.kind === "opinion" && m.message.envelope.senderPeerId === peer.peerId
+    (m) =>
+      m.signatureValid &&
+      m.message.payload.type === "opinion" &&
+      m.message.envelope.credential_id === peer.peerId
   );
 
   const fingerprint = formatPublicKeyFingerprint(peer.publicKeyB64);
