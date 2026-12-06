@@ -11,6 +11,7 @@ Sprint 4 — these tests verify:
 
 from datetime import UTC, datetime, timedelta
 
+from swarmsec.crypto.timeutil import format_utc
 from swarmsec.node.feedback_graph import build_endorsement_graph, get_feedback_weight
 from swarmsec.node.models import (
     SignableEnvelopeFields,
@@ -27,7 +28,7 @@ from swarmsec.node.scoring import compute_corroboration_score
 
 def _make_indicator(credential_id: str, pattern: str, minutes_offset: int = 0) -> SwarmSecMessage:
     """Create a signed indicator message."""
-    ts = (datetime.now(UTC) + timedelta(minutes=minutes_offset)).isoformat() + "Z"
+    ts = format_utc(datetime.now(UTC) + timedelta(minutes=minutes_offset))
     payload = StixIndicator(
         pattern=pattern,
         object_marking_refs=[TLPMarking.GREEN],
@@ -44,7 +45,7 @@ def _make_indicator(credential_id: str, pattern: str, minutes_offset: int = 0) -
 def _make_opinion(credential_id: str, indicator_ids: list, opinion: str = "agree",
                   minutes_offset: int = 0) -> SwarmSecMessage:
     """Create a signed opinion (feedback) message."""
-    ts = (datetime.now(UTC) + timedelta(minutes=minutes_offset)).isoformat() + "Z"
+    ts = format_utc(datetime.now(UTC) + timedelta(minutes=minutes_offset))
     payload = StixOpinion(
         opinion=opinion,
         object_refs=indicator_ids,

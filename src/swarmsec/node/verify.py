@@ -2,16 +2,33 @@
 
 import base64
 import logging
+import os
+import time
 
 import httpx
 
 from swarmsec.crypto.keys import deserialize_public_key, verify
 from swarmsec.node.models import SwarmSecMessage
 from swarmsec.node.rate_limit import RateLimiter
-from swarmsec.registrar.credential import is_credential_expired, verify_credential
-from swarmsec.registrar.models import Credential
+from swarmsec.registrar.credential import (
+    is_credential_expired,
+    verify_credential,
+    verify_status_update,
+)
+from swarmsec.registrar.models import Credential, CredentialStatusUpdate
 
 logger = logging.getLogger(__name__)
+
+CREDENTIAL_CACHE_TTL_SECONDS = 60.0
+
+
+def _tls_verify_arg() -> str | bool:
+    """Return TLS CA bundle path when TLS_CA_PATH exists, else False for local dev."""
+    ca_path = os.environ.get("TLS_CA_PATH")
+    if ca_path and os.path.exists(ca_path):
+        return ca_path
+    return False
+
 
 class MessageVerifier:
     def __init__(self, registrar_url: str):
@@ -23,12 +40,11 @@ class MessageVerifier:
 
     def _fetch_registrar_pubkeys(self):
         """Fetch the registrar's public keys for threshold credential verification."""
-        import os
         cert_path = os.environ.get("TLS_CERT_PATH")
         key_path = os.environ.get("TLS_KEY_PATH")
-        verify_ca = False
+        verify_ca = _tls_verify_arg()
         cert = (cert_path, key_path) if cert_path and key_path else None
-        
+
         try:
             with httpx.Client(verify=verify_ca, cert=cert) as client:
                 resp = client.get(f"{self.registrar_url}/pubkeys", timeout=10.0)
@@ -40,24 +56,29 @@ class MessageVerifier:
 
     async def _get_credential_from_log(self, credential_id: str) -> dict:
         """Fetch the current state and public key of a credential.
-        
-        Uses a local cache to prevent DoS/Amplification attacks where parsing
-        the entire transparency log for every gossip message halts the node.
+
+        Uses a TTL-bounded local cache to prevent DoS/amplification while still
+        picking up revocations promptly even if a revocation gossip was missed.
         """
-        if credential_id in self.credential_cache:
-            return self.credential_cache[credential_id]
+        cached = self.credential_cache.get(credential_id)
+        if cached is not None:
+            fetched_at = cached.get("_fetched_at", 0.0)
+            if (time.monotonic() - fetched_at) < CREDENTIAL_CACHE_TTL_SECONDS:
+                return cached
 
         result = {
             "public_key": None,
             "status": "active",
+            "resolved_status": "active",
             "registrar_signatures": [],
             "credential": None,
+            "latest_status_update": None,
+            "_fetched_at": time.monotonic(),
         }
         try:
-            import os
             cert_path = os.environ.get("TLS_CERT_PATH")
             key_path = os.environ.get("TLS_KEY_PATH")
-            verify_ca = False
+            verify_ca = _tls_verify_arg()
             cert = (cert_path, key_path) if cert_path and key_path else None
 
             async with httpx.AsyncClient(verify=verify_ca, cert=cert) as client:
@@ -68,10 +89,13 @@ class MessageVerifier:
 
                 payload = resp.json()
                 result["public_key"] = payload.get("pseudonym_public_key")
-                result["status"] = payload.get("status", "active")
+                result["status"] = payload.get("resolved_status") or payload.get("status", "active")
+                result["resolved_status"] = result["status"]
                 result["registrar_signatures"] = payload.get("registrar_signatures", [])
                 result["credential"] = payload
-                
+                result["latest_status_update"] = payload.get("latest_status_update")
+                result["_fetched_at"] = time.monotonic()
+
                 self.credential_cache[credential_id] = result
 
         except Exception as e:
@@ -86,10 +110,10 @@ class MessageVerifier:
         Checks (in order):
           1. Payload hash matches envelope (tamper detection)
           2. Credential ID is known in the registrar's transparency log
-          3. Registrar Ed25519 signature on the credential is valid
+          3. Registrar Ed25519 2-of-3 signatures on the credential are valid
           4. Pseudonym's Ed25519 signature on the envelope is valid
-          5. Credential is not revoked
-          6. Rate limit is not exceeded
+          5. Credential is not revoked (verifying signed status update when present) or expired
+          6. Rate limit is not exceeded (and message_id is not a replay)
         """
         # 1. Verify payload hash matches envelope
         expected_hash = message.compute_payload_hash()
@@ -129,7 +153,18 @@ class MessageVerifier:
             return False, f"Signature verification error: {e}"
 
         # 5. Verify credential status (revoked or expired)
-        if cred_info.get("status") == "revoked":
+        latest_update_raw = cred_info.get("latest_status_update")
+        if latest_update_raw:
+            try:
+                update = CredentialStatusUpdate(**latest_update_raw)
+                if not verify_status_update(update, self.registrar_pubkeys):
+                    return False, "Credential status update signatures invalid"
+                if update.new_status == "revoked":
+                    return False, "Credential revoked"
+            except Exception as e:
+                return False, f"Status update verification error: {e}"
+
+        if cred_info.get("status") == "revoked" or cred_info.get("resolved_status") == "revoked":
             return False, "Credential revoked"
 
         if cred_info.get("credential"):

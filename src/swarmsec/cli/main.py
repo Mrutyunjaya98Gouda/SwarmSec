@@ -9,6 +9,7 @@ Provides commands for:
 
 import base64
 import json
+import os
 import sys
 
 import click
@@ -22,6 +23,10 @@ from swarmsec.crypto.keys import (
     serialize_private_key,
     serialize_public_key,
 )
+from swarmsec.node.scoring import (
+    HIGH_CORROBORATION_THRESHOLD,
+    MEDIUM_CORROBORATION_THRESHOLD,
+)
 from swarmsec.registrar.credential import verify_credential
 from swarmsec.registrar.models import Credential
 
@@ -29,6 +34,18 @@ ADVISORY_DISCLAIMER = (
     "ADVISORY ONLY: SwarmSec computes local corroboration scores and trust rankings. "
     "This is NOT an automated block/allow decision; a human analyst must make that call."
 )
+
+
+def _resolve_verify(ca_cert: str | None = None, insecure: bool = False) -> str | bool:
+    """Resolve TLS verification setting for CLI HTTP requests."""
+    if insecure:
+        return False
+    if ca_cert:
+        return ca_cert
+    env_ca = os.environ.get("TLS_CA_PATH")
+    if env_ca and os.path.exists(env_ca):
+        return env_ca
+    return True
 
 
 @click.group()
@@ -52,7 +69,9 @@ def keygen(out):
 @click.option("--identity", required=True, help="Your real-world organization ID.")
 @click.option("--key", required=True, type=click.Path(exists=True), help="Path to your public key (.pub).")
 @click.option("--out", type=click.Path(), default="credential.json", help="Path to save issued credential.")
-def register(registrar, identity, key, out):
+@click.option("--ca-cert", type=click.Path(exists=True), default=None, help="Path to CA bundle for HTTPS.")
+@click.option("--insecure", is_flag=True, help="Skip TLS certificate verification (local self-signed dev).")
+def register(registrar, identity, key, out, ca_cert, insecure):
     """Register with the registrar to receive a credential."""
     pub_key = load_public_key(key)
     raw_pub = serialize_public_key(pub_key)
@@ -64,7 +83,12 @@ def register(registrar, identity, key, out):
     }
 
     try:
-        resp = httpx.post(f"{registrar}/register", json=req_data, timeout=10.0)
+        resp = httpx.post(
+            f"{registrar.rstrip('/')}/register",
+            json=req_data,
+            timeout=10.0,
+            verify=_resolve_verify(ca_cert, insecure),
+        )
     except httpx.RequestError as e:
         click.secho(f"Error connecting to registrar: {e}", fg="red")
         sys.exit(1)
@@ -89,31 +113,43 @@ def register(registrar, identity, key, out):
 
 @cli.command()
 @click.option("--credential", required=True, type=click.Path(exists=True), help="Path to the credential.json file.")
-@click.option("--registrar-pubkey", required=True, type=click.Path(exists=True), help="Path to the registrar's public key.")
+@click.option(
+    "--registrar-pubkey",
+    required=True,
+    multiple=True,
+    type=click.Path(exists=True),
+    help="Path to a registrar public key (.pub). Pass 2+ keys for 2-of-3 verification.",
+)
 def verify_credential_cmd(credential, registrar_pubkey):
-    """Verify a credential offline against the registrar's public key."""
+    """Verify a credential offline against the registrar's public keys (2-of-3 threshold)."""
     with open(credential, "r") as f:
         cred_dict = json.load(f)
 
     cred = Credential(**cred_dict)
-    reg_pub = load_public_key(registrar_pubkey)
+    reg_pubs = [load_public_key(p) for p in registrar_pubkey]
 
-    is_valid = verify_credential(cred, reg_pub)
+    is_valid = verify_credential(cred, reg_pubs)
     if is_valid:
-        click.secho("Credential signature is VALID.", fg="green")
+        click.secho("Credential signatures are VALID (2-of-3 threshold met).", fg="green")
         click.echo(f"Status: {cred.status}")
         click.echo(f"Expires: {cred.expires_at}")
     else:
-        click.secho("Credential signature is INVALID or tampered.", fg="red")
+        click.secho("Credential signatures are INVALID, tampered, or below 2-of-3 threshold.", fg="red")
         sys.exit(1)
 
 
 @cli.command()
 @click.option("--registrar", required=True, help="URL of the registrar service.")
-def log_verify(registrar):
+@click.option("--ca-cert", type=click.Path(exists=True), default=None, help="Path to CA bundle for HTTPS.")
+@click.option("--insecure", is_flag=True, help="Skip TLS certificate verification.")
+def log_verify(registrar, ca_cert, insecure):
     """Ask the registrar to verify its transparency log integrity."""
     try:
-        resp = httpx.get(f"{registrar}/log/verify", timeout=10.0)
+        resp = httpx.get(
+            f"{registrar.rstrip('/')}/log/verify",
+            timeout=10.0,
+            verify=_resolve_verify(ca_cert, insecure),
+        )
     except httpx.RequestError as e:
         click.secho(f"Error connecting to registrar: {e}", fg="red")
         sys.exit(1)
@@ -135,7 +171,9 @@ def log_verify(registrar):
 @click.option("--credential", required=True, type=click.Path(exists=True), help="Path to credential.json.")
 @click.option("--key", required=True, type=click.Path(exists=True), help="Path to private key (.key).")
 @click.option("--pattern", required=True, help="STIX pattern (e.g. [ipv4-addr:value = '198.51.100.1']).")
-def submit(node, credential, key, pattern):
+@click.option("--ca-cert", type=click.Path(exists=True), default=None, help="Path to CA bundle for HTTPS.")
+@click.option("--insecure", is_flag=True, help="Skip TLS certificate verification.")
+def submit(node, credential, key, pattern, ca_cert, insecure):
     """Publish a new indicator report to the SwarmSec node."""
     with open(credential, "r") as f:
         cred = json.load(f)
@@ -151,7 +189,12 @@ def submit(node, credential, key, pattern):
     }
 
     try:
-        resp = httpx.post(f"{node.rstrip('/')}/publish", json=req_data, timeout=10.0)
+        resp = httpx.post(
+            f"{node.rstrip('/')}/publish",
+            json=req_data,
+            timeout=10.0,
+            verify=_resolve_verify(ca_cert, insecure),
+        )
     except httpx.RequestError as e:
         click.secho(f"Error connecting to node daemon: {e}", fg="red")
         sys.exit(1)
@@ -178,7 +221,9 @@ def submit(node, credential, key, pattern):
     type=click.Choice(["strongly-agree", "agree", "neutral", "disagree", "strongly-disagree"]),
     help="STIX opinion verdict.",
 )
-def feedback(node, credential, key, indicator_id, opinion):
+@click.option("--ca-cert", type=click.Path(exists=True), default=None, help="Path to CA bundle for HTTPS.")
+@click.option("--insecure", is_flag=True, help="Skip TLS certificate verification.")
+def feedback(node, credential, key, indicator_id, opinion, ca_cert, insecure):
     """Publish an endorsement or disagreement for an indicator."""
     with open(credential, "r") as f:
         cred = json.load(f)
@@ -195,7 +240,12 @@ def feedback(node, credential, key, indicator_id, opinion):
     }
 
     try:
-        resp = httpx.post(f"{node.rstrip('/')}/feedback", json=req_data, timeout=10.0)
+        resp = httpx.post(
+            f"{node.rstrip('/')}/feedback",
+            json=req_data,
+            timeout=10.0,
+            verify=_resolve_verify(ca_cert, insecure),
+        )
     except httpx.RequestError as e:
         click.secho(f"Error connecting to node daemon: {e}", fg="red")
         sys.exit(1)
@@ -215,10 +265,17 @@ def feedback(node, credential, key, indicator_id, opinion):
 @cli.command()
 @click.option("--node", default="http://localhost:8001", help="URL of the local SwarmSec node daemon.")
 @click.option("--pattern", required=True, help="Indicator pattern to query.")
-def query(node, pattern):
+@click.option("--ca-cert", type=click.Path(exists=True), default=None, help="Path to CA bundle for HTTPS.")
+@click.option("--insecure", is_flag=True, help="Skip TLS certificate verification.")
+def query(node, pattern, ca_cert, insecure):
     """Query local trust ranking and corroboration breakdown for an indicator."""
     try:
-        resp = httpx.get(f"{node.rstrip('/')}/query", params={"pattern": pattern}, timeout=10.0)
+        resp = httpx.get(
+            f"{node.rstrip('/')}/query",
+            params={"pattern": pattern},
+            timeout=10.0,
+            verify=_resolve_verify(ca_cert, insecure),
+        )
     except httpx.RequestError as e:
         click.secho(f"Error connecting to node daemon: {e}", fg="red")
         sys.exit(1)
@@ -241,10 +298,10 @@ def query(node, pattern):
     click.secho("SwarmSec Local Corroboration & Trust Ranking Report", bold=True, fg="cyan")
     click.echo("=" * 68)
     click.echo(f"  Pattern:                 {pattern}")
-    
-    if score >= 0.8:
+
+    if score >= HIGH_CORROBORATION_THRESHOLD:
         score_color = "green"
-    elif score >= 0.4:
+    elif score >= MEDIUM_CORROBORATION_THRESHOLD:
         score_color = "yellow"
     else:
         score_color = "red"
@@ -273,10 +330,16 @@ def query(node, pattern):
 
 @cli.command()
 @click.option("--node", default="http://localhost:8001", help="URL of the local SwarmSec node daemon.")
-def feed(node):
+@click.option("--ca-cert", type=click.Path(exists=True), default=None, help="Path to CA bundle for HTTPS.")
+@click.option("--insecure", is_flag=True, help="Skip TLS certificate verification.")
+def feed(node, ca_cert, insecure):
     """Display the full ranked threat intelligence feed with annotations."""
     try:
-        resp = httpx.get(f"{node.rstrip('/')}/feed", timeout=10.0)
+        resp = httpx.get(
+            f"{node.rstrip('/')}/feed",
+            timeout=10.0,
+            verify=_resolve_verify(ca_cert, insecure),
+        )
     except httpx.RequestError as e:
         click.secho(f"Error connecting to node daemon: {e}", fg="red")
         sys.exit(1)
@@ -315,8 +378,10 @@ def feed(node):
             line = f"{rank_str} {score_str} {sources_str} {dw_formatted} {pattern}"
             if dw:
                 click.secho(line, fg="red")
-            elif score >= 0.8:
+            elif score >= HIGH_CORROBORATION_THRESHOLD:
                 click.secho(line, fg="green")
+            elif score >= MEDIUM_CORROBORATION_THRESHOLD:
+                click.secho(line, fg="yellow")
             else:
                 click.echo(line)
 

@@ -1,68 +1,54 @@
 # SwarmSec Jury Demonstration Runbook
 
-This guide outlines the exact step-by-step process to perfectly execute the SwarmSec live demonstration for your Sprint 7 jury evaluation. 
+This guide outlines the exact step-by-step process to execute the SwarmSec live demonstration for your Sprint 7 jury evaluation.
 
 ## 1. Environment Preparation (Before the Jury Arrives)
 
-To ensure a completely clean state without old data, follow these steps before your presentation begins:
-
-1. **Open a terminal** and navigate to your project root.
-2. **Ensure your environment is active:**
-   ```bash
-   source .venv/bin/activate
-   ```
-3. **Start the Master Orchestrator:**
+1. **Open a terminal** and navigate to the project root.
+2. **Start the Master Orchestrator:**
    ```bash
    ./run_everything.sh
    ```
-   *(Leave this terminal window visible but moved to the side. The jury will appreciate seeing the real-time server logs streaming).*
+   *(Leave this terminal visible to the side so the jury can observe real-time mTLS gossip and verification logs.)*
 
-## 2. Browser Security Bypass (The mTLS Reality)
+## 2. Launching the Dashboard
 
-Because SwarmSec uses strict Mutual TLS (mTLS) with Ed25519 cryptography, your browser will initially block the local self-signed certificates. This is actually a great talking point about your security architecture.
+1. Open Chrome or Firefox and navigate to **http://localhost:5173**.
+   *(Vite proxies `/api`, `/docs`, and `/openapi.json` to `https://localhost:8001` with local TLS handled automatically — no manual browser cert warning is required for the dashboard itself.)*
+2. Log in with an allowlisted organization ID such as **`org-a`**.
+3. Point out the **🟢 LIVE** WebSocket status and **🟢 Gossip Active** indicator.
 
-1. Open a new browser window (Chrome or Firefox recommended).
-2. Navigate directly to Node 1's API: **https://localhost:8001/feed**
-3. Your browser will show a "Connection is not private" warning.
-4. Click **Advanced** -> **Proceed to localhost (unsafe)**.
-5. You should now see a blank JSON response: `{"ranked_indicators":[], ...}`.
+## 3. Running the Automated Live Simulation
 
-## 3. Launching the Dashboard
-
-1. In the same browser window, open a new tab and go to the frontend: **http://localhost:5173**
-2. Point out to the jury that the connection indicator shows **🟢 LIVE** and **🟢 Gossip Active**.
-3. Emphasize the clean state: `0 STIX 2.1 Indicators` and `0 Known Peers`.
-
-## 4. The Live Attack Simulation
-
-Open a **new terminal window** (make sure it's large enough for the jury to read the output) and run the demo script.
+Open a **new terminal window** and run:
 
 ```bash
 source .venv/bin/activate
 python scripts/run_demo.py
 ```
 
-### Scenario 1: The Legitimate Threat (0:00 - 0:10)
-**What happens in the script:** 
-Org 1 registers and publishes a verified malicious IP (`203.0.113.42`). Org 2 independently corroborates it.
+### Scenario 1: Legitimate Threat & Independent Corroboration
+**What happens:**
+`org-a` publishes a high-entropy STIX 2.1 SHA-256 indicator (`[file:hashes.'SHA-256' = '4b22...']`), which initially displays as `UNCONFIRMED — single source, awaiting corroboration`. Moments later, `org-b` and `org-c` independently corroborate it across peer nodes.
+
 **What to tell the jury:**
-> *"Watch the dashboard. Org 1 just submitted a STIX indicator. The node verified the Ed25519 signature. You'll see it appear as 'UNCONFIRMED'. A few seconds later, Org 2 corroborates it. Because they have no suspicious overlapping history, the trust score rises organically."*
+> *"Watch the dashboard. Org A submitted a signed STIX 2.1 indicator — immediately verified via Ed25519 and 2-of-3 registrar signatures. It starts as `UNCONFIRMED`, never buried as distrusted. As Org B and Org C corroborate it independently, the deterministic local corroboration score rises cleanly."*
 
-### Scenario 2: The Sybil / Collusion Attack (0:10 - 0:20)
-**What happens in the script:** 
-Org 3 (a compromised or malicious actor) publishes a fake indicator (`192.168.1.99`). Immediately, Org 4 and Org 5 rapidly endorse it to artificially inflate its score.
+### Scenario 2: Dense-Cluster Attack (Credentialed Collusion Resistance)
+**What happens:**
+Four vetted pseudonyms (`colluder-1` through `colluder-4`) publish indicators (`[ipv4-addr:value = '198.51.100.7']` and peers) and densely cross-endorse each other in a tight clique.
+
 **What to tell the jury:**
-> *"Now we simulate a coordinated Sybil attack. Three malicious actors collude to spam the network with a fake indicator, aggressively endorsing each other to trick the system. Watch the dashboard carefully."*
+> *"These four pseudonyms passed registration, so nothing prevents them from posting. Watch the red **`FEEDBACK DOWNWEIGHTED`** badge trigger automatically. Because every endorser's feedback graph forms a tightly clustered mutual clique, SwarmSec's correlated-evidence down-weighting drops their feedback weight to `0.0` — neutralizing the coordinated boost locally without any blockchain or central arbitration."*
 
-### The Climax (0:20+)
-**What happens in the UI:**
-The UI receives the gossip. The local Node's algorithm detects the tight mathematical clustering (cross-endorsements). Instead of giving it a high score, it severely penalizes it. 
-**What to tell the jury:**
-> *"Look at the red badge: **FEEDBACK DOWNWEIGHTED**. Despite having 3 distinct organizations endorsing it, SwarmSec's local graph analysis detected the collusion cluster. Instead of a high score, it plummeted to 0.3. We successfully neutralized a coordinated disinformation campaign without relying on a centralized authority or an expensive blockchain."*
+### Topology Visualization Climax
+Click **"View P2P Topology"** (or the **Peer Network** tab):
+- Show the live D3 force-directed / radial / clustered graph.
+- Highlight the dashed crimson edges on the colluding cluster vs. clean green corroboration paths.
+- Click any indicator or peer node to open the inspection slide-over panel and click **Focus Node**.
 
-## 5. Architectural Q&A
-
-Leave the dashboard on the screen. Be prepared to answer these common jury questions:
-* **"Why no Blockchain?"** -> Mention that global consensus is too slow for real-time CTI. Local corroboration scoring is mathematically explainable, faster, and preserves autonomy.
-* **"How do you prevent forged identities?"** -> The central Registrar validates real-world identities and issues the initial credentials. The nodes handle the decentralized data plane.
-* **"What is STIX 2.1?"** -> Explain that it's the industry standard for Cyber Threat Intelligence, and you adhered strictly to its constrained profile.
+## 4. Architectural Q&A Reminders
+- **Why no blockchain?** Global consensus adds latency and capital-based Sybil failure modes. Local, fixed-parameter corroboration scoring is instant, auditable, and autonomous.
+- **How are identities vetted without blind signatures?** A single central registrar verifies orgs against an allowlist and issues 2-of-3 Ed25519 credentials recorded in an RFC 8785 hash-chained Merkle transparency log; peers verify everything locally.
+- **What about patient/staggered adversaries?** Be honest: reference the Sprint 6 evaluation results (`python -m swarmsec.evaluation.report` — SwarmSec **33% FAR** vs. Quorum **67%** and PlainReputation **67%**) and explain the documented staggered multi-reporter limitation in `NOTES.md`.
+- **Advisory only:** SwarmSec outputs ranked, annotated intelligence for human analysts or SOAR triage — it never auto-blocks firewalls or EDRs.

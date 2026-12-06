@@ -8,12 +8,12 @@ A production-grade, decentralized CTI platform where a central registrar verifie
 
 ## Features
 
-- 🔐 **Centralized Identity Plane**: A single registrar issues Ed25519-signed pseudonymous credentials.
-- 🌐 **Decentralized Data-Sharing**: Nodes gossip signed STIX 2.1 reports over libp2p/GossipSub.
-- 🧮 **Local Corroboration Scoring**: Independent trust computation using a published, fixed-parameter formula.
-- 🛡️ **Sybil & Collusion Resistance**: Advanced evidence down-weighting for mutual endorsement clusters.
-- 📄 **Transparency Log**: Public, hash-chained, append-only log of all issued credentials.
-- 📊 **Real-time Analytics**: Live terminal dashboard to track trust score updates and flagged overlap.
+- 🔐 **Centralized Identity Plane**: A single registrar verifies organizations and issues 2-of-3 Ed25519-signed pseudonymous credentials.
+- 🌐 **Decentralized Data-Sharing**: Nodes gossip signed STIX 2.1 sightings & opinions over Mutual TLS (mTLS) push-gossip with startup history sync.
+- 🧮 **Local Corroboration Scoring**: Deterministic, fixed-parameter local corroboration scoring and trust ranking (never randomized, never an ensemble).
+- 🛡️ **Credentialed Collusion Resistance**: Correlated-evidence down-weighting for mutually-endorsing clusters, plus vesting and burst-velocity scaling.
+- 📄 **Transparency Log**: Public, RFC 8785 canonicalized, hash-chained append-only log with Merkle inclusion proofs.
+- 📊 **Real-Time Analytics & Topology**: Live Rich terminal dashboard (`swarmsec dashboard`) and interactive React/Vite web dashboard with a D3 P2P Network Topology Graph.
 
 ---
 

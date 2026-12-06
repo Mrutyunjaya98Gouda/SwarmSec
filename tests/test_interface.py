@@ -105,8 +105,9 @@ def test_feed_and_query_with_indicators(client):
     top_item = data["ranked_indicators"][0]
     assert top_item["pattern"] == "[file:hashes.'SHA-256' = 'aaaabbbbccccdddd']"
     assert top_item["local_corroboration_score"] == 1.0
-    assert top_item["status"] == "CONFIRMED — medium confidence"
+    assert top_item["status"] == "CONFIRMED — medium corroboration"
     assert top_item["independent_sources"] == 2
+    assert len(top_item["indicator_ids"]) == 2
 
     # Second item should be single-source IP (score 0.0)
     second_item = data["ranked_indicators"][1]
@@ -233,3 +234,80 @@ def test_dashboard_renderable():
     with patch("swarmsec.cli.dashboard.fetch_node_feed", return_value=feed_data):
         # Test render_dashboard_once runs cleanly
         render_dashboard_once("http://localhost:8001")
+
+
+def test_topology_analytics_endpoint(client):
+    from swarmsec.node.app import _FEEDBACKS, _INDICATORS, _MESSAGES
+    from swarmsec.node.models import StixOpinion
+
+    _INDICATORS.clear()
+    _MESSAGES.clear()
+    _FEEDBACKS.clear()
+
+    msg1 = make_test_indicator("[ipv4-addr:value = '198.51.100.7']", "cred-a", "m-1")
+    op1 = SwarmSecMessage(
+        envelope=SignableEnvelopeFields(
+            message_id="fb-1",
+            credential_id="cred-b",
+            sequence_number=1,
+            timestamp="2026-10-02T12:05:00Z",
+            payload_hash="",
+        ),
+        payload=StixOpinion(
+            opinion="agree",
+            object_refs=[msg1.payload.id],
+            object_marking_refs=[TLPMarking.GREEN],
+        ),
+        signature="dummy-sig",
+    )
+    _MESSAGES[msg1.envelope.message_id] = msg1
+    _MESSAGES[op1.envelope.message_id] = op1
+    _INDICATORS[msg1.payload.pattern] = [msg1.envelope.message_id]
+    _FEEDBACKS[msg1.payload.id] = [op1.envelope.message_id]
+
+    resp = client.get("/analytics/topology")
+    assert resp.status_code == 200
+    topo = resp.json()
+    assert "cred-a" in topo["peers"]
+    assert "cred-b" in topo["peers"]
+    assert len(topo["sighting_edges"]) == 1
+    assert len(topo["endorsement_edges"]) == 1
+    assert topo["endorsement_edges"][0]["source"] == "cred-b"
+    assert topo["endorsement_edges"][0]["target"] == "cred-a"
+
+
+def test_cli_verify_credential_cmd_2_of_3(runner, tmp_path):
+    import base64
+    import json
+
+    from swarmsec.crypto.canonicalize import canonicalize
+    from swarmsec.crypto.keys import generate_keypair, save_keypair, serialize_public_key, sign
+    from swarmsec.registrar.credential import issue_credential
+
+    reg_keys = [generate_keypair() for _ in range(3)]
+    pub_paths = []
+    for idx, (priv, _) in enumerate(reg_keys, 1):
+        _, pub_path = save_keypair(priv, tmp_path, private_name=f"r{idx}.key", public_name=f"r{idx}.pub")
+        pub_paths.append(str(pub_path))
+
+    _, pseudo_pub = generate_keypair()
+    pseudo_b64 = base64.b64encode(serialize_public_key(pseudo_pub)).decode("ascii")
+    cred = issue_credential(pseudo_b64, reg_keys[0][0])
+    sig2 = sign(reg_keys[1][0], canonicalize(cred.signable_fields()))
+    cred.registrar_signatures.append(base64.b64encode(sig2).decode("ascii"))
+
+    cred_file = tmp_path / "cred.json"
+    cred_file.write_text(json.dumps(cred.model_dump(mode="json")))
+
+    res = runner.invoke(
+        cli,
+        [
+            "verify-credential",
+            "--credential", str(cred_file),
+            "--registrar-pubkey", pub_paths[0],
+            "--registrar-pubkey", pub_paths[1],
+            "--registrar-pubkey", pub_paths[2],
+        ],
+    )
+    assert res.exit_code == 0, res.output
+    assert "VALID" in res.output

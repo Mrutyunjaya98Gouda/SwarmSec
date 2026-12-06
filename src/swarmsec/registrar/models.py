@@ -100,3 +100,14 @@ class RegistrationResponse(BaseModel):
     """Response returned after successful registration."""
     credential: Credential
     log_entry: TransparencyLogEntry
+
+
+class CredentialLookupResponse(Credential):
+    """Issued credential paired with its resolved status and latest signed update.
+
+    Extends Credential with immutable issuance fields intact so peers can
+    independently verify the 2-of-3 issuance signatures AND verify any
+    subsequent signed revocation update without signature invalidation.
+    """
+    resolved_status: Literal["active", "revoked"] = "active"
+    latest_status_update: CredentialStatusUpdate | None = None

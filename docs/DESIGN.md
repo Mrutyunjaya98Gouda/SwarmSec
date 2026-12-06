@@ -1,5 +1,16 @@
 # SwarmSec — Complete Project Document
 
+> [!IMPORTANT]
+> **Implementation Alignment Notice (see [AGENTS.md](../AGENTS.md) & [NOTES.md](../NOTES.md)):**
+> This document captures the full conceptual evolution of SwarmSec (including earlier Phase 2/3 ideas). The implemented capstone build adheres strictly to the hard constraints in `AGENTS.md`:
+> - **No blockchain, no smart contracts, no staking/slashing.**
+> - **No blind signatures** — ordinary 2-of-3 Ed25519 registrar signing with an internal org-to-pseudonym mapping.
+> - **One registrar, one community** (competing constellations are out of scope).
+> - **One fixed-parameter trust-scoring model** (not a randomized 3-model ensemble).
+> - **No contribution-gated visibility** — every node holds the full gossiped history.
+> - **HTTP/mTLS push-gossip** (stated simplification vs. `py-libp2p`, documented in `NOTES.md`).
+> - **Terminology:** *"Credentialed collusion resistance"*, *"local corroboration score"* / *"trust ranking"* (not *"confidence"*), and *"correlated-evidence down-weighting"*.
+
 A decentralized, peer-to-peer threat-intelligence sharing system, designed to solve a specific failure in
 how the security industry shares information today: organizations that detect an attack are often
 reluctant to disclose it, for fear of reputational damage, which lets the same infrastructure and

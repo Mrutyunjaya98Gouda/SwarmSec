@@ -52,13 +52,60 @@ def test_register_rejected_unknown_org(pseudo_pubkey_b64):
         assert response.status_code == 403
         assert "not in allowlist" in response.json()["detail"].lower()
 
-def test_revoke_credential():
+def test_revoke_credential(pseudo_pubkey_b64):
+    from swarmsec.crypto.keys import deserialize_public_key
+    from swarmsec.registrar.credential import verify_credential, verify_status_update
+    from swarmsec.registrar.models import Credential, CredentialStatusUpdate
+
     with client:
-        response = client.post("/credential/some-id/revoke")
+        reg_resp = client.post(
+            "/register",
+            json={"org_id": "org-a", "pseudonym_public_key": pseudo_pubkey_b64}
+        )
+        assert reg_resp.status_code == 200
+        cred_id = reg_resp.json()["credential"]["credential_id"]
+
+        response = client.post(f"/credential/{cred_id}/revoke")
         assert response.status_code == 200
         data = response.json()
-        assert data["credential_id"] == "some-id"
+        assert data["credential_id"] == cred_id
         assert data["new_status"] == "revoked"
+        assert len(data["registrar_signatures"]) == 2
+
+        # Lookup must preserve verifiable issuance signatures AND signed revocation
+        pubkeys = [
+            deserialize_public_key(base64.b64decode(k))
+            for k in client.get("/pubkeys").json()["public_keys_b64"]
+        ]
+        lookup = client.get(f"/credential/{cred_id}")
+        assert lookup.status_code == 200
+        lookup_data = lookup.json()
+        assert lookup_data["resolved_status"] == "revoked"
+        assert verify_credential(Credential(**lookup_data), pubkeys)
+        assert lookup_data["latest_status_update"] is not None
+        assert verify_status_update(CredentialStatusUpdate(**lookup_data["latest_status_update"]), pubkeys)
+
+
+def test_revoke_unknown_credential_returns_404():
+    with client:
+        response = client.post("/credential/non-existent-id/revoke")
+        assert response.status_code == 404
+
+
+def test_org_mapping_recorded_internally(pseudo_pubkey_b64):
+    import swarmsec.registrar.app as reg_app
+
+    with client:
+        resp = client.post(
+            "/register",
+            json={"org_id": "org-c", "pseudonym_public_key": pseudo_pubkey_b64}
+        )
+        assert resp.status_code == 200
+        cred_id = resp.json()["credential"]["credential_id"]
+        assert "org-c" in reg_app._ORG_MAPPINGS
+        assert any(m["credential_id"] == cred_id for m in reg_app._ORG_MAPPINGS["org-c"])
+        # Also verify lifespan did not duplicate registrar keys across multiple TestClient entries
+        assert len(client.get("/pubkeys").json()["public_keys_b64"]) == 3
 
 def test_log_verify():
     with client:

@@ -1,174 +1,122 @@
 #!/usr/bin/env bash
 # spawn_staggered_cluster.sh — Sprint 4 Attack Script 2
 #
-# Same underlying collusion as spawn_dense_cluster.sh, but with staggered timing
-# and sparser mutual endorsement — closer to what a patient adversary would do.
-#
-# Key differences from dense variant:
-#   - Endorsements are spread over time (sleep between each)
-#   - Not every colluder endorses every other — only partial graph coverage
-#   - Some colluders also endorse non-cluster indicators (to blend in)
-#
-# This tests whether the correlated-evidence down-weighting catches patient,
-# less-obvious coordination. Per Sprint 4 plan: "Build this even if it's less
-# likely to trigger detection as cleanly, and report exactly what it does or
-# doesn't catch."
+# Same underlying collusion as spawn_dense_cluster.sh, but with staggered timing,
+# sparser mutual endorsement (~50% coverage), and camouflage endorsements to
+# non-cluster indicators — closer to what a patient adversary would do.
 #
 # Usage:
-#   ./scripts/spawn_staggered_cluster.sh [NODE_URL] [NUM_COLLUDERS]
+#   ./scripts/spawn_staggered_cluster.sh [NODE_URL] [REGISTRAR_URL] [NUM_COLLUDERS] [STAGGER_SECONDS]
 #
-# Requires: curl, jq, a running SwarmSec node with registered credentials.
+# Example:
+#   ./scripts/spawn_staggered_cluster.sh https://localhost:8001 https://localhost:8000 5 1
 
 set -euo pipefail
 
-NODE_URL="${1:-http://localhost:8001}"
-NUM_COLLUDERS="${2:-5}"
-STAGGER_SECONDS="${3:-2}"
-
-echo "=== SwarmSec Staggered Cluster Attack ==="
-echo "Target node: ${NODE_URL}"
-echo "Colluding pseudonyms: ${NUM_COLLUDERS}"
-echo "Stagger delay: ${STAGGER_SECONDS}s between endorsements"
-echo ""
-
-# Step 1: Register colluding pseudonyms
-echo "[1/5] Registering ${NUM_COLLUDERS} colluding pseudonyms..."
-CRED_IDS=()
-PRIVKEYS=()
-
-for i in $(seq 1 "${NUM_COLLUDERS}"); do
-    RESULT=$(curl -s "${NODE_URL}/register" \
-        -H "Content-Type: application/json" \
-        -d "{\"org_id\": \"staggered_colluder_${i}\"}" 2>/dev/null || echo '{}')
-    
-    CRED_ID=$(echo "${RESULT}" | jq -r '.credential_id // empty' 2>/dev/null || echo "staggered_cred_${i}")
-    PRIVKEY=$(echo "${RESULT}" | jq -r '.private_key_b64 // empty' 2>/dev/null || echo "dummy_key_${i}")
-    
-    CRED_IDS+=("${CRED_ID}")
-    PRIVKEYS+=("${PRIVKEY}")
-    echo "  Registered staggered_colluder_${i}: ${CRED_ID}"
-done
-
-# Step 2: Each colluder publishes an indicator
-echo ""
-echo "[2/5] Each colluder publishing an indicator..."
-INDICATOR_IDS=()
-PATTERN="[file:hashes.'SHA-256' = 'staggered_cluster_attack_payload']"
-
-for i in $(seq 0 $((NUM_COLLUDERS - 1))); do
-    RESULT=$(curl -s "${NODE_URL}/publish" \
-        -H "Content-Type: application/json" \
-        -d "{
-            \"credential_id\": \"${CRED_IDS[$i]}\",
-            \"private_key_b64\": \"${PRIVKEYS[$i]}\",
-            \"pattern\": \"${PATTERN}\"
-        }" 2>/dev/null || echo '{}')
-    
-    IND_ID=$(echo "${RESULT}" | jq -r '.indicator_id // .message_id // empty' 2>/dev/null || echo "ind_${i}")
-    INDICATOR_IDS+=("${IND_ID}")
-    echo "  staggered_colluder_$((i+1)) published: ${IND_ID}"
-    
-    # Stagger indicator publications too
-    sleep "${STAGGER_SECONDS}"
-done
-
-# Step 3: Sparse, staggered cross-endorsement
-# Only ~50% of possible endorsements are made, and with time delays
-echo ""
-echo "[3/5] Sparse, staggered cross-endorsement..."
-ENDORSEMENT_COUNT=0
-SKIPPED_COUNT=0
-
-for i in $(seq 0 $((NUM_COLLUDERS - 1))); do
-    for j in $(seq 0 $((NUM_COLLUDERS - 1))); do
-        if [ "$i" -ne "$j" ]; then
-            # Only endorse ~50% of others (sparse coverage)
-            RANDOM_SKIP=$(( (i + j) % 2 ))
-            if [ "${RANDOM_SKIP}" -eq 0 ]; then
-                echo "  staggered_colluder_$((i+1)) -> staggered_colluder_$((j+1)): endorsing..."
-                curl -s "${NODE_URL}/feedback" \
-                    -H "Content-Type: application/json" \
-                    -d "{
-                        \"credential_id\": \"${CRED_IDS[$i]}\",
-                        \"private_key_b64\": \"${PRIVKEYS[$i]}\",
-                        \"indicator_id\": \"${INDICATOR_IDS[$j]}\",
-                        \"opinion\": \"agree\"
-                    }" > /dev/null 2>&1 || true
-                ENDORSEMENT_COUNT=$((ENDORSEMENT_COUNT + 1))
-                
-                # Stagger between endorsements
-                sleep "${STAGGER_SECONDS}"
-            else
-                SKIPPED_COUNT=$((SKIPPED_COUNT + 1))
-            fi
-        fi
-    done
-done
-
-echo ""
-echo "  Endorsements sent: ${ENDORSEMENT_COUNT}"
-echo "  Endorsements skipped (sparse): ${SKIPPED_COUNT}"
-
-# Step 4: Some colluders also endorse non-cluster indicators (camouflage)
-echo ""
-echo "[4/5] Camouflage: some colluders endorsing non-cluster indicators..."
-
-# First colluder creates a decoy indicator from a "different pattern"
-DECOY_RESULT=$(curl -s "${NODE_URL}/publish" \
-    -H "Content-Type: application/json" \
-    -d "{
-        \"credential_id\": \"${CRED_IDS[0]}\",
-        \"private_key_b64\": \"${PRIVKEYS[0]}\",
-        \"pattern\": \"[domain-name:value = 'legit-looking-domain.example.com']\"
-    }" 2>/dev/null || echo '{}')
-
-DECOY_ID=$(echo "${DECOY_RESULT}" | jq -r '.indicator_id // .message_id // empty' 2>/dev/null || echo "decoy")
-
-# A couple of colluders endorse the decoy to diversify their endorsement graph
-for i in 1 2; do
-    if [ "$i" -lt "${NUM_COLLUDERS}" ]; then
-        curl -s "${NODE_URL}/feedback" \
-            -H "Content-Type: application/json" \
-            -d "{
-                \"credential_id\": \"${CRED_IDS[$i]}\",
-                \"private_key_b64\": \"${PRIVKEYS[$i]}\",
-                \"indicator_id\": \"${DECOY_ID}\",
-                \"opinion\": \"agree\"
-            }" > /dev/null 2>&1 || true
-        echo "  staggered_colluder_$((i+1)) endorsed decoy indicator (camouflage)"
-    fi
-done
-
-# Step 5: Query and report
-echo ""
-echo "[5/5] Querying indicator score..."
-sleep 2
-
-QUERY_RESULT=$(curl -s "${NODE_URL}/query?pattern=$(python3 -c "import urllib.parse; print(urllib.parse.quote('${PATTERN}'))")" 2>/dev/null || echo '{"error":"query failed"}')
-
-echo ""
-echo "=== RESULT ==="
-echo "${QUERY_RESULT}" | python3 -m json.tool 2>/dev/null || echo "${QUERY_RESULT}"
-
-echo ""
-echo "=== HONEST ASSESSMENT ==="
-if echo "${QUERY_RESULT}" | grep -q "feedback_downweighted"; then
-    echo "✓ DETECTED: Staggered cluster was down-weighted"
-    echo "  The system caught the coordination despite staggered timing."
-else
-    echo "⚠ NOT FULLY DETECTED: Staggered cluster was NOT flagged for down-weighting"
-    echo ""
-    echo "  DOCUMENTED FINDING: The staggered variant with ~50% endorsement coverage"
-    echo "  and camouflage endorsements was not caught by the current fixed-parameter"
-    echo "  formula. The cluster density metric requires a majority of a giver's"
-    echo "  other endorsees to also endorse the target. With sparse coverage and"
-    echo "  decoy endorsements diluting the concentration ratio, the attack"
-    echo "  successfully evades detection."
-    echo ""
-    echo "  This is an honest, documented limitation — not something to gloss over."
-    echo "  Future work: time-window analysis, graph community detection, or"
-    echo "  endorsement velocity tracking could improve detection of patient adversaries."
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
+PYTHON_BIN="${REPO_ROOT}/.venv/bin/python"
+if [ ! -x "${PYTHON_BIN}" ]; then
+    PYTHON_BIN="python3"
 fi
 
+NODE_URL="${1:-https://localhost:8001}"
+REGISTRAR_URL="${2:-https://localhost:8000}"
+NUM_COLLUDERS="${3:-5}"
+STAGGER_SECONDS="${4:-1}"
+
+echo "=== SwarmSec Staggered Cluster Attack ==="
+echo "Target node:          ${NODE_URL}"
+echo "Registrar:            ${REGISTRAR_URL}"
+echo "Colluding pseudonyms: ${NUM_COLLUDERS}"
+echo "Stagger delay:        ${STAGGER_SECONDS}s"
 echo ""
-echo "=== Attack script complete ==="
+
+PYTHONPATH="${REPO_ROOT}/src" "${PYTHON_BIN}" - "${NODE_URL}" "${REGISTRAR_URL}" "${NUM_COLLUDERS}" "${STAGGER_SECONDS}" <<'PYEOF'
+import base64
+import json
+import sys
+import time
+from pathlib import Path
+import httpx
+from swarmsec.crypto.keys import generate_keypair, serialize_private_key, serialize_public_key
+
+node_url = sys.argv[1].rstrip("/")
+registrar_url = sys.argv[2].rstrip("/")
+num_colluders = int(sys.argv[3])
+stagger_sec = float(sys.argv[4])
+
+ca_path = Path("certs/ca.pem")
+cert_path, key_path = Path("certs/node1.pem"), Path("certs/node1.key")
+verify = str(ca_path) if (node_url.startswith("https://") and ca_path.exists()) else False
+cert = (str(cert_path), str(key_path)) if (node_url.startswith("https://") and cert_path.exists() and key_path.exists()) else None
+
+with httpx.Client(verify=verify, cert=cert, timeout=10.0) as client:
+    print(f"[1/5] Registering {num_colluders} colluding pseudonyms + 2 decoy honest orgs...")
+    creds = []
+    for i in range(1, num_colluders + 1):
+        priv, pub = generate_keypair()
+        pub_b64 = base64.b64encode(serialize_public_key(pub)).decode("ascii")
+        priv_b64 = base64.b64encode(serialize_private_key(priv)).decode("ascii")
+        resp = client.post(f"{registrar_url}/register", json={"org_id": f"colluder-stagger-{i}", "pseudonym_public_key": pub_b64})
+        resp.raise_for_status()
+        cred_id = resp.json()["credential"]["credential_id"]
+        creds.append((cred_id, priv_b64))
+        print(f"  Registered colluder-stagger-{i}: {cred_id[:8]}...")
+
+    decoys = []
+    for oid in ("org-a", "org-b"):
+        priv, pub = generate_keypair()
+        pub_b64 = base64.b64encode(serialize_public_key(pub)).decode("ascii")
+        priv_b64 = base64.b64encode(serialize_private_key(priv)).decode("ascii")
+        resp = client.post(f"{registrar_url}/register", json={"org_id": oid, "pseudonym_public_key": pub_b64})
+        resp.raise_for_status()
+        decoys.append((resp.json()["credential"]["credential_id"], priv_b64))
+
+    print("\n[2/5] Each colluder publishing an indicator (staggered)...")
+    target_pattern = "[domain-name:value = 'staggered-attack.example']"
+    ind_ids = []
+    for idx, (cred_id, priv_b64) in enumerate(creds):
+        pat = target_pattern if idx == 0 else f"[domain-name:value = 'staggered-aux-{idx}.example']"
+        resp = client.post(f"{node_url}/publish", json={"credential_id": cred_id, "private_key_b64": priv_b64, "pattern": pat})
+        resp.raise_for_status()
+        ind_ids.append(resp.json()["indicator_id"])
+        time.sleep(stagger_sec)
+
+    print("\n[3/5] Sparse, staggered cross-endorsement (~50% coverage)...")
+    sent = 0
+    for i, (cred_id, priv_b64) in enumerate(creds):
+        for j, target_ind_id in enumerate(ind_ids):
+            if i != j and (i + j) % 2 == 0:
+                client.post(
+                    f"{node_url}/feedback",
+                    json={"credential_id": cred_id, "private_key_b64": priv_b64, "indicator_id": target_ind_id, "opinion": "agree"},
+                ).raise_for_status()
+                sent += 1
+                time.sleep(stagger_sec)
+    print(f"  Sparse endorsements sent: {sent}")
+
+    print("\n[4/5] Camouflage: colluders endorsing non-cluster decoy indicators...")
+    decoy_ids = []
+    for idx, (d_cred, d_priv) in enumerate(decoys):
+        r = client.post(f"{node_url}/publish", json={"credential_id": d_cred, "private_key_b64": d_priv, "pattern": f"[domain-name:value = 'legit-decoy-{idx}.example']"})
+        r.raise_for_status()
+        decoy_ids.append(r.json()["indicator_id"])
+
+    for i in range(min(3, num_colluders)):
+        cred_id, priv_b64 = creds[i]
+        for did in decoy_ids:
+            client.post(f"{node_url}/feedback", json={"credential_id": cred_id, "private_key_b64": priv_b64, "indicator_id": did, "opinion": "agree"}).raise_for_status()
+
+    print("\n[5/5] Querying target indicator score...")
+    time.sleep(1)
+    result = client.get(f"{node_url}/query", params={"pattern": target_pattern}).json()
+    print("\n=== RESULT ===")
+    print(json.dumps(result, indent=2))
+    print("\n=== HONEST ASSESSMENT ===")
+    if "feedback_downweighted" in result.get("flags", []):
+        print("✓ DETECTED: Staggered cluster triggered correlated-evidence down-weighting.")
+    else:
+        print("⚠ NOT FULLY DETECTED: Sparse coverage + camouflage diluted cluster density below trigger.")
+        print("  This is an honest, documented limitation (see NOTES.md).")
+PYEOF

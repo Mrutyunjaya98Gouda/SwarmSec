@@ -2,9 +2,9 @@ name: CI
 
 on:
   push:
-    branches: [ "main", "sprint-*" ]
+    branches: [ "main", "sprint-*", "demo-*", "group-demo" ]
   pull_request:
-    branches: [ "main" ]
+    branches: [ "main", "demo-*", "group-demo" ]
 
 jobs:
   test:

@@ -1,8 +1,19 @@
-"""Trust scoring and corroboration logic for SwarmSec."""
+"""Trust scoring and corroboration logic for SwarmSec.
+
+Fixed-parameter, deterministic formula (never randomized per node, never an
+ensemble — per AGENTS.md). Output terminology uses "local corroboration score"
+and "trust ranking" (never "confidence").
+"""
 
 import urllib.parse
 
+from swarmsec.crypto.timeutil import parse_iso8601
 from swarmsec.node.models import SwarmSecMessage
+
+# Canonical corroboration thresholds shared across API, CLI, TUI, Web UI, and Evaluation
+MEDIUM_CORROBORATION_THRESHOLD = 1.0
+HIGH_CORROBORATION_THRESHOLD = 2.0
+HIGH_PRIORITY_THRESHOLD = 3.0
 
 
 def get_pattern_entropy_weight(pattern: str) -> float:
@@ -136,7 +147,7 @@ def compute_corroboration_score(
                 seen_descriptions.append(desc_tokens)
                 
         if independent_sources_count > 0 and not has_references:
-            flags.add("missing_references_low_confidence")
+            flags.add("missing_external_references")
             
         if is_independent:
             independent_sources_count += 1
@@ -158,8 +169,6 @@ def compute_corroboration_score(
             indicator_creators[m.payload.id] = m.envelope.credential_id
             indicator_creators[m.envelope.message_id] = m.envelope.credential_id
             
-        from datetime import datetime
-        
         # Sort feedbacks chronologically to calculate inter-arrival velocity
         sorted_feedbacks = sorted(feedbacks, key=lambda f: f.envelope.timestamp)
         
@@ -192,17 +201,17 @@ def compute_corroboration_score(
             if giver_id == target_cred_id or giver_id in seen_credentials:
                 continue
                 
-            # Graph-based collusion penalty (repeat, mutual, cluster density).
+            # Graph-based correlated-evidence penalty (repeat, mutual, cluster density).
             # This is the ONLY signal that raises "feedback_downweighted".
             # Time-decay and burst-velocity penalties are informational multipliers
-            # — they should NOT be confused with the collusion detection flag.
+            # — they should NOT be confused with correlated-evidence down-weighting.
             graph_weight = get_feedback_weight(giver_id, target_cred_id, graph, totals)
             if graph_weight < 1.0:
                 flags.add("feedback_downweighted")
 
             try:
-                indicator_dt = datetime.fromisoformat(sorted_messages[0].envelope.timestamp.replace('Z', '+00:00'))
-                feedback_dt = datetime.fromisoformat(fb.envelope.timestamp.replace('Z', '+00:00'))
+                indicator_dt = parse_iso8601(sorted_messages[0].envelope.timestamp)
+                feedback_dt = parse_iso8601(fb.envelope.timestamp)
 
                 # 1. Vesting: Time since indicator published
                 delta_since_publish = (feedback_dt - indicator_dt).total_seconds()
@@ -215,7 +224,7 @@ def compute_corroboration_score(
 
                 # 2. Velocity: Time since previous feedback (burst penalty)
                 burst_penalty = 1.0
-                if prev_feedback_dt:
+                if prev_feedback_dt is not None:
                     delta_since_prev = (feedback_dt - prev_feedback_dt).total_seconds()
                     if 0 <= delta_since_prev < 3600:  # within 1 hour of another feedback
                         burst_penalty = 0.7  # 30% penalty for clustering tightly in time
@@ -238,12 +247,12 @@ def compute_corroboration_score(
                 
     if independent_sources_count <= 1:
         status = "UNCONFIRMED — single source, awaiting corroboration"
-    elif score >= 2.0:
-        status = "CONFIRMED — high confidence"
-    elif score >= 1.0:
-        status = "CONFIRMED — medium confidence"
+    elif score >= HIGH_CORROBORATION_THRESHOLD:
+        status = "CONFIRMED — high corroboration"
+    elif score >= MEDIUM_CORROBORATION_THRESHOLD:
+        status = "CONFIRMED — medium corroboration"
     else:
-        status = "UNCONFIRMED — insufficient confidence score"
+        status = "UNCONFIRMED — insufficient corroboration score"
         
     return {
         "status": status,

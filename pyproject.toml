@@ -27,6 +27,7 @@ dev = [
 [project.scripts]
 swarmsec-node = "swarmsec.cli.main:cli"
 swarmsec = "swarmsec.cli.main:cli"
+swarmsec-eval = "swarmsec.evaluation.report:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]

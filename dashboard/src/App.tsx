@@ -1,4 +1,4 @@
-import { useEffect, useState, useMemo } from "react";
+import { useCallback, useEffect, useState, useMemo } from "react";
 import axios from "axios";
 import {
   Radar,
@@ -18,11 +18,18 @@ import {
   ChevronUp,
   LogOut,
   Send,
+  ThumbsUp,
+  LayoutGrid,
+  GitFork,
 } from "lucide-react";
 import clsx from "clsx";
 import { twMerge } from "tailwind-merge";
 import Registration from "./components/Registration";
 import PublishModal from "./components/PublishModal";
+import NetworkTopologyGraph, {
+  type PeerStat,
+  type TopologyApiData,
+} from "./components/NetworkTopologyGraph";
 import {
   LineChart,
   Line,
@@ -37,6 +44,12 @@ function cn(...inputs: (string | undefined | null | false)[]) {
   return twMerge(clsx(inputs));
 }
 
+function parseTimestamp(ts: string | number): Date | null {
+  if (ts === null || ts === undefined || ts === "") return null;
+  const d = typeof ts === "number" ? new Date(ts * 1000) : new Date(ts);
+  return Number.isNaN(d.getTime()) ? null : d;
+}
+
 interface FeedItem {
   pattern: string;
   local_corroboration_score: number;
@@ -46,11 +59,12 @@ interface FeedItem {
   downweighted: boolean;
   reports_count: number;
   feedback_count: number;
-  first_seen: number;
-  last_seen: number;
+  first_seen: string | number;
+  last_seen: string | number;
   sources: string[];
+  indicator_ids?: string[];
   identities: string[];
-  timeline: { time: number; type: string; peer: string; score: number }[];
+  timeline: { time: string | number; type: string; peer: string; score: number }[];
 }
 
 interface FeedResponse {
@@ -67,52 +81,82 @@ export default function App() {
   const [loading, setLoading] = useState(true);
   const [syncing, setSyncing] = useState(false);
   const [error, setError] = useState("");
+  const [toast, setToast] = useState<string | null>(null);
   const [wsConnected, setWsConnected] = useState(false);
   const [searchTerm, setSearchTerm] = useState("");
   const [filterStatus, setFilterStatus] = useState("ALL");
   const [activeTab, setActiveTab] = useState<"dashboard" | "nodes">("dashboard");
+  const [nodesViewMode, setNodesViewMode] = useState<"graph" | "cards">("graph");
   const [selectedIndicators, setSelectedIndicators] = useState<Set<string>>(new Set());
-  const [peerAnalytics, setPeerAnalytics] = useState<Record<string, any>>({});
+  const [peerAnalytics, setPeerAnalytics] = useState<Record<string, PeerStat>>({});
+  const [topologyData, setTopologyData] = useState<TopologyApiData | null>(null);
   const [auth, setAuth] = useState<{org_id: string; credential_id: string; private_key_b64: string} | null>(() => {
     const cred = localStorage.getItem("swarmsec_auth");
     return cred ? JSON.parse(cred) : null;
   });
   const [publishModalOpen, setPublishModalOpen] = useState(false);
 
-  const handleLogin = (data: {org_id: string; credential_id: string; private_key_b64: string}) => {
-    localStorage.setItem("swarmsec_auth", JSON.stringify(data));
-    setAuth(data);
+  const showToast = useCallback((msg: string) => {
+    setToast(msg);
+    setTimeout(() => setToast(null), 3500);
+  }, []);
+
+  const handleLogin = (loginData: {org_id: string; credential_id: string; private_key_b64: string}) => {
+    localStorage.setItem("swarmsec_auth", JSON.stringify(loginData));
+    setAuth(loginData);
   };
-  
+
   const handleLogout = () => {
     localStorage.removeItem("swarmsec_auth");
     setAuth(null);
   };
 
-  const fetchFeed = async () => {
+  const fetchFeed = useCallback(async () => {
     try {
-      const response = await axios.get<FeedResponse>(`${API_URL}/feed`);
-      setData(response.data);
-      setError("");
-      
-      const peerResp = await axios.get(`${API_URL}/analytics/peers`);
+      const [feedResp, peerResp, topoResp] = await Promise.all([
+        axios.get<FeedResponse>(`${API_URL}/feed`),
+        axios.get<Record<string, PeerStat>>(`${API_URL}/analytics/peers`),
+        axios.get<TopologyApiData>(`${API_URL}/analytics/topology`).catch(() => ({ data: null })),
+      ]);
+      setData(feedResp.data);
       setPeerAnalytics(peerResp.data);
+      if (topoResp.data) {
+        setTopologyData(topoResp.data);
+      }
+      setError("");
     } catch (err: any) {
       setError(err.message || "Failed to fetch P2P gossip feed");
     } finally {
       setLoading(false);
     }
-  };
+  }, []);
 
   const handleManualSync = async () => {
     setSyncing(true);
     await fetchFeed();
-    setTimeout(() => setSyncing(false), 600); // UI Polish: ensure spinner is visible for a moment
+    setTimeout(() => setSyncing(false), 600);
   };
 
   useEffect(() => {
     let ws: WebSocket;
-    
+    let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
+    let cancelled = false;
+
+    const refreshTopology = async () => {
+      try {
+        const [peerResp, topoResp] = await Promise.all([
+          axios.get<Record<string, PeerStat>>(`${API_URL}/analytics/peers`),
+          axios.get<TopologyApiData>(`${API_URL}/analytics/topology`),
+        ]);
+        if (!cancelled) {
+          setPeerAnalytics(peerResp.data);
+          setTopologyData(topoResp.data);
+        }
+      } catch {
+        // Non-fatal: feed state already updated
+      }
+    };
+
     const connectWs = () => {
       const loc = window.location;
       const wsProtocol = loc.protocol === "https:" ? "wss:" : "ws:";
@@ -120,72 +164,96 @@ export default function App() {
         ? API_URL.replace("http://", "ws://").replace("https://", "wss://") + "/feed/stream"
         : `${wsProtocol}//${loc.host}${API_URL}/feed/stream`;
       ws = new WebSocket(wsUrl);
-      
+
       ws.onopen = () => {
+        if (cancelled) return;
         setWsConnected(true);
         setError("");
         setLoading(false);
       };
-      
+
       ws.onmessage = (event) => {
+        if (cancelled) return;
         try {
           const feedData = JSON.parse(event.data);
           setData(feedData);
           setLoading(false);
+          void refreshTopology();
         } catch (e) {
           console.error("Failed to parse websocket message", e);
         }
       };
-      
+
       ws.onclose = () => {
+        if (cancelled) return;
         setWsConnected(false);
-        setTimeout(connectWs, 3000);
+        reconnectTimer = setTimeout(connectWs, 3000);
       };
-      
+
       ws.onerror = () => {
+        if (cancelled) return;
         setError("WebSocket connection failed. Reconnecting...");
       };
     };
-    
+
     connectWs();
-    
-    // Also do a fetch just in case WebSocket takes a moment
-    fetchFeed();
-    
+
+    // Initial HTTP fetch in an async IIFE to keep effect clean
+    void (async () => {
+      try {
+        const [feedResp, peerResp, topoResp] = await Promise.all([
+          axios.get<FeedResponse>(`${API_URL}/feed`),
+          axios.get<Record<string, PeerStat>>(`${API_URL}/analytics/peers`),
+          axios.get<TopologyApiData>(`${API_URL}/analytics/topology`).catch(() => ({ data: null })),
+        ]);
+        if (!cancelled) {
+          setData(feedResp.data);
+          setPeerAnalytics(peerResp.data);
+          if (topoResp.data) setTopologyData(topoResp.data);
+          setError("");
+          setLoading(false);
+        }
+      } catch (err: any) {
+        if (!cancelled) {
+          setError(err.message || "Failed to fetch P2P gossip feed");
+          setLoading(false);
+        }
+      }
+    })();
+
     return () => {
+      cancelled = true;
+      if (reconnectTimer) clearTimeout(reconnectTimer);
       if (ws) ws.close();
     };
   }, []);
 
-  // HTTP polling fallback: keep the feed live whenever the WebSocket is
-  // disconnected (TLS cert rejection, network hiccup, server restart, etc.)
+  // HTTP polling fallback whenever WebSocket is disconnected
   useEffect(() => {
-    if (wsConnected) return; // WS is healthy — no polling needed
+    if (wsConnected) return;
 
     const pollInterval = setInterval(() => {
-      fetchFeed();
-    }, 15_000); // 15 s — frequent enough to feel live, cheap on the server
+      void fetchFeed();
+    }, 15_000);
 
     return () => clearInterval(pollInterval);
-  }, [wsConnected]);
+  }, [wsConnected, fetchFeed]);
 
-  // Compute active nodes dynamically from sources
+  // Compute active nodes dynamically from peers & sources
   const activeNodes = useMemo(() => {
-    if (!data) return [];
-    const nodeSet = new Set<string>();
-    data.ranked_indicators.forEach((ind) => {
+    const nodeSet = new Set<string>(Object.keys(peerAnalytics));
+    (data?.ranked_indicators || []).forEach((ind) => {
       (ind.identities || []).forEach((ident) => nodeSet.add(ident));
     });
     return Array.from(nodeSet);
-  }, [data]);
+  }, [data, peerAnalytics]);
 
   const highTrustCount =
-    data?.ranked_indicators.filter((i) => i.local_corroboration_score >= 3.0)
+    data?.ranked_indicators.filter((i) => i.local_corroboration_score >= 2.0)
       .length ?? 0;
   const flaggedCount =
     data?.ranked_indicators.filter((i) => i.downweighted).length ?? 0;
 
-  // Analytics
   const avgScore = data?.ranked_indicators.length
     ? (
         data.ranked_indicators.reduce(
@@ -201,18 +269,17 @@ export default function App() {
   // Threat Hunting DSL Parser
   const parseQueryDSL = (item: FeedItem, query: string) => {
     if (!query) return true;
-    
-    // Very simple Threat Hunting DSL parser
+
     let match = true;
     const lowerQuery = query.toLowerCase();
-    
+
     if (lowerQuery.includes("score >=")) {
       const matchScore = lowerQuery.match(/score >= ([\d.]+)/);
       if (matchScore && matchScore[1]) {
         match = match && item.local_corroboration_score >= parseFloat(matchScore[1]);
       }
     }
-    
+
     if (lowerQuery.includes("pattern:")) {
       const matchPattern = lowerQuery.match(/pattern: ?([a-z0-9.-]+)/);
       if (matchPattern && matchPattern[1]) {
@@ -221,18 +288,18 @@ export default function App() {
     }
 
     if (!lowerQuery.includes("score") && !lowerQuery.includes("pattern:")) {
-       // standard substring match
-       match = match && item.pattern.toLowerCase().includes(lowerQuery);
+      match = match && item.pattern.toLowerCase().includes(lowerQuery);
     }
-    
+
     return match;
   };
 
   const filteredIndicators = data?.ranked_indicators.filter((item) => {
     const matchesSearch = parseQueryDSL(item, searchTerm);
-    const matchesStatus = filterStatus === "ALL" || 
-      (filterStatus === "CONFIRMED" && item.status.includes("CONFIRMED")) ||
-      (filterStatus === "UNCONFIRMED" && item.status.includes("UNCONFIRMED")) ||
+    const matchesStatus =
+      filterStatus === "ALL" ||
+      (filterStatus === "CONFIRMED" && item.status.startsWith("CONFIRMED")) ||
+      (filterStatus === "UNCONFIRMED" && item.status.startsWith("UNCONFIRMED")) ||
       (filterStatus === "FLAGGED" && item.downweighted);
     return matchesSearch && matchesStatus;
   }) || [];
@@ -242,10 +309,33 @@ export default function App() {
     const cefLines = itemsToExport.map((ind) => {
       return `CEF:0|SwarmSec|P2P_Exchange|1.0|${ind.status}|SwarmSec Threat Intel|${ind.local_corroboration_score}|msg=${ind.pattern} src_count=${ind.independent_sources} downweighted=${ind.downweighted}`;
     });
-    const cefText = cefLines.join("\\n");
+    const cefText = cefLines.join("\n");
     navigator.clipboard.writeText(cefText).then(() => {
-      alert(`Copied ${cefLines.length} indicators to clipboard in CEF format!`);
+      showToast(`Copied ${cefLines.length} indicator(s) to clipboard in CEF format.`);
     });
+  };
+
+  const handleEndorseItems = async (itemsToEndorse: FeedItem[]) => {
+    if (!auth || !itemsToEndorse.length) return;
+    let submitted = 0;
+    for (const ind of itemsToEndorse) {
+      const targetId = ind.indicator_ids?.[0] || ind.sources?.[0];
+      if (!targetId) continue;
+      try {
+        await axios.post(`${API_URL}/feedback`, {
+          credential_id: auth.credential_id,
+          private_key_b64: auth.private_key_b64,
+          indicator_id: targetId,
+          opinion: "agree",
+        });
+        submitted += 1;
+      } catch (err) {
+        console.error("Failed to endorse indicator", ind.pattern, err);
+      }
+    }
+    setSelectedIndicators(new Set());
+    await fetchFeed();
+    showToast(`Signed and gossiped ${submitted} corroborating endorsement(s).`);
   };
 
   const toggleSelection = (pattern: string) => {
@@ -299,7 +389,7 @@ export default function App() {
                   )}
                 >
                   <BarChart3 className="h-4 w-4" />
-                  <span>Trust Dashboard</span>
+                  <span>Trust Ranking</span>
                 </button>
                 <button
                   onClick={() => setActiveTab("nodes")}
@@ -334,7 +424,7 @@ export default function App() {
                   {error ? "Gossip Offline" : "Gossip Active"}
                 </span>
               </div>
-              
+
               <div className="hidden sm:flex items-center gap-4 border-l border-border/50 pl-6">
                 <div className="text-xs font-mono text-muted-foreground">
                   Org: <span className="text-primary font-bold">{auth.org_id}</span>
@@ -355,20 +445,26 @@ export default function App() {
                 <button
                   onClick={handleManualSync}
                   disabled={syncing}
-                className="cyber-button px-4 py-2 rounded-md text-sm font-semibold flex items-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed"
-              >
-                {syncing ? (
-                  <Loader2 className="w-4 h-4 animate-spin" />
-                ) : (
-                  <Radar className="w-4 h-4" />
-                )}
-                <span className="hidden sm:inline">Poll Network</span>
-              </button>
+                  className="cyber-button px-4 py-2 rounded-md text-sm font-semibold flex items-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed"
+                >
+                  {syncing ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <Radar className="w-4 h-4" />
+                  )}
+                  <span className="hidden sm:inline">Poll Network</span>
+                </button>
+              </div>
             </div>
           </div>
         </div>
-      </div>
-    </header>
+      </header>
+
+      {toast && (
+        <div className="fixed top-20 right-6 z-[80] bg-card border border-primary/50 text-foreground font-mono text-xs px-4 py-3 rounded-lg shadow-xl">
+          {toast}
+        </div>
+      )}
 
       {/* MAIN VIEW */}
       <main className="container mx-auto px-4 md:px-6 py-8 space-y-8">
@@ -381,7 +477,7 @@ export default function App() {
                   Local Trust Ranking
                 </h1>
                 <p className="text-sm text-muted-foreground mt-1">
-                  Explainable corroboration scores computed locally by this node
+                  Explainable local corroboration scores computed deterministically by this node
                 </p>
               </div>
             </div>
@@ -408,18 +504,18 @@ export default function App() {
                 bgClass="from-primary/10"
               />
               <StatCard
-                title="High Trust Threats"
+                title="High Corroboration"
                 value={highTrustCount}
-                subtitle="Corroborated"
+                subtitle="Confirmed"
                 icon={Shield}
                 colorClass="text-success"
                 borderClass="border-success/30"
                 bgClass="from-success/10"
               />
               <StatCard
-                title="Collusion Clusters"
+                title="Down-Weighted Indicators"
                 value={flaggedCount}
-                subtitle="Penalized"
+                subtitle="Correlated"
                 icon={AlertTriangle}
                 colorClass="text-destructive"
                 borderClass="border-destructive/30"
@@ -438,7 +534,7 @@ export default function App() {
 
             {/* Layout Grid */}
             <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-              {/* Left Column (Recent Scans/Feed) */}
+              {/* Left Column (Feed) */}
               <div className="lg:col-span-2 flex flex-col gap-6">
                 <div className="p-6 border border-border/50 bg-card/50 backdrop-blur-sm rounded-xl min-h-[400px]">
                   <div className="flex items-center justify-between mb-6">
@@ -450,7 +546,7 @@ export default function App() {
                       <span className="text-xs text-muted-foreground font-mono">
                         {data?.total_messages ?? 0} total messages
                       </span>
-                      <button 
+                      <button
                         onClick={() => handleExportCEF(data?.ranked_indicators || [])}
                         className="px-3 py-1 bg-primary/20 text-primary text-xs font-mono rounded border border-primary/50 hover:bg-primary/30 transition"
                       >
@@ -461,15 +557,15 @@ export default function App() {
 
                   <div className="flex flex-col sm:flex-row items-center gap-4 mb-6">
                     <div className="flex-1 w-full relative">
-                      <input 
-                        type="text" 
-                        placeholder="Search or Threat Hunt (e.g., score >= 3 AND pattern: 10.0.0.1)" 
+                      <input
+                        type="text"
+                        placeholder="Search or Threat Hunt (e.g., score >= 2 AND pattern: 198.51.100)"
                         className="w-full bg-background/50 border border-border/50 rounded-lg px-4 py-2 font-mono text-sm focus:outline-none focus:border-primary/50"
                         value={searchTerm}
                         onChange={(e) => setSearchTerm(e.target.value)}
                       />
                     </div>
-                    <select 
+                    <select
                       className="bg-background/50 border border-border/50 rounded-lg px-4 py-2 font-mono text-sm focus:outline-none focus:border-primary/50"
                       value={filterStatus}
                       onChange={(e) => setFilterStatus(e.target.value)}
@@ -477,7 +573,7 @@ export default function App() {
                       <option value="ALL">All Statuses</option>
                       <option value="CONFIRMED">Confirmed Only</option>
                       <option value="UNCONFIRMED">Unconfirmed Only</option>
-                      <option value="FLAGGED">Flagged (Sybil/Downweighted)</option>
+                      <option value="FLAGGED">Down-Weighted (Correlated Evidence)</option>
                     </select>
                   </div>
 
@@ -502,11 +598,16 @@ export default function App() {
                   ) : (
                     <div className="space-y-4">
                       {filteredIndicators.map((item) => (
-                        <IndicatorRow 
-                          key={item.pattern} 
-                          item={item} 
+                        <IndicatorRow
+                          key={item.pattern}
+                          item={item}
                           selected={selectedIndicators.has(item.pattern)}
                           onSelect={() => toggleSelection(item.pattern)}
+                          onEndorse={() => void handleEndorseItems([item])}
+                          onInspectPeer={() => {
+                            setNodesViewMode("graph");
+                            setActiveTab("nodes");
+                          }}
                         />
                       ))}
                     </div>
@@ -547,7 +648,7 @@ export default function App() {
                     )}
                   >
                     <span className="text-sm font-medium text-muted-foreground">
-                      Collusion Defense
+                      Down-Weighting Filter
                     </span>
                     <span
                       className={cn(
@@ -564,7 +665,10 @@ export default function App() {
 
                 <div className="mt-6 pt-6 border-t border-border/50">
                   <button
-                    onClick={() => setActiveTab("nodes")}
+                    onClick={() => {
+                      setNodesViewMode("graph");
+                      setActiveTab("nodes");
+                    }}
                     className="w-full cyber-button bg-transparent py-2.5 rounded-md text-sm font-semibold transition-all flex items-center justify-center gap-2"
                   >
                     <Network className="h-4 w-4" />
@@ -575,62 +679,97 @@ export default function App() {
             </div>
           </>
         ) : (
-          /* NODES TAB */
+          /* NODES & TOPOLOGY TAB */
           <div className="space-y-6 animate-fade-in">
             <div className="flex flex-col md:flex-row md:items-end justify-between gap-4">
               <div>
                 <h1 className="text-2xl font-bold font-mono flex items-center gap-3">
                   <Network className="h-6 w-6 text-primary" />
-                  Peer Organizations
+                  P2P Network Topology & Peer Organizations
                 </h1>
                 <p className="text-sm text-muted-foreground mt-1">
-                  Cryptographically verified identities contributing to the
-                  SwarmSec decentralized exchange
+                  Cryptographically verified peer identities, STIX 2.1 sightings, and correlated-evidence endorsement flows
                 </p>
+              </div>
+              <div className="inline-flex rounded-lg border border-border/60 bg-background/60 p-1 text-xs font-mono">
+                <button
+                  onClick={() => setNodesViewMode("graph")}
+                  className={cn(
+                    "px-3 py-1.5 rounded-md flex items-center gap-1.5 transition",
+                    nodesViewMode === "graph"
+                      ? "bg-primary text-primary-foreground font-semibold"
+                      : "text-muted-foreground hover:text-foreground",
+                  )}
+                >
+                  <GitFork className="w-3.5 h-3.5" />
+                  Topology Graph View
+                </button>
+                <button
+                  onClick={() => setNodesViewMode("cards")}
+                  className={cn(
+                    "px-3 py-1.5 rounded-md flex items-center gap-1.5 transition",
+                    nodesViewMode === "cards"
+                      ? "bg-primary text-primary-foreground font-semibold"
+                      : "text-muted-foreground hover:text-foreground",
+                  )}
+                >
+                  <LayoutGrid className="w-3.5 h-3.5" />
+                  Peer Cards View
+                </button>
               </div>
             </div>
 
-            <div className="p-6 border border-border/50 bg-card/50 backdrop-blur-sm rounded-xl min-h-[400px]">
-              {activeNodes.length === 0 ? (
-                <div className="flex flex-col items-center justify-center py-16 text-center">
-                  <Users className="h-16 w-16 text-primary/20 mb-4" />
-                  <p className="text-muted-foreground font-mono">
-                    No cryptographic peers detected yet.
-                  </p>
-                </div>
-              ) : (
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
-                  {activeNodes.map((node) => {
-                    const stats = peerAnalytics[node] || { reputation_score: 50, reports: 0 };
-                    return (
-                      <div
-                        key={node}
-                        className="p-4 border border-border/40 bg-background/40 rounded-lg flex items-center gap-4 hover:border-primary/50 hover:bg-primary/5 transition-all group"
-                      >
-                        <div className="h-10 w-10 shrink-0 rounded bg-primary/10 flex items-center justify-center border border-primary/20 group-hover:scale-110 transition-transform">
-                          <Server className="h-5 w-5 text-primary" />
-                        </div>
-                        <div className="min-w-0 flex-1">
-                          <div
-                            className="font-mono text-sm font-semibold truncate flex items-center justify-between"
-                            title={node}
-                          >
-                            <span>{node.substring(0, 8)}...</span>
-                            <span className={cn("text-xs", stats.reputation_score >= 80 ? "text-success" : stats.reputation_score <= 20 ? "text-destructive" : "text-primary")}>
-                              {stats.reputation_score}/100
-                            </span>
+            {nodesViewMode === "graph" ? (
+              <NetworkTopologyGraph
+                topology={topologyData}
+                indicators={data?.ranked_indicators || []}
+                peerAnalytics={peerAnalytics}
+                localOrgId={auth.org_id}
+                localCredentialId={auth.credential_id}
+              />
+            ) : (
+              <div className="p-6 border border-border/50 bg-card/50 backdrop-blur-sm rounded-xl min-h-[400px]">
+                {activeNodes.length === 0 ? (
+                  <div className="flex flex-col items-center justify-center py-16 text-center">
+                    <Users className="h-16 w-16 text-primary/20 mb-4" />
+                    <p className="text-muted-foreground font-mono">
+                      No cryptographic peers detected yet.
+                    </p>
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
+                    {activeNodes.map((node) => {
+                      const stats = peerAnalytics[node] || { reputation_score: 50, reports: 0 };
+                      return (
+                        <div
+                          key={node}
+                          className="p-4 border border-border/40 bg-background/40 rounded-lg flex items-center gap-4 hover:border-primary/50 hover:bg-primary/5 transition-all group"
+                        >
+                          <div className="h-10 w-10 shrink-0 rounded bg-primary/10 flex items-center justify-center border border-primary/20 group-hover:scale-110 transition-transform">
+                            <Server className="h-5 w-5 text-primary" />
                           </div>
-                          <div className="text-[10px] text-success flex items-center gap-1.5 mt-1 font-mono uppercase tracking-widest">
-                            <div className="h-1.5 w-1.5 bg-success rounded-full animate-pulse" />{" "}
-                            {stats.reports} Contributions
+                          <div className="min-w-0 flex-1">
+                            <div
+                              className="font-mono text-sm font-semibold truncate flex items-center justify-between"
+                              title={node}
+                            >
+                              <span>{node.substring(0, 8)}...</span>
+                              <span className={cn("text-xs", stats.reputation_score >= 80 ? "text-success" : stats.reputation_score <= 20 ? "text-destructive" : "text-primary")}>
+                                {stats.reputation_score}/100
+                              </span>
+                            </div>
+                            <div className="text-[10px] text-success flex items-center gap-1.5 mt-1 font-mono uppercase tracking-widest">
+                              <div className="h-1.5 w-1.5 bg-success rounded-full animate-pulse" />{" "}
+                              {stats.reports} Contributions
+                            </div>
                           </div>
                         </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
           </div>
         )}
       </main>
@@ -642,19 +781,23 @@ export default function App() {
             <strong className="text-primary">{selectedIndicators.size}</strong> indicators selected
           </div>
           <div className="flex items-center gap-3">
-            <button 
+            <button
               className="px-4 py-2 bg-background border border-border/50 text-foreground font-mono text-xs rounded hover:bg-primary/10 transition"
               onClick={() => handleExportCEF(data?.ranked_indicators.filter(i => selectedIndicators.has(i.pattern)) || [])}
             >
               Export Selected
             </button>
-            <button 
+            <button
               className="px-4 py-2 bg-success/20 border border-success/50 text-success font-mono text-xs rounded hover:bg-success/30 transition"
-              onClick={() => alert(`Simulating Bulk Endorsement of ${selectedIndicators.size} indicators via API...`)}
+              onClick={() =>
+                void handleEndorseItems(
+                  data?.ranked_indicators.filter((i) => selectedIndicators.has(i.pattern)) || [],
+                )
+              }
             >
-              Endorse All
+              Endorse Selected
             </button>
-            <button 
+            <button
               className="p-2 text-muted-foreground hover:text-foreground"
               onClick={() => setSelectedIndicators(new Set())}
             >
@@ -664,12 +807,12 @@ export default function App() {
         </div>
       )}
 
-      <PublishModal 
-        isOpen={publishModalOpen} 
-        onClose={() => setPublishModalOpen(false)} 
-        apiUrl={API_URL} 
-        auth={auth} 
-        onSuccess={handleManualSync} 
+      <PublishModal
+        isOpen={publishModalOpen}
+        onClose={() => setPublishModalOpen(false)}
+        apiUrl={API_URL}
+        auth={auth}
+        onSuccess={handleManualSync}
       />
     </div>
   );
@@ -719,14 +862,27 @@ function StatCard({
   );
 }
 
-function IndicatorRow({ item, selected, onSelect }: { item: FeedItem, selected: boolean, onSelect: () => void }) {
+function IndicatorRow({
+  item,
+  selected,
+  onSelect,
+  onEndorse,
+  onInspectPeer,
+}: {
+  item: FeedItem;
+  selected: boolean;
+  onSelect: () => void;
+  onEndorse: () => void;
+  onInspectPeer: () => void;
+}) {
   const [expanded, setExpanded] = useState(false);
-  const isHighTrust = item.local_corroboration_score >= 3.0;
-  const isUnconfirmed = item.status.includes("UNCONFIRMED");
+  const isHighTrust = item.local_corroboration_score >= 2.0;
+  const isUnconfirmed = item.status.startsWith("UNCONFIRMED");
 
-  const formatDate = (timestamp: number) => {
-    if (!timestamp) return "Unknown";
-    return new Date(timestamp * 1000).toLocaleString(undefined, {
+  const formatDate = (timestamp: string | number) => {
+    const parsed = parseTimestamp(timestamp);
+    if (!parsed) return "Unknown";
+    return parsed.toLocaleString(undefined, {
       month: "short",
       day: "numeric",
       hour: "2-digit",
@@ -745,23 +901,23 @@ function IndicatorRow({ item, selected, onSelect }: { item: FeedItem, selected: 
     >
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 w-full">
         <div className="flex items-start sm:items-center gap-4 w-full">
-          <input 
-            type="checkbox" 
-            className="mt-1 sm:mt-0 w-4 h-4 rounded border-border/50 bg-background/50 accent-primary cursor-pointer shrink-0" 
+          <input
+            type="checkbox"
+            className="mt-1 sm:mt-0 w-4 h-4 rounded border-border/50 bg-background/50 accent-primary cursor-pointer shrink-0"
             checked={selected}
             onChange={(e) => {
               e.stopPropagation();
               onSelect();
             }}
           />
-          <div 
+          <div
             className="flex flex-col items-center justify-center p-3 border border-border/30 rounded bg-background/50 min-w-[80px] shrink-0 cursor-pointer"
             onClick={() => setExpanded(!expanded)}
           >
             <span
               className={cn(
                 "text-xl font-bold font-mono",
-                isHighTrust
+                isHighTrust && !item.downweighted
                   ? "text-success text-glow-green"
                   : item.downweighted
                     ? "text-destructive text-glow-red"
@@ -775,7 +931,7 @@ function IndicatorRow({ item, selected, onSelect }: { item: FeedItem, selected: 
             </span>
           </div>
 
-          <div 
+          <div
             className="flex-1 min-w-0 py-1 cursor-pointer"
             onClick={() => setExpanded(!expanded)}
           >
@@ -799,7 +955,7 @@ function IndicatorRow({ item, selected, onSelect }: { item: FeedItem, selected: 
               ))}
               {isHighTrust && !item.downweighted && (
                 <span className="text-[10px] px-2 py-0.5 rounded bg-success/20 text-success border border-success/30 uppercase tracking-widest flex items-center font-semibold whitespace-nowrap">
-                  <Shield className="w-3 h-3 mr-1" /> Verified
+                  <Shield className="w-3 h-3 mr-1" /> Corroborated
                 </span>
               )}
             </div>
@@ -807,7 +963,7 @@ function IndicatorRow({ item, selected, onSelect }: { item: FeedItem, selected: 
             <div className="flex flex-wrap items-center gap-x-6 gap-y-2 text-xs text-muted-foreground">
               <span
                 className="flex items-center gap-1.5"
-                title="Number of independent organizations that endorsed this"
+                title="Number of independent organizations that corroborated this"
               >
                 <Users className="w-3.5 h-3.5" />
                 <strong className="text-foreground">
@@ -848,18 +1004,19 @@ function IndicatorRow({ item, selected, onSelect }: { item: FeedItem, selected: 
                 {item.status}
               </span>
             </div>
-            
+
             {item.identities && item.identities.length > 0 && (
               <div className="mt-3 flex flex-wrap items-center gap-2">
                 <span className="text-[10px] text-muted-foreground uppercase tracking-widest mr-1">Reported by:</span>
                 {item.identities.map((ident: string) => (
-                  <span 
-                    key={ident} 
+                  <span
+                    key={ident}
                     className="text-[10px] font-mono px-2 py-0.5 bg-primary/10 text-primary border border-primary/20 rounded cursor-pointer hover:bg-primary/20 hover:border-primary/40 transition flex items-center gap-1.5"
                     onClick={(e) => {
                       e.stopPropagation();
-                      alert(`Peer Details:\nID: ${ident}\nStatus: VERIFIED\nContributions: Extracted from network graph`);
+                      onInspectPeer();
                     }}
+                    title={`Inspect peer ${ident} in Topology Graph`}
                   >
                     <Server className="w-3 h-3" />
                     {ident.substring(0, 8)}...
@@ -869,12 +1026,28 @@ function IndicatorRow({ item, selected, onSelect }: { item: FeedItem, selected: 
             )}
           </div>
         </div>
-        
-        <div className="shrink-0 pl-2 opacity-50 hover:opacity-100">
-          {expanded ? <ChevronUp /> : <ChevronDown />}
+
+        <div className="flex items-center gap-2 shrink-0 pl-2">
+          <button
+            onClick={(e) => {
+              e.stopPropagation();
+              onEndorse();
+            }}
+            className="px-2.5 py-1 text-[11px] font-mono rounded border border-success/40 bg-success/10 text-success hover:bg-success/20 transition flex items-center gap-1"
+            title="Submit signed STIX Opinion endorsing this indicator"
+          >
+            <ThumbsUp className="w-3 h-3" />
+            Endorse
+          </button>
+          <button
+            onClick={() => setExpanded(!expanded)}
+            className="opacity-60 hover:opacity-100 p-1"
+          >
+            {expanded ? <ChevronUp /> : <ChevronDown />}
+          </button>
         </div>
       </div>
-      
+
       {expanded && (
         <div className="mt-4 pt-4 border-t border-border/30 animate-fade-in">
           <h4 className="text-xs font-mono font-semibold text-muted-foreground mb-4 uppercase tracking-widest flex items-center gap-2">
@@ -882,20 +1055,28 @@ function IndicatorRow({ item, selected, onSelect }: { item: FeedItem, selected: 
           </h4>
           <div className="h-48 w-full bg-background/30 rounded-lg p-2 border border-border/20">
             <ResponsiveContainer width="100%" height="100%">
-              <LineChart data={item.timeline?.map(t => ({ ...t, timeStr: new Date(t.time * 1000).toLocaleTimeString() }))}>
+              <LineChart
+                data={item.timeline?.map((t) => {
+                  const d = parseTimestamp(t.time);
+                  return {
+                    ...t,
+                    timeStr: d ? d.toLocaleTimeString() : String(t.time),
+                  };
+                })}
+              >
                 <CartesianGrid strokeDasharray="3 3" stroke="#333" opacity={0.5} />
-                <XAxis 
-                  dataKey="timeStr" 
-                  tick={{ fill: '#888', fontSize: 10, fontFamily: 'monospace' }} 
-                  tickMargin={10} 
+                <XAxis
+                  dataKey="timeStr"
+                  tick={{ fill: '#888', fontSize: 10, fontFamily: 'monospace' }}
+                  tickMargin={10}
                   axisLine={{ stroke: '#333' }}
                 />
-                <YAxis 
-                  tick={{ fill: '#888', fontSize: 10, fontFamily: 'monospace' }} 
+                <YAxis
+                  tick={{ fill: '#888', fontSize: 10, fontFamily: 'monospace' }}
                   domain={[0, 'dataMax + 1']}
                   axisLine={{ stroke: '#333' }}
                 />
-                <Tooltip 
+                <Tooltip
                   contentStyle={{ backgroundColor: '#111', borderColor: '#333', fontFamily: 'monospace', fontSize: '12px' }}
                   labelStyle={{ color: '#888' }}
                   formatter={(value: any, _name: any, props: any) => {
@@ -905,17 +1086,17 @@ function IndicatorRow({ item, selected, onSelect }: { item: FeedItem, selected: 
                         <div className="text-[10px] text-muted-foreground mt-1 uppercase">
                           {props.payload.type} from {props.payload.peer.substring(0, 8)}...
                         </div>
-                      </div>, 
+                      </div>,
                       "Score"
                     ];
                   }}
                 />
-                <Line 
-                  type="stepAfter" 
-                  dataKey="score" 
-                  stroke="var(--color-primary, #3b82f6)" 
-                  strokeWidth={2} 
-                  dot={<CustomDot />} 
+                <Line
+                  type="stepAfter"
+                  dataKey="score"
+                  stroke="var(--color-primary, #3b82f6)"
+                  strokeWidth={2}
+                  dot={<CustomDot />}
                   activeDot={{ r: 6, fill: "var(--color-primary, #3b82f6)", stroke: "#fff", strokeWidth: 2 }}
                   isAnimationActive={true}
                 />
@@ -931,13 +1112,13 @@ function IndicatorRow({ item, selected, onSelect }: { item: FeedItem, selected: 
 const CustomDot = (props: any) => {
   const { cx, cy, payload } = props;
   const isFeedback = payload.type === "feedback";
-  
+
   if (isFeedback) {
     return (
       <circle cx={cx} cy={cy} r={4} fill="#eab308" stroke="#333" strokeWidth={1} />
     );
   }
-  
+
   return (
     <circle cx={cx} cy={cy} r={3} fill="#3b82f6" stroke="#111" strokeWidth={1} />
   );

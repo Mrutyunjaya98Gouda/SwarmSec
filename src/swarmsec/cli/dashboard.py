@@ -6,6 +6,7 @@ flags for correlated-evidence down-weighting.
 
 from __future__ import annotations
 
+import os
 import time
 from datetime import UTC, datetime
 from typing import Any
@@ -16,6 +17,11 @@ from rich.live import Live
 from rich.panel import Panel
 from rich.table import Table
 from rich.text import Text
+
+from swarmsec.node.scoring import (
+    HIGH_CORROBORATION_THRESHOLD,
+    MEDIUM_CORROBORATION_THRESHOLD,
+)
 
 MANDATORY_ADVISORY_DISCLAIMER = (
     "ADVISORY ONLY: SwarmSec computes local corroboration scores and trust rankings. "
@@ -28,7 +34,9 @@ def fetch_node_feed(node_url: str, timeout: float = 3.0) -> dict[str, Any] | Non
     """Fetch current ranked feed from the node."""
     try:
         url = node_url.rstrip("/") + "/feed"
-        resp = httpx.get(url, timeout=timeout)
+        ca_path = os.environ.get("TLS_CA_PATH")
+        verify: str | bool = ca_path if (ca_path and os.path.exists(ca_path)) else (False if url.startswith("https://") else True)
+        resp = httpx.get(url, timeout=timeout, verify=verify)
         if resp.status_code == 200:
             return resp.json()
     except Exception:
@@ -95,10 +103,10 @@ def generate_dashboard_renderable(
             flags = item.get("flags", [])
             downweighted = item.get("downweighted", False)
 
-            # Score styling
-            if score >= 0.8:
+            # Score styling aligned with canonical scoring thresholds
+            if score >= HIGH_CORROBORATION_THRESHOLD:
                 score_str = f"[bold green]{score:.2f}[/bold green]"
-            elif score >= 0.4:
+            elif score >= MEDIUM_CORROBORATION_THRESHOLD:
                 score_str = f"[bold yellow]{score:.2f}[/bold yellow]"
             else:
                 score_str = f"[bold red]{score:.2f}[/bold red]"

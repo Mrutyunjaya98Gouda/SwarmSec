@@ -4,110 +4,96 @@
 # Simulates a "credentialed collusion resistance" test (NOT "Sybil resistance"
 # or "collusion detection" — see AGENTS.md terminology).
 #
-# Several pseudonyms rapidly, densely endorsing each other. Every colluding
-# pseudonym endorses every other colluding pseudonym's indicator in quick
-# succession — the most obvious pattern of coordinated feedback.
+# Several pseudonyms rapidly, densely endorse each other. Every colluding
+# pseudonym publishes an indicator and endorses every other colluding
+# pseudonym's indicator in quick succession.
 #
 # Usage:
-#   ./scripts/spawn_dense_cluster.sh [NODE_URL] [NUM_COLLUDERS]
+#   ./scripts/spawn_dense_cluster.sh [NODE_URL] [REGISTRAR_URL] [NUM_COLLUDERS]
 #
-# Requires: curl, jq, a running SwarmSec node with registered credentials.
-# In a test environment, credentials are auto-provisioned by the test harness.
+# Example (local HTTPS cluster):
+#   ./scripts/spawn_dense_cluster.sh https://localhost:8001 https://localhost:8000 4
 
 set -euo pipefail
 
-NODE_URL="${1:-http://localhost:8001}"
-REGISTRAR_URL="${2:-http://localhost:8000}"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
+PYTHON_BIN="${REPO_ROOT}/.venv/bin/python"
+if [ ! -x "${PYTHON_BIN}" ]; then
+    PYTHON_BIN="python3"
+fi
+
+NODE_URL="${1:-https://localhost:8001}"
+REGISTRAR_URL="${2:-https://localhost:8000}"
 NUM_COLLUDERS="${3:-4}"
 
 echo "=== SwarmSec Dense Cluster Attack ==="
-echo "Target node: ${NODE_URL}"
-echo "Registrar: ${REGISTRAR_URL}"
+echo "Target node:          ${NODE_URL}"
+echo "Registrar:            ${REGISTRAR_URL}"
 echo "Colluding pseudonyms: ${NUM_COLLUDERS}"
 echo ""
 
-# Step 1: Register colluding pseudonyms with the registrar
-echo "[1/4] Registering ${NUM_COLLUDERS} colluding pseudonyms..."
-CRED_IDS=()
-PRIVKEYS=()
+PYTHONPATH="${REPO_ROOT}/src" "${PYTHON_BIN}" - "${NODE_URL}" "${REGISTRAR_URL}" "${NUM_COLLUDERS}" <<'PYEOF'
+import base64
+import json
+import sys
+import time
+from pathlib import Path
+import httpx
+from swarmsec.crypto.keys import generate_keypair, serialize_private_key, serialize_public_key
 
-for i in $(seq 1 "${NUM_COLLUDERS}"); do
-    RESULT=$(curl -s "${REGISTRAR_URL}/register" \
-        -H "Content-Type: application/json" \
-        -d "{\"org_id\": \"colluder_${i}\"}" 2>/dev/null || echo '{"error":"registration not available"}')
-    
-    CRED_ID=$(echo "${RESULT}" | jq -r '.credential_id // empty' 2>/dev/null || echo "colluder_cred_${i}")
-    PRIVKEY=$(echo "${RESULT}" | jq -r '.private_key_b64 // empty' 2>/dev/null || echo "dummy_key_${i}")
-    
-    CRED_IDS+=("${CRED_ID}")
-    PRIVKEYS+=("${PRIVKEY}")
-    echo "  Registered colluder_${i}: ${CRED_ID}"
-done
+node_url, registrar_url, num_colluders = sys.argv[1].rstrip("/"), sys.argv[2].rstrip("/"), int(sys.argv[3])
+ca_path = Path("certs/ca.pem")
+cert_path, key_path = Path("certs/node1.pem"), Path("certs/node1.key")
+verify = str(ca_path) if (node_url.startswith("https://") and ca_path.exists()) else False
+cert = (str(cert_path), str(key_path)) if (node_url.startswith("https://") and cert_path.exists() and key_path.exists()) else None
 
-# Step 2: Each colluder publishes an indicator
-echo ""
-echo "[2/4] Each colluder publishing an indicator..."
-INDICATOR_IDS=()
-PATTERN="[file:hashes.'SHA-256' = 'dense_cluster_attack_payload_hash']"
+with httpx.Client(verify=verify, cert=cert, timeout=10.0) as client:
+    print(f"[1/4] Registering {num_colluders} colluding pseudonyms...")
+    creds = []
+    for i in range(1, num_colluders + 1):
+        priv, pub = generate_keypair()
+        pub_b64 = base64.b64encode(serialize_public_key(pub)).decode("ascii")
+        priv_b64 = base64.b64encode(serialize_private_key(priv)).decode("ascii")
+        resp = client.post(f"{registrar_url}/register", json={"org_id": f"colluder-{i}", "pseudonym_public_key": pub_b64})
+        resp.raise_for_status()
+        cred_id = resp.json()["credential"]["credential_id"]
+        creds.append((cred_id, priv_b64))
+        print(f"  Registered colluder-{i}: {cred_id[:8]}...")
 
-for i in $(seq 0 $((NUM_COLLUDERS - 1))); do
-    RESULT=$(curl -s "${NODE_URL}/publish" \
-        -H "Content-Type: application/json" \
-        -d "{
-            \"credential_id\": \"${CRED_IDS[$i]}\",
-            \"private_key_b64\": \"${PRIVKEYS[$i]}\",
-            \"pattern\": \"${PATTERN}\"
-        }" 2>/dev/null || echo '{"indicator_id":"unknown"}')
-    
-    IND_ID=$(echo "${RESULT}" | jq -r '.indicator_id // .message_id // empty' 2>/dev/null || echo "ind_${i}")
-    INDICATOR_IDS+=("${IND_ID}")
-    echo "  colluder_$((i+1)) published: ${IND_ID}"
-done
+    print("\n[2/4] Each colluder publishing an indicator...")
+    target_pattern = "[ipv4-addr:value = '198.51.100.88']"
+    ind_ids = []
+    for idx, (cred_id, priv_b64) in enumerate(creds):
+        pat = target_pattern if idx == 0 else f"[ipv4-addr:value = '198.51.100.{100 + idx}']"
+        resp = client.post(f"{node_url}/publish", json={"credential_id": cred_id, "private_key_b64": priv_b64, "pattern": pat})
+        resp.raise_for_status()
+        ind_id = resp.json()["indicator_id"]
+        ind_ids.append(ind_id)
+        print(f"  colluder-{idx+1} published: {ind_id}")
 
-# Step 3: Dense cross-endorsement — every colluder endorses every other's indicator
-echo ""
-echo "[3/4] Dense cross-endorsement (every colluder endorses every other)..."
-ENDORSEMENT_COUNT=0
+    print("\n[3/4] Dense cross-endorsement (every colluder endorses every other)...")
+    sent = 0
+    for i, (cred_id, priv_b64) in enumerate(creds):
+        for j, target_ind_id in enumerate(ind_ids):
+            if i != j:
+                resp = client.post(
+                    f"{node_url}/feedback",
+                    json={"credential_id": cred_id, "private_key_b64": priv_b64, "indicator_id": target_ind_id, "opinion": "strongly-agree"},
+                )
+                resp.raise_for_status()
+                sent += 1
+    print(f"  Total endorsements sent: {sent}")
 
-for i in $(seq 0 $((NUM_COLLUDERS - 1))); do
-    for j in $(seq 0 $((NUM_COLLUDERS - 1))); do
-        if [ "$i" -ne "$j" ]; then
-            curl -s "${NODE_URL}/feedback" \
-                -H "Content-Type: application/json" \
-                -d "{
-                    \"credential_id\": \"${CRED_IDS[$i]}\",
-                    \"private_key_b64\": \"${PRIVKEYS[$i]}\",
-                    \"indicator_id\": \"${INDICATOR_IDS[$j]}\",
-                    \"opinion\": \"strongly-agree\"
-                }" > /dev/null 2>&1 || true
-            ENDORSEMENT_COUNT=$((ENDORSEMENT_COUNT + 1))
-        fi
-    done
-done
-
-echo "  Total endorsements sent: ${ENDORSEMENT_COUNT}"
-echo "  Expected dense cluster: each node endorsed $((NUM_COLLUDERS - 1)) others"
-
-# Step 4: Query the indicator and check if down-weighting kicked in
-echo ""
-echo "[4/4] Querying indicator score..."
-sleep 1  # Allow gossip propagation
-
-QUERY_RESULT=$(curl -s "${NODE_URL}/query?pattern=$(python3 -c "import urllib.parse; print(urllib.parse.quote('${PATTERN}'))")" 2>/dev/null || echo '{"error":"query failed"}')
-
-echo ""
-echo "=== RESULT ==="
-echo "${QUERY_RESULT}" | python3 -m json.tool 2>/dev/null || echo "${QUERY_RESULT}"
-
-# Check for down-weighting flag
-if echo "${QUERY_RESULT}" | grep -q "feedback_downweighted"; then
-    echo ""
-    echo "✓ DETECTED: Dense cluster was down-weighted (feedback_downweighted flag present)"
-else
-    echo ""
-    echo "⚠ NOT DETECTED: Dense cluster was NOT flagged for down-weighting"
-    echo "  This may indicate the attack was too small or the node hasn't processed all feedback yet."
-fi
-
-echo ""
-echo "=== Attack script complete ==="
+    print("\n[4/4] Querying target indicator score...")
+    time.sleep(1)
+    q = client.get(f"{node_url}/query", params={"pattern": target_pattern})
+    q.raise_for_status()
+    result = q.json()
+    print("\n=== RESULT ===")
+    print(json.dumps(result, indent=2))
+    if "feedback_downweighted" in result.get("flags", []):
+        print("\n✓ DETECTED: Dense cluster was down-weighted (feedback_downweighted flag present)")
+    else:
+        print("\n⚠ NOT DETECTED: Dense cluster was NOT flagged for down-weighting")
+PYEOF

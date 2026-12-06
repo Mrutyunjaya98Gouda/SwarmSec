@@ -1,12 +1,13 @@
 """Pydantic models for SwarmSec node messages and STIX 2.1 objects."""
 
 import hashlib
-from datetime import UTC, datetime
 from enum import Enum
 from typing import Any
 from uuid import uuid4
 
 from pydantic import BaseModel, Field
+
+from swarmsec.crypto.timeutil import utc_now_iso
 
 # -------------------------------------------------------------------------
 # Constrained STIX 2.1 Models
@@ -29,12 +30,12 @@ class StixIndicator(BaseModel):
     """A minimal STIX 2.1 Indicator object."""
     type: str = "indicator"
     id: str = Field(default_factory=lambda: f"indicator--{uuid4()}")
-    created: str = Field(default_factory=lambda: datetime.now(UTC).isoformat() + "Z")
-    modified: str = Field(default_factory=lambda: datetime.now(UTC).isoformat() + "Z")
+    created: str = Field(default_factory=utc_now_iso)
+    modified: str = Field(default_factory=utc_now_iso)
     name: str | None = None
     pattern: str  # e.g., "[ipv4-addr:value = '198.51.100.1']"
     pattern_type: str = "stix"
-    valid_from: str = Field(default_factory=lambda: datetime.now(UTC).isoformat() + "Z")
+    valid_from: str = Field(default_factory=utc_now_iso)
     object_marking_refs: list[TLPMarking]
     external_references: list[StixExternalReference] = Field(default_factory=list)
 
@@ -43,8 +44,8 @@ class StixOpinion(BaseModel):
     """A minimal STIX 2.1 Opinion object for feedback."""
     type: str = "opinion"
     id: str = Field(default_factory=lambda: f"opinion--{uuid4()}")
-    created: str = Field(default_factory=lambda: datetime.now(UTC).isoformat() + "Z")
-    modified: str = Field(default_factory=lambda: datetime.now(UTC).isoformat() + "Z")
+    created: str = Field(default_factory=utc_now_iso)
+    modified: str = Field(default_factory=utc_now_iso)
     opinion: str  # "strongly-agree", "agree", "neutral", "disagree", "strongly-disagree"
     object_refs: list[str]  # IDs of the Indicators being opined on
     object_marking_refs: list[TLPMarking]
@@ -58,7 +59,7 @@ class SignableEnvelopeFields(BaseModel):
     """The fields of the envelope that are canonicalized and signed."""
     credential_id: str
     sequence_number: int
-    timestamp: str = Field(default_factory=lambda: datetime.now(UTC).isoformat() + "Z")
+    timestamp: str = Field(default_factory=utc_now_iso)
     message_id: str = Field(default_factory=lambda: str(uuid4()))
     payload_hash: str  # SHA-256 of the canonicalized STIX payload
 

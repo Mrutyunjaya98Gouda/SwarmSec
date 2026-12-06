@@ -305,3 +305,46 @@ async def test_reject_expired_credential(mock_keys, registrar_keys, valid_messag
     is_valid, reason = await verifier.verify(valid_message)
     assert is_valid is False, "Expired credential should be rejected"
     assert "expired" in reason.lower(), f"Expected 'expired' in rejection reason, got: {reason}"
+
+
+@pytest.mark.anyio
+async def test_reject_revoked_credential_with_signed_status_update(mock_keys, registrar_keys, valid_message):
+    """A revoked credential with valid 2-of-3 issuance signatures AND a valid 2-of-3
+    revocation status update must pass step 3 and be cleanly rejected as revoked."""
+    from swarmsec.crypto.canonicalize import canonicalize as _canon
+    from swarmsec.crypto.keys import sign as _sign
+    from swarmsec.registrar.credential import update_status
+
+    _, b64_pub = mock_keys
+    reg_privs, reg_pubs = registrar_keys
+    verifier = _build_mock_verifier(b64_pub, reg_privs, reg_pubs)
+
+    update = update_status("test-cred-123", "revoked", reg_privs[0])
+    sig2 = _sign(reg_privs[1], _canon(update.signable_fields()))
+    update.registrar_signatures.append(base64.b64encode(sig2).decode("ascii"))
+
+    verifier._get_credential_from_log.return_value["resolved_status"] = "revoked"
+    verifier._get_credential_from_log.return_value["latest_status_update"] = update.model_dump(mode="json")
+
+    is_valid, reason = await verifier.verify(valid_message)
+    assert is_valid is False
+    assert reason == "Credential revoked"
+
+
+@pytest.mark.anyio
+async def test_reject_forged_status_update(mock_keys, registrar_keys, valid_message):
+    """A status update carrying forged/insufficient registrar signatures must be rejected."""
+    _, b64_pub = mock_keys
+    reg_privs, reg_pubs = registrar_keys
+    verifier = _build_mock_verifier(b64_pub, reg_privs, reg_pubs)
+
+    verifier._get_credential_from_log.return_value["latest_status_update"] = {
+        "credential_id": "test-cred-123",
+        "new_status": "revoked",
+        "updated_at": "2026-10-13T00:00:00Z",
+        "registrar_signatures": [base64.b64encode(b"0" * 64).decode("ascii")],
+    }
+
+    is_valid, reason = await verifier.verify(valid_message)
+    assert is_valid is False
+    assert "status update" in reason.lower()

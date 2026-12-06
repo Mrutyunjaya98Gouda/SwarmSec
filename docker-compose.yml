@@ -1,5 +1,3 @@
-version: "3.9"
-
 services:
   registrar:
     build: .
@@ -22,6 +20,8 @@ services:
       - TLS_CA_PATH=/certs/ca.pem
       - TLS_CERT_PATH=/certs/node1.pem
       - TLS_KEY_PATH=/certs/node1.key
+      - SWARMSEC_NODE_STATE_DB=/tmp/swarmsec_node1_state.db
+      - SWARMSEC_REPLAY_DB=/tmp/swarmsec_replay_node1.db
     depends_on:
       - registrar
 
@@ -38,6 +38,8 @@ services:
       - TLS_CA_PATH=/certs/ca.pem
       - TLS_CERT_PATH=/certs/node2.pem
       - TLS_KEY_PATH=/certs/node2.key
+      - SWARMSEC_NODE_STATE_DB=/tmp/swarmsec_node2_state.db
+      - SWARMSEC_REPLAY_DB=/tmp/swarmsec_replay_node2.db
     depends_on:
       - registrar
 
@@ -54,5 +56,7 @@ services:
       - TLS_CA_PATH=/certs/ca.pem
       - TLS_CERT_PATH=/certs/node3.pem
       - TLS_KEY_PATH=/certs/node3.key
+      - SWARMSEC_NODE_STATE_DB=/tmp/swarmsec_node3_state.db
+      - SWARMSEC_REPLAY_DB=/tmp/swarmsec_replay_node3.db
     depends_on:
       - registrar

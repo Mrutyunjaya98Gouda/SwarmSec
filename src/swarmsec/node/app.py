@@ -94,30 +94,38 @@ def persist_seen_message(msg_id):
         conn.execute("DELETE FROM seen_messages WHERE timestamp < datetime('now', '-7 days')")
     conn.commit()
     conn.close()
-_VERIFIER = None
+
+
+def _tls_client_kwargs() -> dict:
+    """Return httpx TLS kwargs honoring TLS_CA_PATH and mTLS client cert/key."""
+    ca_path = os.environ.get("TLS_CA_PATH")
+    verify: str | bool = ca_path if (ca_path and os.path.exists(ca_path)) else False
+    cert_path = os.environ.get("TLS_CERT_PATH")
+    key_path = os.environ.get("TLS_KEY_PATH")
+    cert = (cert_path, key_path) if (cert_path and key_path and os.path.exists(cert_path) and os.path.exists(key_path)) else None
+    return {"verify": verify, "cert": cert}
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     global _PEERS, _VERIFIER
-    
+
     registrar_url = os.environ.get("REGISTRAR_URL", "http://registrar:8000")
     _VERIFIER = MessageVerifier(registrar_url)
-    
+
     peers_env = os.environ.get("PEERS", "")
     if peers_env:
         _PEERS = [p.strip() for p in peers_env.split(",") if p.strip()]
-        
+
     init_db()
     logger.info(f"Node started. Peers: {_PEERS}")
+
+    tls_kwargs = _tls_client_kwargs()
 
     # 1. Announce this node to configured peers if ANNOUNCE_URL is specified
     announce_url = os.environ.get("ANNOUNCE_URL")
     if announce_url:
-        cert_path = os.environ.get("TLS_CERT_PATH")
-        key_path = os.environ.get("TLS_KEY_PATH")
-        cert = (cert_path, key_path) if cert_path and key_path else None
-        async with httpx.AsyncClient(verify=False, cert=cert, timeout=3.0) as client:
+        async with httpx.AsyncClient(**tls_kwargs, timeout=3.0) as client:
             for peer in list(_PEERS):
                 try:
                     await client.post(f"{peer}/peers/register", json={"peer_url": announce_url})
@@ -126,10 +134,7 @@ async def lifespan(app: FastAPI):
 
     # 2. Sync full history from peers on startup
     if _PEERS:
-        cert_path = os.environ.get("TLS_CERT_PATH")
-        key_path = os.environ.get("TLS_KEY_PATH")
-        cert = (cert_path, key_path) if cert_path and key_path else None
-        async with httpx.AsyncClient(verify=False, cert=cert, timeout=3.0) as client:
+        async with httpx.AsyncClient(**tls_kwargs, timeout=3.0) as client:
             for peer in list(_PEERS):
                 try:
                     resp = await client.get(f"{peer}/messages")
@@ -142,6 +147,11 @@ async def lifespan(app: FastAPI):
                                     if is_valid:
                                         _MESSAGES[msg.envelope.message_id] = msg
                                         _SEEN_MESSAGES.add(msg.envelope.message_id)
+                                        persist_seen_message(msg.envelope.message_id)
+                                        cred_id = msg.envelope.credential_id
+                                        new_seq = max(_SEQ_NUMS.get(cred_id, 0), msg.envelope.sequence_number)
+                                        _SEQ_NUMS[cred_id] = new_seq
+                                        persist_seq_num(cred_id, new_seq)
                                         if msg.payload.type == "indicator":
                                             pattern = msg.payload.pattern
                                             if pattern not in _INDICATORS:
@@ -209,15 +219,7 @@ class PublishFeedbackRequest(BaseModel):
 
 async def _gossip_to_peers(message: SwarmSecMessage):
     """Relay a message to all known peers."""
-    cert_path = os.environ.get("TLS_CERT_PATH")
-    key_path = os.environ.get("TLS_KEY_PATH")
-
-    # Bypass strict CA verification for local self-signed certificates
-    # (Python 3.10+ rejects self-signed CAs missing the Authority Key Identifier extension)
-    verify = False
-    cert = (cert_path, key_path) if cert_path and key_path else None
-
-    async with httpx.AsyncClient(verify=verify, cert=cert) as client:
+    async with httpx.AsyncClient(**_tls_client_kwargs()) as client:
         for peer in _PEERS:
             try:
                 # Fire and forget (in a real system, we'd handle retries and avoid loops)
@@ -232,37 +234,47 @@ async def receive_gossip(message: SwarmSecMessage):
     if message.envelope.message_id in _MESSAGES or message.envelope.message_id in _SEEN_MESSAGES:
         return {"status": "already_seen"}
 
-    # 1. Peer-side verification
+    if message.envelope.sequence_number <= 0:
+        raise HTTPException(status_code=400, detail="Rejected: invalid sequence number")
+
+    # 1. Peer-side verification (checks payload hash, credential, registrar 2-of-3,
+    #    pseudonym signature, revocation/expiry, rate limit, and message_id replay)
     is_valid, reason = await _VERIFIER.verify(message)
     if not is_valid:
         logger.warning(f"Message rejected: {reason}")
         raise HTTPException(status_code=400, detail=f"Rejected: {reason}")
 
-    # 1.5 Sequence number check (prevent stale replay)
-    current_seq = _SEQ_NUMS.get(message.envelope.credential_id, 0)
-    if message.envelope.sequence_number <= current_seq:
-        return {"status": "rejected_stale_sequence"}
-
-    # 2. Store it locally and update sequence number
+    # 2. Store it locally and update highest observed sequence number
     _MESSAGES[message.envelope.message_id] = message
     _SEEN_MESSAGES.add(message.envelope.message_id)
     persist_seen_message(message.envelope.message_id)
-    
-    _SEQ_NUMS[message.envelope.credential_id] = message.envelope.sequence_number
-    persist_seq_num(message.envelope.credential_id, message.envelope.sequence_number)
-    
+
+    cred_id = message.envelope.credential_id
+    new_seq = max(_SEQ_NUMS.get(cred_id, 0), message.envelope.sequence_number)
+    _SEQ_NUMS[cred_id] = new_seq
+    persist_seq_num(cred_id, new_seq)
+
+    affected_patterns: set[str] = set()
     if message.payload.type == "indicator":
         pattern = message.payload.pattern
         if pattern not in _INDICATORS:
             _INDICATORS[pattern] = []
         _INDICATORS[pattern].append(message.envelope.message_id)
+        affected_patterns.add(pattern)
     elif message.payload.type == "opinion":
         for target_id in message.payload.object_refs:
             if target_id not in _FEEDBACKS:
                 _FEEDBACKS[target_id] = []
             _FEEDBACKS[target_id].append(message.envelope.message_id)
+            for pat, mids in _INDICATORS.items():
+                for mid in mids:
+                    if mid in _MESSAGES and (_MESSAGES[mid].payload.id == target_id or mid == target_id):
+                        affected_patterns.add(pat)
+                        break
 
-    # 3. Relay to other peers
+    # 3. Relay to other peers and trigger webhooks/WS broadcast
+    for pat in affected_patterns:
+        asyncio.create_task(_check_and_fire_webhooks(pat))
     asyncio.create_task(_gossip_to_peers(message))
     asyncio.create_task(_broadcast_feed_update())
 
@@ -296,14 +308,10 @@ async def receive_revocation(update_data: dict):
     # Invalidate cache so the node doesn't accept gossips from revoked credentials
     if update.credential_id in _VERIFIER.credential_cache:
         _VERIFIER.credential_cache[update.credential_id]["status"] = "revoked"
+        _VERIFIER.credential_cache[update.credential_id]["resolved_status"] = "revoked"
 
-    
     # Gossip to peers
-    cert_path = os.environ.get("TLS_CERT_PATH")
-    key_path = os.environ.get("TLS_KEY_PATH")
-    cert = (cert_path, key_path) if cert_path and key_path else None
-
-    async with httpx.AsyncClient(verify=False, cert=cert) as client:
+    async with httpx.AsyncClient(**_tls_client_kwargs()) as client:
         for peer in _PEERS:
             try:
                 await client.post(f"{peer}/gossip/revocation", json=update_data, timeout=2.0)
@@ -321,8 +329,6 @@ async def ui_register(req: UIRegisterRequest):
     """Helper endpoint for the UI to register and get a keypair."""
     import base64
 
-    import httpx
-
     from swarmsec.crypto.keys import (
         generate_keypair,
         serialize_private_key,
@@ -335,7 +341,7 @@ async def ui_register(req: UIRegisterRequest):
     
     registrar_url = os.environ.get("REGISTRAR_URL", "https://localhost:8000")
     
-    async with httpx.AsyncClient(verify=False) as client:
+    async with httpx.AsyncClient(**_tls_client_kwargs()) as client:
         resp = await client.post(
             f"{registrar_url}/register", 
             json={"org_id": req.org_id, "pseudonym_public_key": pub_b64}
@@ -401,6 +407,7 @@ async def publish_local(req: PublishRequest):
         _INDICATORS[req.pattern] = []
     _INDICATORS[req.pattern].append(msg.envelope.message_id)
     
+    asyncio.create_task(_check_and_fire_webhooks(req.pattern))
     asyncio.create_task(_gossip_to_peers(msg))
     asyncio.create_task(_broadcast_feed_update())
     
@@ -554,32 +561,39 @@ def get_feed(format: str = "json"):
         first_msg = min(messages, key=lambda m: m.envelope.timestamp)
         latest_msg = max(messages, key=lambda m: m.envelope.timestamp)
 
-        # Build timeline
+        # Build accurate incremental score progression timeline
         all_events = []
         for m in messages:
-            all_events.append({"time": m.envelope.timestamp, "type": "report", "peer": m.envelope.credential_id})
+            all_events.append({"time": m.envelope.timestamp, "type": "report", "peer": m.envelope.credential_id, "msg": m})
         for fb in feedback_messages:
-            all_events.append({"time": fb.envelope.timestamp, "type": "feedback", "peer": fb.envelope.credential_id})
-        
+            all_events.append({"time": fb.envelope.timestamp, "type": "feedback", "peer": fb.envelope.credential_id, "msg": fb})
+
         all_events.sort(key=lambda x: x["time"])
-        
-        # Approximate score progression
+
         timeline = []
-        current_score = 0
+        seen_reports = []
+        seen_feedbacks = []
         for ev in all_events:
             if ev["type"] == "report":
-                current_score += 1.0
-            elif ev["type"] == "feedback":
-                current_score += 0.5
+                seen_reports.append(ev["msg"])
+            else:
+                seen_feedbacks.append(ev["msg"])
+            step_score = (
+                compute_corroboration_score(
+                    seen_reports,
+                    feedbacks=seen_feedbacks if seen_feedbacks else None,
+                    all_messages=_MESSAGES if seen_feedbacks else None,
+                    revoked_credentials=_REVOKED_CREDENTIALS,
+                )["local_corroboration_score"]
+                if seen_reports
+                else 0.0
+            )
             timeline.append({
                 "time": ev["time"],
                 "type": ev["type"],
                 "peer": ev["peer"],
-                "score": round(min(current_score, score_data["local_corroboration_score"]), 1)
+                "score": step_score,
             })
-            
-        if timeline and timeline[-1]["score"] != score_data["local_corroboration_score"]:
-            timeline[-1]["score"] = score_data["local_corroboration_score"]
 
         item = {
             "pattern": pattern,
@@ -593,6 +607,7 @@ def get_feed(format: str = "json"):
             "first_seen": first_msg.envelope.timestamp,
             "last_seen": latest_msg.envelope.timestamp,
             "sources": message_ids,
+            "indicator_ids": [m.payload.id for m in messages],
             "identities": list(set([m.envelope.credential_id for m in messages])),
             "timeline": timeline,
         }
@@ -643,11 +658,13 @@ async def _check_and_fire_webhooks(pattern: str):
     """Evaluate the current score of an indicator and fire webhooks if threshold met."""
     if not _WEBHOOKS:
         return
-        
+
+    from swarmsec.node.scoring import HIGH_PRIORITY_THRESHOLD
+
     data = get_feed(format="json").get("ranked_indicators", [])
     for ind in data:
         if ind["pattern"] == pattern:
-            if ind["local_corroboration_score"] >= 3.0:
+            if ind["local_corroboration_score"] >= HIGH_PRIORITY_THRESHOLD:
                 async with httpx.AsyncClient() as client:
                     for url in _WEBHOOKS:
                         try:
@@ -679,30 +696,87 @@ def register_webhook(req: dict):
 @app.get("/analytics/peers")
 def get_peer_analytics():
     """Generate a reputation scorecard for all known peers based on the local graph."""
+    from swarmsec.node.scoring import HIGH_PRIORITY_THRESHOLD
+
     peers = {}
-    
+
     data = get_feed(format="json").get("ranked_indicators", [])
     for ind in data:
-        is_high_trust = ind["local_corroboration_score"] >= 3.0
+        is_high_trust = ind["local_corroboration_score"] >= HIGH_PRIORITY_THRESHOLD
         is_flagged = ind["downweighted"]
-        
+
         for peer in ind.get("identities", []):
             if peer not in peers:
                 peers[peer] = {"reports": 0, "high_trust_contributions": 0, "flagged_contributions": 0}
-                
+
             peers[peer]["reports"] += 1
             if is_high_trust:
                 peers[peer]["high_trust_contributions"] += 1
             if is_flagged:
                 peers[peer]["flagged_contributions"] += 1
-                
+
+    # Also include peers who only contributed feedback opinions
+    for msg in _MESSAGES.values():
+        if msg.payload.type == "opinion":
+            cred = msg.envelope.credential_id
+            if cred not in peers:
+                peers[cred] = {"reports": 0, "high_trust_contributions": 0, "flagged_contributions": 0}
+
     # Calculate an informal local reputation score (not used for consensus, just UI)
     for peer, stats in peers.items():
         score = 100
         if stats["reports"] > 0:
             score += (stats["high_trust_contributions"] * 10)
             score -= (stats["flagged_contributions"] * 50)
-        stats["reputation_score"] = max(0, min(100, score)) if stats["reports"] == 0 else max(0, score)
-        
+        stats["reputation_score"] = max(0, min(100, score)) if stats["reports"] == 0 else max(0, min(100, score))
+
     return peers
+
+
+@app.get("/analytics/topology")
+def get_topology_graph():
+    """Return the P2P sighting & endorsement graph for interactive D3 visualization."""
+    from swarmsec.node.feedback_graph import build_endorsement_graph, get_feedback_weight
+
+    graph, totals = build_endorsement_graph(_MESSAGES)
+    feed = get_feed(format="json").get("ranked_indicators", [])
+    peer_stats = get_peer_analytics()
+
+    endorsement_edges = []
+    for giver, targets in graph.items():
+        for target, count in targets.items():
+            weight = get_feedback_weight(giver, target, graph, totals)
+            endorsement_edges.append({
+                "source": giver,
+                "target": target,
+                "count": count,
+                "weight": weight,
+                "downweighted": weight < 1.0,
+            })
+
+    sighting_edges = []
+    for ind in feed:
+        pat = ind["pattern"]
+        report_counts: dict[str, int] = {}
+        for mid in ind.get("sources", []):
+            msg = _MESSAGES.get(mid)
+            if msg:
+                cred = msg.envelope.credential_id
+                report_counts[cred] = report_counts.get(cred, 0) + 1
+        for cred, cnt in report_counts.items():
+            sighting_edges.append({
+                "source": cred,
+                "target": f"ind::{pat}",
+                "pattern": pat,
+                "count": cnt,
+                "downweighted": ind["downweighted"],
+            })
+
+    return {
+        "peers": peer_stats,
+        "indicators": feed,
+        "sighting_edges": sighting_edges,
+        "endorsement_edges": endorsement_edges,
+        "configured_peers": list(_PEERS),
+    }
 
