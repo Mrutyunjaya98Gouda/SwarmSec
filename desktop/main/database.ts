@@ -12,17 +12,32 @@
 import fs from "node:fs";
 import path from "node:path";
 import initSqlJs, { type Database, type SqlJsStatic } from "sql.js";
-import type { AppSettings, DatabaseStatus, LinkMode, StoredThreatRecord } from "../shared/events";
+import type {
+  AppSettings,
+  DatabaseStatus,
+  IceServerConfig,
+  LinkMode,
+  StoredThreatRecord,
+} from "../shared/events";
 import type { SignedThreatMessage } from "../shared/reports";
 import { DEFAULT_TRUST_THRESHOLDS } from "../shared/trust";
 
 const CURRENT_SCHEMA_VERSION = 2;
+
+export const DEFAULT_STUN_SERVERS: IceServerConfig[] = [
+  { urls: "stun:stun.cloudflare.com:3478" },
+  { urls: "stun:stun.l.google.com:19302" },
+];
 
 export const DEFAULT_APP_SETTINGS: AppSettings = {
   defaultPort: 9443,
   inviteTtlMinutes: 30,
   retentionDays: 30,
   thresholds: { ...DEFAULT_TRUST_THRESHOLDS },
+  defaultTransport: "internet",
+  internetRelayUrl: process.env.SWARMSEC_RELAY_URL ?? "",
+  enableStun: true,
+  iceServers: DEFAULT_STUN_SERVERS.map((s) => ({ ...s })),
 };
 
 let sqlPromise: Promise<SqlJsStatic> | null = null;
@@ -309,6 +324,7 @@ export class SwarmSecDatabase {
     let merged: AppSettings = {
       ...DEFAULT_APP_SETTINGS,
       thresholds: { ...DEFAULT_TRUST_THRESHOLDS },
+      iceServers: DEFAULT_STUN_SERVERS.map((s) => ({ ...s })),
     };
     if (stmt.step()) {
       try {
@@ -320,6 +336,9 @@ export class SwarmSecDatabase {
             ...merged.thresholds,
             ...(parsed.thresholds ?? {}),
           },
+          iceServers: Array.isArray(parsed.iceServers)
+            ? parsed.iceServers.map((s) => ({ ...s }))
+            : merged.iceServers,
         };
       } catch {
         // fallback to defaults
@@ -338,6 +357,9 @@ export class SwarmSecDatabase {
         ...current.thresholds,
         ...(patch.thresholds ?? {}),
       },
+      iceServers: Array.isArray(patch.iceServers)
+        ? patch.iceServers.map((s) => ({ ...s }))
+        : current.iceServers,
     };
     this.db.run("INSERT OR REPLACE INTO app_settings (key, value_json) VALUES ('app', ?);", [
       JSON.stringify(next),

@@ -211,6 +211,7 @@ export class LanSignalingServer {
     });
 
     return {
+      transport: "lan",
       sessionId: this.sessionId,
       port: this.port,
       lanAddresses,

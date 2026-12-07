@@ -1,9 +1,29 @@
 import { useState } from "react";
-import { Lock, KeyRound, Database, Trash2, RefreshCw, ShieldAlert } from "lucide-react";
-import type { AppSettings, DatabaseStatus } from "@shared/events";
+import {
+  Lock,
+  KeyRound,
+  Database,
+  Trash2,
+  RefreshCw,
+  ShieldAlert,
+  Globe,
+  Plus,
+  X,
+} from "lucide-react";
+import type {
+  AppSettings,
+  ConnectionTransport,
+  DatabaseStatus,
+  IceServerConfig,
+} from "@shared/events";
 import type { LocalIdentitySummary } from "@shared/identity";
 import { Badge, Button, Card, Input, Label } from "@renderer/components/ui/primitives";
 import { formatDateTime } from "@renderer/lib/utils";
+
+const DEFAULT_STUN_LIST: IceServerConfig[] = [
+  { urls: "stun:stun.cloudflare.com:3478" },
+  { urls: "stun:stun.l.google.com:19302" },
+];
 
 interface PrivacySettingsViewProps {
   identity: LocalIdentitySummary | null;
@@ -25,11 +45,24 @@ export function PrivacySettingsView({
   const [retentionDays, setRetentionDays] = useState(String(settings.retentionDays));
   const [medThresh, setMedThresh] = useState(String(settings.thresholds.mediumCorroboration));
   const [highThresh, setHighThresh] = useState(String(settings.thresholds.highCorroboration));
+  const [defaultTransport, setDefaultTransport] = useState<ConnectionTransport>(
+    settings.defaultTransport ?? "internet"
+  );
+  const [internetRelayUrl, setInternetRelayUrl] = useState(settings.internetRelayUrl ?? "");
+  const [enableStun, setEnableStun] = useState(settings.enableStun ?? true);
+  const [iceServers, setIceServers] = useState<IceServerConfig[]>(
+    settings.iceServers?.length ? settings.iceServers : DEFAULT_STUN_LIST
+  );
+  const [newIceUrl, setNewIceUrl] = useState("");
+  const [newIceUser, setNewIceUser] = useState("");
+  const [newIceCred, setNewIceCred] = useState("");
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [confirmWipe, setConfirmWipe] = useState(false);
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
+    setErrorMsg(null);
     const rDays = Math.max(1, Math.min(365, Number(retentionDays) || 30));
     const med = Math.max(0.1, Number(medThresh) || 1.0);
     const high = Math.max(med + 0.1, Number(highThresh) || 2.0);
@@ -38,6 +71,45 @@ export function PrivacySettingsView({
       thresholds: { mediumCorroboration: med, highCorroboration: high },
     });
     setStatusMsg("Settings persisted to local SQLite database.");
+  };
+
+  const handleSaveNetwork = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setErrorMsg(null);
+    const trimmedRelay = internetRelayUrl.trim();
+    if (trimmedRelay && !/^wss:\/\//i.test(trimmedRelay)) {
+      setErrorMsg("Internet Relay Server URL must start with encrypted wss://.");
+      return;
+    }
+    try {
+      await onUpdateSettings({
+        defaultTransport,
+        internetRelayUrl: trimmedRelay,
+        enableStun,
+        iceServers,
+      });
+      setStatusMsg("Internet relay and NAT traversal settings saved.");
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleAddIceServer = () => {
+    setErrorMsg(null);
+    const trimmed = newIceUrl.trim();
+    if (!/^(stuns?|turns?):[^\s]{3,256}$/i.test(trimmed)) {
+      setErrorMsg("ICE URL must start with stun:, stuns:, turn:, or turns:.");
+      return;
+    }
+    const entry: IceServerConfig = {
+      urls: trimmed,
+      ...(newIceUser.trim() ? { username: newIceUser.trim() } : {}),
+      ...(newIceCred.trim() ? { credential: newIceCred.trim() } : {}),
+    };
+    setIceServers((prev) => [...prev, entry]);
+    setNewIceUrl("");
+    setNewIceUser("");
+    setNewIceCred("");
   };
 
   return (
@@ -56,6 +128,12 @@ export function PrivacySettingsView({
       {statusMsg && (
         <div className="rounded-md border border-success/40 bg-success/10 p-3 font-mono text-xs text-success">
           {statusMsg}
+        </div>
+      )}
+
+      {errorMsg && (
+        <div className="rounded-md border border-destructive/40 bg-destructive/10 p-3 font-mono text-xs text-destructive">
+          {errorMsg}
         </div>
       )}
 
@@ -173,6 +251,131 @@ export function PrivacySettingsView({
           </form>
         </Card>
       </div>
+
+      {/* Internet Relay & NAT Traversal Settings */}
+      <Card className="space-y-4 p-5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h3 className="flex items-center gap-2 font-mono text-sm font-semibold">
+            <Globe className="h-4 w-4 text-primary-light" />
+            Internet Relay &amp; NAT Traversal (Cross-WiFi)
+          </h3>
+          <Badge variant="info">HOST-BLIND E2EE</Badge>
+        </div>
+
+        <form onSubmit={(e) => void handleSaveNetwork(e)} className="space-y-4">
+          <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+            <div className="space-y-1.5">
+              <Label htmlFor="default-relay-url">Default Internet Relay URL (wss://)</Label>
+              <Input
+                id="default-relay-url"
+                placeholder="wss://swarmsec-relay.fly.dev"
+                value={internetRelayUrl}
+                onChange={(e) => setInternetRelayUrl(e.target.value)}
+                autoComplete="off"
+              />
+            </div>
+
+            <div className="space-y-1.5">
+              <Label htmlFor="default-transport-select">Default Start/Join Mode</Label>
+              <select
+                id="default-transport-select"
+                value={defaultTransport}
+                onChange={(e) => setDefaultTransport(e.target.value as ConnectionTransport)}
+                className="flex h-9 w-full rounded-md border border-input bg-background px-3 py-1 font-mono text-xs text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+              >
+                <option value="internet">Internet (Any WiFi · Host-Blind E2EE Relay)</option>
+                <option value="lan">Local LAN (Same WiFi · Zero External Servers)</option>
+              </select>
+            </div>
+          </div>
+
+          <div className="rounded-md border border-border/70 bg-background/60 p-3">
+            <label className="flex cursor-pointer items-start gap-2.5 text-xs">
+              <input
+                type="checkbox"
+                checked={enableStun}
+                onChange={(e) => setEnableStun(e.target.checked)}
+                className="mt-0.5 h-4 w-4 accent-primary"
+              />
+              <span>
+                <strong className="font-mono text-foreground">
+                  Enable STUN/TURN direct P2P upgrade in Internet mode
+                </strong>
+                <span className="mt-0.5 block text-muted-foreground">
+                  Attempts direct WebRTC DTLS connections across NAT. Note: STUN exposes your
+                  public IP to the STUN server and authenticated peers in your session. Turn OFF to
+                  route exclusively through the Host-Blind E2EE relay and hide your public IP from
+                  peers. Local LAN mode always uses zero external STUN servers.
+                </span>
+              </span>
+            </label>
+          </div>
+
+          <div className="space-y-2">
+            <div className="flex items-center justify-between">
+              <Label>Configured STUN / TURN ICE Servers</Label>
+              <button
+                type="button"
+                onClick={() => setIceServers(DEFAULT_STUN_LIST.map((s) => ({ ...s })))}
+                className="font-mono text-[11px] text-primary-light hover:underline"
+              >
+                Reset STUN Defaults
+              </button>
+            </div>
+
+            <div className="space-y-1.5">
+              {iceServers.map((srv, idx) => (
+                <div
+                  key={`${Array.isArray(srv.urls) ? srv.urls.join(",") : srv.urls}-${idx}`}
+                  className="flex items-center justify-between rounded bg-background/60 px-3 py-1.5 font-mono text-xs"
+                >
+                  <span className="truncate text-foreground/90">
+                    {Array.isArray(srv.urls) ? srv.urls.join(", ") : srv.urls}
+                    {srv.username ? ` (user: ${srv.username})` : ""}
+                  </span>
+                  <button
+                    type="button"
+                    aria-label="Remove ICE server"
+                    onClick={() => setIceServers((prev) => prev.filter((_, i) => i !== idx))}
+                    className="text-muted-foreground hover:text-destructive"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              ))}
+            </div>
+
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-4">
+              <Input
+                placeholder="stun: or turn: URL"
+                value={newIceUrl}
+                onChange={(e) => setNewIceUrl(e.target.value)}
+                className="sm:col-span-2"
+              />
+              <Input
+                placeholder="TURN user (opt)"
+                value={newIceUser}
+                onChange={(e) => setNewIceUser(e.target.value)}
+              />
+              <div className="flex gap-1.5">
+                <Input
+                  type="password"
+                  placeholder="TURN pass"
+                  value={newIceCred}
+                  onChange={(e) => setNewIceCred(e.target.value)}
+                />
+                <Button type="button" variant="outline" size="sm" onClick={handleAddIceServer}>
+                  <Plus className="h-3.5 w-3.5" />
+                </Button>
+              </div>
+            </div>
+          </div>
+
+          <Button type="submit" variant="cyber" size="sm">
+            Save Internet &amp; NAT Settings
+          </Button>
+        </form>
+      </Card>
 
       {/* Wipe Local Data */}
       <Card className="border-destructive/40 bg-destructive/5 p-5">

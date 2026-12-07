@@ -5,9 +5,16 @@
 import crypto from "node:crypto";
 import { ipcMain, type BrowserWindow } from "electron";
 import { z } from "zod";
-import type { ConnectionState, LinkMode } from "../shared/events";
+import type { ConnectionState, ConnectionTransport, LinkMode } from "../shared/events";
 import { derivePeerId } from "../shared/identity";
-import { SignalingMessageSchema, type PeerRole, type SignalingMessage } from "../shared/protocol";
+import {
+  detectInviteKind,
+  parseInternetInviteToken,
+  SignalingMessageSchema,
+  type PeerRole,
+  type SignalingMessage,
+} from "../shared/protocol";
+import { normalizeRelayWssUrl } from "../shared/relayProtocol";
 import {
   computePayloadHash,
   formatAsStixPattern,
@@ -30,12 +37,32 @@ import type { SwarmSecDatabase } from "./database";
 import { verifyCanonicalSignature, type IdentityKeyStore } from "./keyStore";
 import { LanSignalingClient } from "./lanClient";
 import { createLogger } from "./logger";
+import { InternetRelayClient } from "./relayClient";
+import { InternetRelayHost } from "./relayHost";
 import { LanSignalingServer } from "./signalingServer";
 
 const logger = createLogger("IPC");
 
+const ICE_URL_REGEX = /^(stuns?|turns?):[^\s]{3,256}$/i;
+
+const IceServerSchema = z.object({
+  urls: z.union([
+    z.string().regex(ICE_URL_REGEX, "ICE URL must start with stun:, stuns:, turn:, or turns:"),
+    z
+      .array(
+        z.string().regex(ICE_URL_REGEX, "ICE URL must start with stun:, stuns:, turn:, or turns:")
+      )
+      .min(1)
+      .max(6),
+  ]),
+  username: z.string().max(128).optional(),
+  credential: z.string().max(256).optional(),
+});
+
 const StartHostSchema = z.object({
-  port: z.number().int().min(1024).max(65535),
+  transport: z.enum(["internet", "lan"]).optional(),
+  port: z.number().int().min(1024).max(65535).optional(),
+  relayUrl: z.string().max(256).optional(),
   inviteTtlMinutes: z.number().int().min(1).max(240),
 });
 
@@ -44,8 +71,10 @@ const RotateInviteSchema = z.object({
 });
 
 const JoinSessionSchema = z.object({
-  hostAddress: z.string().min(1).max(256),
-  inviteCode: z.string().min(4).max(160),
+  transport: z.enum(["internet", "lan"]).optional(),
+  hostAddress: z.string().max(256).optional(),
+  relayUrl: z.string().max(256).optional(),
+  inviteCode: z.string().min(4).max(512),
 });
 
 const CreateReportSchema = z.object({
@@ -89,6 +118,22 @@ const SettingsPatchSchema = z.object({
       highCorroboration: z.number().min(0.5).max(20),
     })
     .optional(),
+  defaultTransport: z.enum(["internet", "lan"]).optional(),
+  internetRelayUrl: z
+    .string()
+    .max(256)
+    .refine((val) => {
+      if (!val.trim()) return true;
+      try {
+        normalizeRelayWssUrl(val);
+        return true;
+      } catch {
+        return false;
+      }
+    }, "Relay URL must be a valid encrypted wss:// URL")
+    .optional(),
+  enableStun: z.boolean().optional(),
+  iceServers: z.array(IceServerSchema).max(12).optional(),
 });
 
 const WipeSchema = z.object({
@@ -98,6 +143,8 @@ const WipeSchema = z.object({
 export interface SessionRuntime {
   server: LanSignalingServer;
   client: LanSignalingClient | null;
+  relayHost: InternetRelayHost | null;
+  relayClient: InternetRelayClient | null;
   shutdown(): Promise<void>;
 }
 
@@ -141,6 +188,30 @@ export function registerIpcHandlers(deps: {
       })
     : null;
 
+  const relayHost = keyStore
+    ? new InternetRelayHost(keyStore, {
+        onSignalingMessage: (msg) => pushToRenderer("swarmsec:signaling", msg),
+        onStateChange: (state, detail) => emitState(state, detail, "host"),
+      })
+    : null;
+
+  const relayClient = keyStore
+    ? new InternetRelayClient(keyStore, {
+        onSignalingMessage: (msg) => pushToRenderer("swarmsec:signaling", msg),
+        onStateChange: (state, detail) => emitState(state, detail, "peer"),
+      })
+    : null;
+
+  let activeClientTransport: ConnectionTransport | null = null;
+
+  const stopAllTransports = async (reason: string) => {
+    if (client) await client.disconnect();
+    if (relayClient) await relayClient.disconnect();
+    await server.stop(reason);
+    if (relayHost) await relayHost.stop(reason);
+    activeClientTransport = null;
+  };
+
   ipcMain.handle("swarmsec:get-keystore-status", () => {
     if (!keyStore) {
       return {
@@ -167,8 +238,7 @@ export function registerIpcHandlers(deps: {
 
   ipcMain.handle("swarmsec:wipe-data", async (_evt, raw) => {
     const opts = WipeSchema.parse(raw ?? {});
-    if (client) await client.disconnect();
-    await server.stop("Local data wipe requested");
+    await stopAllTransports("Local data wipe requested");
     emitState("idle", "Session closed and local data wiped");
     if (opts.rotateKeys && keyStore) {
       keyStore.rotate();
@@ -179,10 +249,30 @@ export function registerIpcHandlers(deps: {
   ipcMain.handle("swarmsec:start-host", async (_evt, raw) => {
     const ks = requireKeyStore();
     const opts = StartHostSchema.parse(raw);
-    if (client) await client.disconnect();
+    const settings = database.getSettings();
+    const transport: ConnectionTransport = opts.transport ?? "lan";
+
+    await stopAllTransports("Starting host session");
+
+    if (transport === "internet") {
+      const targetRelay = opts.relayUrl?.trim() || settings.internetRelayUrl.trim();
+      if (!targetRelay) {
+        throw new Error(
+          "No Internet Relay Server URL configured. Enter a wss:// relay URL or switch to Local LAN mode."
+        );
+      }
+      const info = await relayHost!.start({
+        relayUrl: targetRelay,
+        inviteTtlMinutes: opts.inviteTtlMinutes,
+        embedRelayUrlInInvite: true,
+      });
+      emitState("hosting", `Host-Blind E2EE room active via ${info.relayUrl}`, "host");
+      return info;
+    }
+
     const identity = ks.getSummary();
     const info = await server.start({
-      port: opts.port,
+      port: opts.port ?? settings.defaultPort,
       inviteTtlMinutes: opts.inviteTtlMinutes,
       hostPeerId: identity.peerId,
       hostPublicKeyB64: identity.publicKeyB64,
@@ -194,41 +284,79 @@ export function registerIpcHandlers(deps: {
   ipcMain.handle("swarmsec:rotate-invite", (_evt, raw) => {
     requireKeyStore();
     const opts = RotateInviteSchema.parse(raw);
+    if (relayHost?.isRunning()) {
+      return relayHost.rotateInvite(opts.inviteTtlMinutes);
+    }
     return server.rotateInvite(opts.inviteTtlMinutes);
   });
 
   ipcMain.handle("swarmsec:revoke-invite", () => {
     requireKeyStore();
-    server.revokeInvite();
+    if (relayHost?.isRunning()) {
+      relayHost.revokeInvite();
+    } else {
+      server.revokeInvite();
+    }
     return { revoked: true as const };
   });
 
   ipcMain.handle("swarmsec:stop-host", async () => {
     await server.stop("Host stopped the session");
+    if (relayHost) await relayHost.stop("Host stopped the session");
     emitState("disconnected", "Host session stopped");
   });
 
   ipcMain.handle("swarmsec:join-session", async (_evt, raw) => {
     requireKeyStore();
     const params = JoinSessionSchema.parse(raw);
-    await server.stop("Switching to joiner mode");
+    const settings = database.getSettings();
+    const detected = detectInviteKind(params.inviteCode);
+    const transport: ConnectionTransport =
+      params.transport ?? (detected === "internet" ? "internet" : "lan");
+
+    await stopAllTransports("Switching to joiner mode");
+
+    if (transport === "internet") {
+      const parsedInvite = parseInternetInviteToken(params.inviteCode);
+      const resolvedRelay =
+        params.relayUrl?.trim() ||
+        (parsedInvite.ok ? parsedInvite.relayUrl : undefined) ||
+        settings.internetRelayUrl.trim() ||
+        undefined;
+      activeClientTransport = "internet";
+      return relayClient!.connect(params.inviteCode, resolvedRelay);
+    }
+
+    if (!params.hostAddress?.trim()) {
+      throw new Error("Host LAN IP:Port is required for Local LAN mode.");
+    }
+    activeClientTransport = "lan";
     return client!.connect(params.hostAddress, params.inviteCode);
   });
 
   ipcMain.handle("swarmsec:leave-session", async () => {
     if (client) await client.disconnect();
-    emitState("disconnected", "Left LAN session");
+    if (relayClient) await relayClient.disconnect();
+    activeClientTransport = null;
+    emitState("disconnected", "Left session");
   });
 
   ipcMain.handle("swarmsec:reconnect-session", async () => {
     requireKeyStore();
+    if (activeClientTransport === "internet") {
+      return relayClient!.reconnect();
+    }
     return client!.reconnect();
   });
 
   ipcMain.handle("swarmsec:send-signaling", (_evt, raw) => {
     const msg = SignalingMessageSchema.parse(raw) as SignalingMessage;
-    if (server.isRunning()) {
+    if (relayHost?.isRunning()) {
+      relayHost.sendFromHost(msg);
+    } else if (server.isRunning()) {
       server.sendFromHost(msg);
+    } else if (relayClient?.isConnected()) {
+      relayClient.send(msg);
     } else if (client?.isConnected()) {
       client.send(msg);
     }
@@ -359,9 +487,10 @@ export function registerIpcHandlers(deps: {
   return {
     server,
     client,
+    relayHost,
+    relayClient,
     shutdown: async () => {
-      if (client) await client.disconnect();
-      await server.stop("Application closing");
+      await stopAllTransports("Application closing");
     },
   };
 }

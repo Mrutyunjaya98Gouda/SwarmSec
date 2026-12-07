@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   Radio,
   LogIn,
@@ -11,10 +11,25 @@ import {
   AlertTriangle,
   FlaskConical,
   Wifi,
+  Globe,
   RotateCw,
+  Lock,
+  Settings,
 } from "lucide-react";
-import type { ConnectionState, HostSessionInfo, SessionMode } from "@shared/events";
-import { MAX_DIRECT_MESH_PEERS, MAX_SESSION_PEERS } from "@shared/protocol";
+import type {
+  ConnectionState,
+  ConnectionTransport,
+  HostSessionInfo,
+  JoinSessionParams,
+  SessionMode,
+  StartHostParams,
+} from "@shared/events";
+import {
+  detectInviteKind,
+  MAX_DIRECT_MESH_PEERS,
+  MAX_SESSION_PEERS,
+  parseInternetInviteToken,
+} from "@shared/protocol";
 import { Badge, Button, Card, Input, Label } from "@renderer/components/ui/primitives";
 import { formatDateTime } from "@renderer/lib/utils";
 
@@ -25,15 +40,18 @@ interface StartJoinViewProps {
   hostInfo: HostSessionInfo | null;
   defaultPort: number;
   defaultInviteTtlMinutes: number;
-  onStartHost: (port: number, inviteTtlMinutes: number) => Promise<void>;
+  defaultTransport?: ConnectionTransport;
+  defaultRelayUrl?: string;
+  onStartHost: (params: StartHostParams) => Promise<void>;
   onRotateInvite: (inviteTtlMinutes: number) => Promise<void>;
   onRevokeInvite: () => Promise<void>;
   onStopHost: () => Promise<void>;
-  onJoinSession: (hostAddress: string, inviteCode: string) => Promise<void>;
+  onJoinSession: (params: JoinSessionParams) => Promise<void>;
   onReconnect: () => Promise<void>;
   onStartSimulation: () => void;
   onStopSimulation: () => Promise<void>;
   onOpenConsole: () => void;
+  onOpenSettings?: () => void;
 }
 
 export function StartJoinView({
@@ -43,6 +61,8 @@ export function StartJoinView({
   hostInfo,
   defaultPort,
   defaultInviteTtlMinutes,
+  defaultTransport = "lan",
+  defaultRelayUrl = "",
   onStartHost,
   onRotateInvite,
   onRevokeInvite,
@@ -52,15 +72,38 @@ export function StartJoinView({
   onStartSimulation,
   onStopSimulation,
   onOpenConsole,
+  onOpenSettings,
 }: StartJoinViewProps) {
+  const [transport, setTransport] = useState<ConnectionTransport>(
+    hostInfo?.transport ?? defaultTransport
+  );
   const [port, setPort] = useState(String(defaultPort));
   const [ttl, setTtl] = useState(String(defaultInviteTtlMinutes));
+  const [relayUrlInput, setRelayUrlInput] = useState(defaultRelayUrl);
+  const [joinRelayOverride, setJoinRelayOverride] = useState("");
   const [hostAddress, setHostAddress] = useState("");
   const [inviteInput, setInviteInput] = useState("");
   const [busy, setBusy] = useState<"host" | "join" | "reconnect" | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [inviteRevoked, setInviteRevoked] = useState(false);
+
+  useEffect(() => {
+    if (!relayUrlInput && defaultRelayUrl) {
+      setRelayUrlInput(defaultRelayUrl);
+    }
+  }, [defaultRelayUrl, relayUrlInput]);
+
+  const parsedInternetInvite = useMemo(() => {
+    if (!inviteInput.trim()) return null;
+    if (detectInviteKind(inviteInput) !== "internet") return null;
+    return parseInternetInviteToken(inviteInput);
+  }, [inviteInput]);
+
+  const effectiveJoinRelayUrl =
+    joinRelayOverride.trim() ||
+    (parsedInternetInvite?.ok ? parsedInternetInvite.relayUrl : "") ||
+    defaultRelayUrl.trim();
 
   const primaryLanIp = hostInfo?.lanAddresses[0] ?? "127.0.0.1";
   const joinString = hostInfo ? `${primaryLanIp}:${hostInfo.port}` : "";
@@ -72,23 +115,66 @@ export function StartJoinView({
     });
   };
 
+  const handleInviteChange = (nextValue: string) => {
+    setInviteInput(nextValue);
+    const detected = detectInviteKind(nextValue);
+    if (detected === "internet" && transport !== "internet") {
+      setTransport("internet");
+    } else if (detected === "lan" && transport !== "lan") {
+      setTransport("lan");
+    }
+  };
+
   const handleHostSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg(null);
-    const parsedPort = Number(port);
     const parsedTtl = Number(ttl);
-    if (!Number.isInteger(parsedPort) || parsedPort < 1024 || parsedPort > 65535) {
-      setErrorMsg("Port must be an integer between 1024 and 65535.");
-      return;
-    }
     if (!Number.isInteger(parsedTtl) || parsedTtl < 1 || parsedTtl > 240) {
       setErrorMsg("Invite TTL must be between 1 and 240 minutes.");
+      return;
+    }
+
+    if (transport === "internet") {
+      const targetRelay = relayUrlInput.trim() || defaultRelayUrl.trim();
+      if (!targetRelay) {
+        setErrorMsg(
+          "Enter your encrypted wss:// Internet Relay Server URL (or configure one in Privacy & Settings)."
+        );
+        return;
+      }
+      if (/^ws:\/\//i.test(targetRelay) || /^http:\/\//i.test(targetRelay)) {
+        setErrorMsg("Plaintext ws:// is disabled. Relay URL must use encrypted wss://.");
+        return;
+      }
+      setBusy("host");
+      setInviteRevoked(false);
+      try {
+        await onStartHost({
+          transport: "internet",
+          relayUrl: targetRelay,
+          inviteTtlMinutes: parsedTtl,
+        });
+      } catch (err) {
+        setErrorMsg(err instanceof Error ? err.message : String(err));
+      } finally {
+        setBusy(null);
+      }
+      return;
+    }
+
+    const parsedPort = Number(port);
+    if (!Number.isInteger(parsedPort) || parsedPort < 1024 || parsedPort > 65535) {
+      setErrorMsg("Port must be an integer between 1024 and 65535.");
       return;
     }
     setBusy("host");
     setInviteRevoked(false);
     try {
-      await onStartHost(parsedPort, parsedTtl);
+      await onStartHost({
+        transport: "lan",
+        port: parsedPort,
+        inviteTtlMinutes: parsedTtl,
+      });
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : String(err));
     } finally {
@@ -99,6 +185,41 @@ export function StartJoinView({
   const handleJoinSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg(null);
+
+    if (transport === "internet") {
+      if (!inviteInput.trim()) {
+        setErrorMsg("Paste the Internet invite token provided by the host.");
+        return;
+      }
+      const parsed = parseInternetInviteToken(inviteInput);
+      if (!parsed.ok) {
+        setErrorMsg(parsed.error);
+        return;
+      }
+      const targetRelay =
+        joinRelayOverride.trim() || parsed.relayUrl || defaultRelayUrl.trim();
+      if (!targetRelay) {
+        setErrorMsg(
+          "This invite does not include a relay URL. Enter a wss:// Relay Server URL below or in Settings."
+        );
+        return;
+      }
+      setBusy("join");
+      try {
+        await onJoinSession({
+          transport: "internet",
+          relayUrl: targetRelay,
+          inviteCode: inviteInput.trim(),
+        });
+        onOpenConsole();
+      } catch (err) {
+        setErrorMsg(err instanceof Error ? err.message : String(err));
+      } finally {
+        setBusy(null);
+      }
+      return;
+    }
+
     if (!hostAddress.trim()) {
       setErrorMsg("Enter the host LAN address and port (e.g. 192.168.1.42:9443).");
       return;
@@ -109,7 +230,11 @@ export function StartJoinView({
     }
     setBusy("join");
     try {
-      await onJoinSession(hostAddress.trim(), inviteInput.trim());
+      await onJoinSession({
+        transport: "lan",
+        hostAddress: hostAddress.trim(),
+        inviteCode: inviteInput.trim(),
+      });
       onOpenConsole();
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : String(err));
@@ -131,6 +256,8 @@ export function StartJoinView({
     }
   };
 
+  const activeHostIsInternet = hostInfo?.transport === "internet";
+
   return (
     <div className="mx-auto max-w-[1280px] space-y-6 px-5 py-6">
       {/* Intro & Status Header */}
@@ -138,11 +265,13 @@ export function StartJoinView({
         <div>
           <h2 className="flex items-center gap-2.5 font-mono text-xl font-bold text-foreground">
             <Radio className="h-5 w-5 text-primary-light" />
-            LAN Session Control
+            Network Session Control
           </h2>
           <p className="mt-1 text-sm text-muted-foreground">
-            Host an authenticated LAN session on one laptop or join from another laptop on the same
-            Wi-Fi/LAN.
+            Host or join an authenticated SwarmSec CTI mesh across{" "}
+            <strong className="text-foreground">different Wi-Fis over the Internet</strong>{" "}
+            (Host-Blind E2EE) or directly on the{" "}
+            <strong className="text-foreground">same Local LAN</strong>.
           </p>
         </div>
 
@@ -151,6 +280,60 @@ export function StartJoinView({
             Open Live Network Console
           </Button>
         )}
+      </div>
+
+      {/* Transport Mode Switcher */}
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border/70 bg-card/60 p-3">
+        <div className="flex flex-wrap items-center gap-2" role="tablist" aria-label="Network transport mode">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={transport === "internet"}
+            onClick={() => {
+              setErrorMsg(null);
+              setTransport("internet");
+            }}
+            className={`inline-flex items-center gap-2 rounded-md px-3.5 py-2 font-mono text-xs font-semibold transition ${
+              transport === "internet"
+                ? "border border-primary/50 bg-primary/20 text-primary-light"
+                : "border border-transparent text-muted-foreground hover:bg-background/60 hover:text-foreground"
+            }`}
+          >
+            <Globe className="h-4 w-4" />
+            Internet (Any WiFi)
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={transport === "lan"}
+            onClick={() => {
+              setErrorMsg(null);
+              setTransport("lan");
+            }}
+            className={`inline-flex items-center gap-2 rounded-md px-3.5 py-2 font-mono text-xs font-semibold transition ${
+              transport === "lan"
+                ? "border border-primary/50 bg-primary/20 text-primary-light"
+                : "border border-transparent text-muted-foreground hover:bg-background/60 hover:text-foreground"
+            }`}
+          >
+            <Wifi className="h-4 w-4" />
+            Local LAN (Same WiFi)
+          </button>
+        </div>
+
+        <div className="flex items-center gap-2 font-mono text-[11px] text-muted-foreground">
+          {transport === "internet" ? (
+            <>
+              <Lock className="h-3.5 w-3.5 text-success" />
+              <span>Host-Blind E2EE (X25519 + AES-256-GCM) · No VPN or port-forwarding</span>
+            </>
+          ) : (
+            <>
+              <Shield className="h-3.5 w-3.5 text-info" />
+              <span>Invite-pinned TLS 1.3 · Zero external servers</span>
+            </>
+          )}
+        </div>
       </div>
 
       {/* Actionable error / reconnect banner */}
@@ -191,12 +374,18 @@ export function StartJoinView({
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2.5">
                 <div className="rounded-md border border-primary/40 bg-primary/15 p-2">
-                  <Wifi className="h-4 w-4 text-primary-light" />
+                  {transport === "internet" ? (
+                    <Globe className="h-4 w-4 text-primary-light" />
+                  ) : (
+                    <Wifi className="h-4 w-4 text-primary-light" />
+                  )}
                 </div>
                 <div>
                   <h3 className="font-mono text-base font-semibold">Host a Network</h3>
                   <p className="text-xs text-muted-foreground">
-                    Binds to 0.0.0.0 so peers on your shared LAN can connect.
+                    {transport === "internet"
+                      ? "Creates a Host-Blind E2EE room outbound over wss:// — peers on any Wi-Fi can join immediately."
+                      : "Binds to 0.0.0.0 so peers on your shared LAN can connect."}
                   </p>
                 </div>
               </div>
@@ -205,82 +394,184 @@ export function StartJoinView({
 
             {!hostInfo || sessionMode !== "real" ? (
               <form onSubmit={(e) => void handleHostSubmit(e)} className="space-y-4">
-                <div className="grid grid-cols-2 gap-4">
-                  <div className="space-y-1.5">
-                    <Label htmlFor="host-port">Listening TCP Port</Label>
-                    <Input
-                      id="host-port"
-                      type="number"
-                      min={1024}
-                      max={65535}
-                      value={port}
-                      onChange={(e) => setPort(e.target.value)}
-                    />
+                {transport === "internet" ? (
+                  <div className="space-y-3">
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between">
+                        <Label htmlFor="host-relay-url">Relay Server URL (wss://)</Label>
+                        {onOpenSettings && (
+                          <button
+                            type="button"
+                            onClick={onOpenSettings}
+                            className="inline-flex items-center gap-1 font-mono text-[11px] text-primary-light hover:underline"
+                          >
+                            <Settings className="h-3 w-3" />
+                            Configure defaults
+                          </button>
+                        )}
+                      </div>
+                      <Input
+                        id="host-relay-url"
+                        placeholder="wss://swarmsec-relay.fly.dev"
+                        value={relayUrlInput}
+                        onChange={(e) => setRelayUrlInput(e.target.value)}
+                        autoComplete="off"
+                      />
+                    </div>
+                    <div className="space-y-1.5">
+                      <Label htmlFor="invite-ttl">Invite Expiry (min)</Label>
+                      <Input
+                        id="invite-ttl"
+                        type="number"
+                        min={1}
+                        max={240}
+                        value={ttl}
+                        onChange={(e) => setTtl(e.target.value)}
+                      />
+                    </div>
                   </div>
-                  <div className="space-y-1.5">
-                    <Label htmlFor="invite-ttl">Invite Expiry (min)</Label>
-                    <Input
-                      id="invite-ttl"
-                      type="number"
-                      min={1}
-                      max={240}
-                      value={ttl}
-                      onChange={(e) => setTtl(e.target.value)}
-                    />
+                ) : (
+                  <div className="grid grid-cols-2 gap-4">
+                    <div className="space-y-1.5">
+                      <Label htmlFor="host-port">Listening TCP Port</Label>
+                      <Input
+                        id="host-port"
+                        type="number"
+                        min={1024}
+                        max={65535}
+                        value={port}
+                        onChange={(e) => setPort(e.target.value)}
+                      />
+                    </div>
+                    <div className="space-y-1.5">
+                      <Label htmlFor="invite-ttl">Invite Expiry (min)</Label>
+                      <Input
+                        id="invite-ttl"
+                        type="number"
+                        min={1}
+                        max={240}
+                        value={ttl}
+                        onChange={(e) => setTtl(e.target.value)}
+                      />
+                    </div>
                   </div>
-                </div>
+                )}
 
                 <Button type="submit" variant="cyber" className="w-full" disabled={busy !== null}>
                   <Radio className="h-4 w-4" />
-                  {busy === "host" ? "Starting LAN Host..." : "Start LAN Host Session"}
+                  {busy === "host"
+                    ? transport === "internet"
+                      ? "Creating E2EE Internet Room..."
+                      : "Starting LAN Host..."
+                    : transport === "internet"
+                      ? "Start Internet Host Session"
+                      : "Start LAN Host Session"}
                 </Button>
               </form>
             ) : (
               <div className="space-y-4">
                 <div className="space-y-3 rounded-lg border border-primary/35 bg-background/80 p-4 font-mono text-xs">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-muted-foreground">HOST LAN ADDRESS</span>
-                    <button
-                      type="button"
-                      onClick={() => copyText(joinString, "addr")}
-                      className="inline-flex items-center gap-1 text-primary-light hover:underline"
-                    >
-                      {copiedKey === "addr" ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
-                      {copiedKey === "addr" ? "Copied" : "Copy"}
-                    </button>
-                  </div>
-                  <div className="text-sm font-bold text-foreground">{joinString}</div>
-                  {hostInfo.lanAddresses.length > 1 && (
-                    <div className="text-[11px] text-muted-foreground">
-                      Other interfaces:{" "}
-                      {hostInfo.lanAddresses
-                        .slice(1)
-                        .map((ip) => `${ip}:${hostInfo.port}`)
-                        .join(", ")}
-                    </div>
-                  )}
+                  {activeHostIsInternet ? (
+                    <>
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-muted-foreground">TRANSPORT SECURITY</span>
+                        <Badge variant="success">E2EE RELAY · HOST PINNED</Badge>
+                      </div>
+                      <div className="text-[11px] text-muted-foreground">
+                        Relay:{" "}
+                        <span className="text-foreground">{hostInfo.relayUrl ?? "configured"}</span>
+                      </div>
+                      <div className="text-[11px] text-muted-foreground">
+                        Room ID: <span className="text-foreground">{hostInfo.roomId}</span>
+                      </div>
 
-                  <div className="mt-2 flex items-center justify-between border-t border-border/60 pt-3">
-                    <span className="text-muted-foreground">INVITE TOKEN (SECRET + TLS PIN)</span>
-                    <button
-                      type="button"
-                      onClick={() => copyText(hostInfo.inviteCode, "invite")}
-                      className="inline-flex items-center gap-1 text-primary-light hover:underline"
-                    >
-                      {copiedKey === "invite" ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
-                      {copiedKey === "invite" ? "Copied" : "Copy"}
-                    </button>
-                  </div>
-                  <div className="break-all text-xs font-bold tracking-wide text-success">
-                    {inviteRevoked ? "REVOKED — Rotate to allow new joins" : hostInfo.inviteCode}
-                  </div>
-                  <div className="text-[11px] text-muted-foreground">
-                    TLS 1.3 Pin (SHA-256):{" "}
-                    <span className="text-foreground/85">{hostInfo.tlsFingerprint.slice(0, 23)}…</span>
-                  </div>
-                  <div className="text-[11px] text-muted-foreground">
-                    Expires: {formatDateTime(hostInfo.inviteExpiresAt)}
-                  </div>
+                      <div className="mt-2 flex items-center justify-between border-t border-border/60 pt-3">
+                        <span className="text-muted-foreground">
+                          SINGLE-PASTE INTERNET INVITE TOKEN
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => copyText(hostInfo.inviteCode, "invite")}
+                          className="inline-flex items-center gap-1 text-primary-light hover:underline"
+                        >
+                          {copiedKey === "invite" ? (
+                            <Check className="h-3.5 w-3.5" />
+                          ) : (
+                            <Copy className="h-3.5 w-3.5" />
+                          )}
+                          {copiedKey === "invite" ? "Copied" : "Copy"}
+                        </button>
+                      </div>
+                      <div className="break-all text-xs font-bold tracking-wide text-success">
+                        {inviteRevoked ? "REVOKED — Rotate to allow new joins" : hostInfo.inviteCode}
+                      </div>
+                      <div className="text-[11px] text-muted-foreground">
+                        Host Ed25519 Pin:{" "}
+                        <span className="text-foreground/85">
+                          {hostInfo.tlsFingerprint.slice(0, 23)}…
+                        </span>
+                      </div>
+                      <div className="text-[11px] text-muted-foreground">
+                        Expires: {formatDateTime(hostInfo.inviteExpiresAt)}
+                      </div>
+                    </>
+                  ) : (
+                    <>
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-muted-foreground">HOST LAN ADDRESS</span>
+                        <button
+                          type="button"
+                          onClick={() => copyText(joinString, "addr")}
+                          className="inline-flex items-center gap-1 text-primary-light hover:underline"
+                        >
+                          {copiedKey === "addr" ? (
+                            <Check className="h-3.5 w-3.5" />
+                          ) : (
+                            <Copy className="h-3.5 w-3.5" />
+                          )}
+                          {copiedKey === "addr" ? "Copied" : "Copy"}
+                        </button>
+                      </div>
+                      <div className="text-sm font-bold text-foreground">{joinString}</div>
+                      {hostInfo.lanAddresses.length > 1 && (
+                        <div className="text-[11px] text-muted-foreground">
+                          Other interfaces:{" "}
+                          {hostInfo.lanAddresses
+                            .slice(1)
+                            .map((ip) => `${ip}:${hostInfo.port}`)
+                            .join(", ")}
+                        </div>
+                      )}
+
+                      <div className="mt-2 flex items-center justify-between border-t border-border/60 pt-3">
+                        <span className="text-muted-foreground">INVITE TOKEN (SECRET + TLS PIN)</span>
+                        <button
+                          type="button"
+                          onClick={() => copyText(hostInfo.inviteCode, "invite")}
+                          className="inline-flex items-center gap-1 text-primary-light hover:underline"
+                        >
+                          {copiedKey === "invite" ? (
+                            <Check className="h-3.5 w-3.5" />
+                          ) : (
+                            <Copy className="h-3.5 w-3.5" />
+                          )}
+                          {copiedKey === "invite" ? "Copied" : "Copy"}
+                        </button>
+                      </div>
+                      <div className="break-all text-xs font-bold tracking-wide text-success">
+                        {inviteRevoked ? "REVOKED — Rotate to allow new joins" : hostInfo.inviteCode}
+                      </div>
+                      <div className="text-[11px] text-muted-foreground">
+                        TLS 1.3 Pin (SHA-256):{" "}
+                        <span className="text-foreground/85">
+                          {hostInfo.tlsFingerprint.slice(0, 23)}…
+                        </span>
+                      </div>
+                      <div className="text-[11px] text-muted-foreground">
+                        Expires: {formatDateTime(hostInfo.inviteExpiresAt)}
+                      </div>
+                    </>
+                  )}
                 </div>
 
                 <div className="flex flex-wrap gap-2">
@@ -289,13 +580,19 @@ export function StartJoinView({
                     size="sm"
                     onClick={() =>
                       copyText(
-                        `Host: ${joinString}\nInvite: ${hostInfo.inviteCode}`,
+                        activeHostIsInternet
+                          ? hostInfo.inviteCode
+                          : `Host: ${joinString}\nInvite: ${hostInfo.inviteCode}`,
                         "bundle"
                       )
                     }
                   >
-                    {copiedKey === "bundle" ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
-                    Copy Host + Invite
+                    {copiedKey === "bundle" ? (
+                      <Check className="h-3.5 w-3.5" />
+                    ) : (
+                      <Copy className="h-3.5 w-3.5" />
+                    )}
+                    {activeHostIsInternet ? "Copy Internet Invite" : "Copy Host + Invite"}
                   </Button>
                   <Button
                     variant="outline"
@@ -330,26 +627,38 @@ export function StartJoinView({
 
           <div className="mt-5 rounded-md border border-border/60 bg-background/50 p-3 text-xs text-muted-foreground">
             <p className="font-mono font-semibold text-foreground/90">
-              Firewall &amp; LAN Requirements
+              {transport === "internet"
+                ? "Host-Blind E2EE & NAT Traversal"
+                : "Firewall & LAN Requirements"}
             </p>
             <ul className="mt-1.5 list-disc space-y-1 pl-4">
-              <li>
-                Allow inbound TCP on port <code className="font-mono text-foreground">{port}</code>{" "}
-                on the host laptop (Windows Defender / macOS Firewall / UFW).
-              </li>
+              {transport === "internet" ? (
+                <>
+                  <li>
+                    Connects outbound via CA-verified{" "}
+                    <code className="font-mono text-foreground">wss://</code> — no router
+                    port-forwarding or VPN needed on any Wi-Fi.
+                  </li>
+                  <li>
+                    The relay sees only opaque AES-256-GCM ciphertext; invite secrets, STIX 2.1
+                    sightings, and SDP/ICE candidates are encrypted end-to-end.
+                  </li>
+                </>
+              ) : (
+                <li>
+                  Allow inbound TCP on port{" "}
+                  <code className="font-mono text-foreground">{port}</code> on the host laptop
+                  (Windows Defender / macOS Firewall / UFW).
+                </li>
+              )}
               <li>
                 Direct WebRTC mesh supports up to{" "}
                 <strong className="text-foreground">
                   {MAX_DIRECT_MESH_PEERS} total participants including the host
                 </strong>{" "}
                 (max 28 pairwise channels); sessions of 9–{MAX_SESSION_PEERS} total participants
-                including the host (or UDP-blocked laptops) automatically use the encrypted Host{" "}
-                <code className="font-mono text-foreground">wss://</code> Relay.
-              </li>
-              <li>
-                LAN signaling &amp; relay use TLS 1.3 with invite-pinned certificates; still do not
-                port-forward to the public internet without dedicated CA-signed{" "}
-                <code className="font-mono text-foreground">wss://</code> + STUN/TURN.
+                including the host (or strict-NAT/UDP-blocked laptops) automatically use the
+                encrypted <code className="font-mono text-foreground">wss://</code> Relay.
               </li>
             </ul>
           </div>
@@ -365,37 +674,87 @@ export function StartJoinView({
               <div>
                 <h3 className="font-mono text-base font-semibold">Join a Network</h3>
                 <p className="text-xs text-muted-foreground">
-                  Connect to a host laptop on your Wi-Fi/LAN using its address and invite code.
+                  {transport === "internet"
+                    ? "Paste a single Internet invite token to join from any Wi-Fi."
+                    : "Connect to a host laptop on your Wi-Fi/LAN using its address and invite code."}
                 </p>
               </div>
             </div>
 
             <form onSubmit={(e) => void handleJoinSubmit(e)} className="space-y-4">
+              {transport === "lan" && (
+                <div className="space-y-1.5">
+                  <Label htmlFor="join-address">Host LAN Address (IP:Port)</Label>
+                  <Input
+                    id="join-address"
+                    placeholder="192.168.1.42:9443"
+                    value={hostAddress}
+                    onChange={(e) => setHostAddress(e.target.value)}
+                    autoComplete="off"
+                  />
+                </div>
+              )}
+
               <div className="space-y-1.5">
-                <Label htmlFor="join-address">Host LAN Address (IP:Port)</Label>
+                <Label htmlFor="join-invite">
+                  {transport === "internet" ? "Internet Invite Token" : "Pinned Invite Token"}
+                </Label>
                 <Input
-                  id="join-address"
-                  placeholder="192.168.1.42:9443"
-                  value={hostAddress}
-                  onChange={(e) => setHostAddress(e.target.value)}
+                  id="join-invite"
+                  placeholder={
+                    transport === "internet"
+                      ? "SWARM-XXXX-XXXX-XXXX-XXXX.net.room-...<host-pin>"
+                      : "SWARM-XXXX-XXXX-XXXX-XXXX.<tls-pin>"
+                  }
+                  value={inviteInput}
+                  onChange={(e) => handleInviteChange(e.target.value)}
                   autoComplete="off"
                 />
               </div>
 
-              <div className="space-y-1.5">
-                <Label htmlFor="join-invite">Pinned Invite Token</Label>
-                <Input
-                  id="join-invite"
-                  placeholder="SWARM-XXXX-XXXX-XXXX-XXXX.<tls-pin>"
-                  value={inviteInput}
-                  onChange={(e) => setInviteInput(e.target.value)}
-                  autoComplete="off"
-                />
-              </div>
+              {transport === "internet" && parsedInternetInvite?.ok && (
+                <div className="space-y-1.5 rounded-md border border-info/35 bg-info/5 p-3 font-mono text-[11px]">
+                  <div className="font-semibold text-info">Parsed Internet Invite (Verify Before Joining)</div>
+                  <div className="text-muted-foreground">
+                    Room: <span className="text-foreground">{parsedInternetInvite.roomId}</span>
+                  </div>
+                  <div className="text-muted-foreground">
+                    Pinned Host Key:{" "}
+                    <span className="text-foreground">
+                      {parsedInternetInvite.hostKeyFingerprintHex.slice(0, 24).toUpperCase()}…
+                    </span>
+                  </div>
+                  <div className="text-muted-foreground">
+                    Target Relay:{" "}
+                    <span className="text-foreground">
+                      {effectiveJoinRelayUrl || "Not specified — enter below"}
+                    </span>
+                  </div>
+                </div>
+              )}
+
+              {transport === "internet" && (
+                <div className="space-y-1.5">
+                  <Label htmlFor="join-relay-override">
+                    Relay Server Override (optional — auto-filled from invite)
+                  </Label>
+                  <Input
+                    id="join-relay-override"
+                    placeholder={effectiveJoinRelayUrl || "wss://swarmsec-relay.fly.dev"}
+                    value={joinRelayOverride}
+                    onChange={(e) => setJoinRelayOverride(e.target.value)}
+                    autoComplete="off"
+                  />
+                </div>
+              )}
 
               <Button type="submit" variant="cyber" className="w-full" disabled={busy !== null}>
                 <LogIn className="h-4 w-4" />
-                {busy === "join" ? "Authenticating with Host..." : "Authenticate & Join LAN Mesh"}
+                {busy === "join"
+                  ? "Authenticating with Host..."
+                  : transport === "internet"
+                    ? "Authenticate & Join Internet Mesh"
+                    : "Authenticate & Join LAN Mesh"}
               </Button>
             </form>
           </div>
@@ -406,10 +765,11 @@ export function StartJoinView({
               Cryptographic Join Handshake
             </div>
             <p className="mt-1.5 leading-relaxed">
-              Joining verifies the host&apos;s X.509 certificate SHA-256 pin from the invite token
-              over TLS 1.3 before sending credentials, then signs a host challenge with your local
-              Ed25519 key. Only pseudonymous <code className="font-mono text-foreground">peer-*</code>{" "}
-              IDs appear in the mesh.
+              {transport === "internet"
+                ? "Joining verifies the host's pinned Ed25519 key and X25519 handshake signature BEFORE encrypting and sending the invite secret. The relay cannot read or forge messages."
+                : "Joining verifies the host's X.509 certificate SHA-256 pin from the invite token over TLS 1.3 before sending credentials, then signs a host challenge with your local Ed25519 key."}{" "}
+              Only pseudonymous <code className="font-mono text-foreground">peer-*</code> IDs appear
+              in the mesh.
             </p>
           </div>
         </Card>
@@ -422,11 +782,11 @@ export function StartJoinView({
             <FlaskConical className="mt-0.5 h-5 w-5 shrink-0 text-warning" />
             <div>
               <h3 className="font-mono text-sm font-semibold text-warning">
-                Offline Simulation Mode (Separate from Real LAN)
+                Offline Simulation Mode (Separate from Real Mesh)
               </h3>
               <p className="mt-0.5 text-xs text-muted-foreground">
                 For solo offline presentation practice only. Spawns explicitly labeled synthetic
-                peers locally with zero network traffic. Never mixed into real LAN sessions.
+                peers locally with zero network traffic. Never mixed into real sessions.
               </p>
             </div>
           </div>

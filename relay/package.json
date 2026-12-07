@@ -1,0 +1,22 @@
+{
+  "name": "swarmsec-relay",
+  "version": "0.1.0",
+  "description": "SwarmSec Host-Blind E2EE WebSocket Relay Server (zero-knowledge room router)",
+  "license": "MIT",
+  "type": "commonjs",
+  "main": "dist/index.js",
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "start": "node dist/index.js"
+  },
+  "dependencies": {
+    "canonicalize": "^2.0.0",
+    "ws": "^8.18.0",
+    "zod": "^3.24.4"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.0",
+    "@types/ws": "^8.18.1",
+    "typescript": "^5.8.3"
+  }
+}

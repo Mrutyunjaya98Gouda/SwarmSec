@@ -42,6 +42,7 @@ export class HybridLanTransportAdapter implements TransportAdapter {
   private readonly bridge: SwarmSecBridgeAPI;
   private readonly localPeerId: string;
   private readonly directConnectTimeoutMs: number;
+  private readonly getIceServers: () => RTCIceServer[];
   private hostPeerId: string | null = null;
   private knownPeers = new Map<string, SessionPeer>();
   private rtcPeers = new Map<string, PeerRtcEntry>();
@@ -53,11 +54,15 @@ export class HybridLanTransportAdapter implements TransportAdapter {
   constructor(
     bridge: SwarmSecBridgeAPI,
     localPeerId: string,
-    options: { directConnectTimeoutMs?: number } = {}
+    options: {
+      directConnectTimeoutMs?: number;
+      getIceServers?: () => RTCIceServer[];
+    } = {}
   ) {
     this.bridge = bridge;
     this.localPeerId = localPeerId;
     this.directConnectTimeoutMs = options.directConnectTimeoutMs ?? DIRECT_CONNECT_TIMEOUT_MS;
+    this.getIceServers = options.getIceServers ?? (() => []);
 
     this.unsubSignaling = this.bridge.onSignalingMessage((msg) => {
       void this.handleSignaling(msg);
@@ -243,8 +248,9 @@ export class HybridLanTransportAdapter implements TransportAdapter {
   }
 
   private createRtcEntry(remotePeerId: string): PeerRtcEntry {
-    // Pure LAN host ICE candidates (no external STUN/TURN)
-    const pc = new RTCPeerConnection({ iceServers: [] });
+    // Pure LAN mode supplies iceServers: []; Internet mode supplies configured STUN/TURN servers
+    const iceServers = this.getIceServers();
+    const pc = new RTCPeerConnection({ iceServers });
     const entry: PeerRtcEntry = {
       pc,
       dc: null,

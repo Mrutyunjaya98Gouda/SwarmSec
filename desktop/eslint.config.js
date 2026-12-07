@@ -4,10 +4,10 @@ import reactHooks from "eslint-plugin-react-hooks";
 import tseslint from "typescript-eslint";
 
 export default tseslint.config(
-  { ignores: ["desktop/dist", "desktop/dist-electron", "node_modules", "dashboard", "release"] },
+  { ignores: ["desktop/dist", "desktop/dist-electron", "relay/dist", "node_modules", "dashboard", "release"] },
   {
     extends: [js.configs.recommended, ...tseslint.configs.recommended],
-    files: ["desktop/**/*.{ts,tsx}"],
+    files: ["desktop/**/*.{ts,tsx}", "relay/src/**/*.ts"],
     languageOptions: {
       ecmaVersion: 2022,
       globals: {

@@ -3,8 +3,10 @@ import { render, screen, fireEvent, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi, afterEach } from "vitest";
 import App from "@renderer/App";
 import { PeerDetailDrawer } from "@renderer/components/PeerDetailDrawer";
+import { PrivacySettingsView } from "@renderer/components/PrivacySettingsView";
 import { StartJoinView } from "@renderer/components/StartJoinView";
 import { ThreatIntelConsole } from "@renderer/components/ThreatIntelConsole";
+import { formatInternetInviteToken, hexDigestToBase64Url } from "@shared/protocol";
 import { DEFAULT_TRUST_THRESHOLDS } from "@shared/trust";
 
 describe("SwarmSec Desktop UI components", () => {
@@ -151,5 +153,94 @@ describe("SwarmSec Desktop UI components", () => {
       expect(screen.getByText(/UNPROTECTED TEST KEYSTORE/i)).toBeInTheDocument();
     });
     expect(screen.getByText(/LAN WSS TLS 1\.3/i)).toBeInTheDocument();
+  });
+
+  it("auto-detects pasted Internet invite tokens, displays target relay host for review, and submits Internet join", async () => {
+    const onJoinSession = vi.fn().mockResolvedValue(undefined);
+    const onOpenConsole = vi.fn();
+
+    render(
+      <StartJoinView
+        connectionState="idle"
+        connectionDetail="Not connected"
+        sessionMode="real"
+        hostInfo={null}
+        defaultPort={9443}
+        defaultInviteTtlMinutes={30}
+        defaultTransport="lan"
+        defaultRelayUrl=""
+        onStartHost={vi.fn().mockResolvedValue(undefined)}
+        onRotateInvite={vi.fn().mockResolvedValue(undefined)}
+        onRevokeInvite={vi.fn().mockResolvedValue(undefined)}
+        onStopHost={vi.fn().mockResolvedValue(undefined)}
+        onJoinSession={onJoinSession}
+        onReconnect={vi.fn().mockResolvedValue(undefined)}
+        onStartSimulation={vi.fn()}
+        onStopSimulation={vi.fn().mockResolvedValue(undefined)}
+        onOpenConsole={onOpenConsole}
+      />
+    );
+
+    const token = formatInternetInviteToken({
+      secret: "SWARM-ABCD-EF23-GH45-JK67",
+      roomId: "room-0123456789abcdef0123456789abcdef",
+      hostKeyPinB64Url: hexDigestToBase64Url("1".repeat(64)),
+      relayUrl: "wss://relay.swarmsec.example",
+    });
+
+    const inviteInput = screen.getByLabelText(/Pinned Invite Token/i);
+    fireEvent.change(inviteInput, { target: { value: token } });
+
+    // Auto-switched to Internet mode and rendered relay verification preview
+    expect(screen.getByText(/Parsed Internet Invite/i)).toBeInTheDocument();
+    expect(screen.getByText("wss://relay.swarmsec.example")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /Authenticate & Join Internet Mesh/i }));
+    await waitFor(() => {
+      expect(onJoinSession).toHaveBeenCalledWith({
+        transport: "internet",
+        relayUrl: "wss://relay.swarmsec.example",
+        inviteCode: token,
+      });
+    });
+    expect(onOpenConsole).toHaveBeenCalled();
+  });
+
+  it("persists Internet relay URL and STUN toggle in PrivacySettingsView", async () => {
+    const onUpdateSettings = vi.fn().mockResolvedValue(undefined);
+
+    render(
+      <PrivacySettingsView
+        identity={null}
+        settings={{
+          defaultPort: 9443,
+          inviteTtlMinutes: 30,
+          retentionDays: 30,
+          thresholds: DEFAULT_TRUST_THRESHOLDS,
+          defaultTransport: "internet",
+          internetRelayUrl: "",
+          enableStun: true,
+          iceServers: [{ urls: "stun:stun.cloudflare.com:3478" }],
+        }}
+        dbStatus={null}
+        onUpdateSettings={onUpdateSettings}
+        onRotateIdentity={vi.fn().mockResolvedValue(undefined)}
+        onWipeLocalData={vi.fn().mockResolvedValue(undefined)}
+      />
+    );
+
+    const relayInput = screen.getByLabelText(/Default Internet Relay URL/i);
+    fireEvent.change(relayInput, { target: { value: "wss://relay.swarmsec.example" } });
+    fireEvent.click(screen.getByRole("checkbox")); // turn STUN OFF
+    fireEvent.click(screen.getByRole("button", { name: /Save Internet & NAT Settings/i }));
+
+    await waitFor(() => {
+      expect(onUpdateSettings).toHaveBeenCalledWith({
+        defaultTransport: "internet",
+        internetRelayUrl: "wss://relay.swarmsec.example",
+        enableStun: false,
+        iceServers: [{ urls: "stun:stun.cloudflare.com:3478" }],
+      });
+    });
   });
 });

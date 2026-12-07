@@ -26,6 +26,8 @@ export const MAX_FAILED_JOINS_PER_MINUTE = 5;
 
 const INVITE_SECRET_REGEX = /^SWARM-[A-Z0-9]{4}-[A-Z0-9]{4}-[A-Z0-9]{4}-[A-Z0-9]{4}$/;
 const BASE64URL_SHA256_REGEX = /^[A-Za-z0-9_-]{43}$/;
+const INTERNET_ROOM_ID_REGEX = /^room-[a-f0-9]{24,32}$/;
+const BASE64URL_GENERIC_REGEX = /^[A-Za-z0-9_-]{4,512}$/;
 
 export type ParsedInviteToken =
   | {
@@ -33,6 +35,18 @@ export type ParsedInviteToken =
       secret: string;
       pinB64Url: string;
       certFingerprintHex: string;
+      normalizedToken: string;
+    }
+  | { ok: false; error: string };
+
+export type ParsedInternetInviteToken =
+  | {
+      ok: true;
+      secret: string;
+      roomId: string;
+      hostKeyPinB64Url: string;
+      hostKeyFingerprintHex: string;
+      relayUrl?: string;
       normalizedToken: string;
     }
   | { ok: false; error: string };
@@ -54,8 +68,58 @@ function decodeBase64UrlToBytes(b64Url: string): Uint8Array | null {
   }
 }
 
+function encodeUtf8ToBase64Url(text: string): string {
+  const bytes = new TextEncoder().encode(text);
+  let base64: string;
+  if (typeof btoa === "function") {
+    let bin = "";
+    for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+    base64 = btoa(bin);
+  } else {
+    base64 = Buffer.from(bytes).toString("base64");
+  }
+  return base64.replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+
+function decodeBase64UrlToUtf8(b64Url: string): string | null {
+  if (!BASE64URL_GENERIC_REGEX.test(b64Url)) return null;
+  const padLen = (4 - (b64Url.length % 4)) % 4;
+  const standard = b64Url.replace(/-/g, "+").replace(/_/g, "/") + "=".repeat(padLen);
+  try {
+    if (typeof atob === "function") {
+      const bin = atob(standard);
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      return new TextDecoder().decode(bytes);
+    }
+    return Buffer.from(standard, "base64").toString("utf8");
+  } catch {
+    return null;
+  }
+}
+
+export function hexDigestToBase64Url(hexDigest: string): string {
+  const clean = hexDigest.trim().toLowerCase();
+  if (!/^[a-f0-9]{64}$/.test(clean)) {
+    throw new Error("Expected 64-char hex SHA-256 digest.");
+  }
+  const bytes = new Uint8Array(32);
+  for (let i = 0; i < 32; i++) {
+    bytes[i] = parseInt(clean.slice(i * 2, i * 2 + 2), 16);
+  }
+  let base64: string;
+  if (typeof btoa === "function") {
+    let bin = "";
+    for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+    base64 = btoa(bin);
+  } else {
+    base64 = Buffer.from(bytes).toString("base64");
+  }
+  return base64.replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+
 /**
- * Parse a pinned invite token of the form `SWARM-XXXX-XXXX-XXXX-XXXX.<43-char-base64url-sha256>`.
+ * Parse a pinned LAN invite token: `SWARM-XXXX-XXXX-XXXX-XXXX.<43-char-base64url-sha256>`.
  * Uppercases ONLY the invite secret prefix so the case-sensitive base64url TLS pin stays intact.
  */
 export function parseInviteToken(raw: string): ParsedInviteToken {
@@ -89,6 +153,123 @@ export function parseInviteToken(raw: string): ParsedInviteToken {
   };
 }
 
+/**
+ * Format an Internet Relay invite token:
+ * `SWARM-XXXX-XXXX-XXXX-XXXX.net.<roomId>.<43-char-host-ed25519-pin>[.<base64url-wss-relay-url>]`
+ */
+export function formatInternetInviteToken(params: {
+  secret: string;
+  roomId: string;
+  hostKeyPinB64Url: string;
+  relayUrl?: string;
+}): string {
+  const secret = params.secret.trim().toUpperCase();
+  const roomId = params.roomId.trim().toLowerCase();
+  const pin = params.hostKeyPinB64Url.trim();
+  if (!INVITE_SECRET_REGEX.test(secret)) {
+    throw new Error("Invalid invite secret format.");
+  }
+  if (!INTERNET_ROOM_ID_REGEX.test(roomId)) {
+    throw new Error("Invalid internet room ID format.");
+  }
+  if (!decodeBase64UrlToBytes(pin)) {
+    throw new Error("Invalid host public key SHA-256 pin.");
+  }
+  const base = `${secret}.net.${roomId}.${pin}`;
+  if (!params.relayUrl || !params.relayUrl.trim()) {
+    return base;
+  }
+  const trimmedRelay = params.relayUrl.trim().replace(/\/$/, "");
+  if (!/^wss:\/\//i.test(trimmedRelay)) {
+    throw new Error("Embedded relay URL must use encrypted wss://.");
+  }
+  return `${base}.${encodeUtf8ToBase64Url(trimmedRelay)}`;
+}
+
+/**
+ * Parse an Internet Relay invite token (4 or 5 dot-separated parts).
+ */
+export function parseInternetInviteToken(raw: string): ParsedInternetInviteToken {
+  const trimmed = raw.trim();
+  const parts = trimmed.split(".");
+  if (parts.length !== 4 && parts.length !== 5) {
+    return {
+      ok: false,
+      error:
+        "Internet invite must have format SWARM-XXXX-XXXX-XXXX-XXXX.net.<roomId>.<hostKeyPin>[.<relayUrl>].",
+    };
+  }
+  const secret = parts[0].trim().toUpperCase();
+  const marker = parts[1].trim().toLowerCase();
+  const roomId = parts[2].trim().toLowerCase();
+  const hostKeyPinB64Url = parts[3].trim();
+
+  if (!INVITE_SECRET_REGEX.test(secret)) {
+    return { ok: false, error: "Invalid invite secret format (expected SWARM-XXXX-XXXX-XXXX-XXXX)." };
+  }
+  if (marker !== "net") {
+    return { ok: false, error: "Invalid internet invite marker (expected '.net.')." };
+  }
+  if (!INTERNET_ROOM_ID_REGEX.test(roomId)) {
+    return { ok: false, error: "Invalid internet room ID in invite token." };
+  }
+  const digestBytes = decodeBase64UrlToBytes(hostKeyPinB64Url);
+  if (!digestBytes) {
+    return { ok: false, error: "Invalid or malformed Host Ed25519 key pin in invite token." };
+  }
+  let hostKeyFingerprintHex = "";
+  for (let i = 0; i < digestBytes.length; i++) {
+    hostKeyFingerprintHex += digestBytes[i].toString(16).padStart(2, "0");
+  }
+
+  let relayUrl: string | undefined;
+  if (parts.length === 5 && parts[4].trim().length > 0) {
+    const decoded = decodeBase64UrlToUtf8(parts[4].trim());
+    if (!decoded) {
+      return { ok: false, error: "Malformed embedded relay URL in invite token." };
+    }
+    let parsedUrl: URL;
+    try {
+      parsedUrl = new URL(decoded);
+    } catch {
+      return { ok: false, error: "Embedded relay URL in invite token is not a valid URL." };
+    }
+    if (parsedUrl.protocol !== "wss:" || !parsedUrl.hostname) {
+      return {
+        ok: false,
+        error: "Embedded relay URL must use encrypted wss:// (plaintext ws:// is forbidden).",
+      };
+    }
+    relayUrl = parsedUrl.toString().replace(/\/$/, "");
+  }
+
+  return {
+    ok: true,
+    secret,
+    roomId,
+    hostKeyPinB64Url,
+    hostKeyFingerprintHex,
+    ...(relayUrl ? { relayUrl } : {}),
+    normalizedToken:
+      parts.length === 5 && parts[4].trim().length > 0
+        ? `${secret}.net.${roomId}.${hostKeyPinB64Url}.${parts[4].trim()}`
+        : `${secret}.net.${roomId}.${hostKeyPinB64Url}`,
+  };
+}
+
+export function detectInviteKind(raw: string): "internet" | "lan" | "unknown" {
+  const trimmed = raw.trim();
+  if (!trimmed) return "unknown";
+  const parts = trimmed.split(".");
+  if ((parts.length === 4 || parts.length === 5) && parts[1]?.trim().toLowerCase() === "net") {
+    return "internet";
+  }
+  if (parts.length === 2 && INVITE_SECRET_REGEX.test(parts[0].trim().toUpperCase())) {
+    return "lan";
+  }
+  return "unknown";
+}
+
 export const PeerRoleSchema = z.enum(["host", "peer"]);
 export type PeerRole = z.infer<typeof PeerRoleSchema>;
 
@@ -111,11 +292,11 @@ export const SignalingMessageSchema = z.discriminatedUnion("type", [
     hostPeerId: z.string().regex(/^peer-[a-f0-9]{12}$/),
     hostPublicKeyB64: z.string().min(32).max(128),
   }),
-  // Joiner -> Host: invite token (secret + TLS pin) + Ed25519 signature over canonical(nonce, sessionId, peerId)
+  // Joiner -> Host: invite token (secret + pin) + Ed25519 signature over canonical(nonce, sessionId, peerId)
   z.object({
     v: z.literal(PROTOCOL_VERSION),
     type: z.literal("auth_response"),
-    inviteCode: z.string().min(8).max(160),
+    inviteCode: z.string().min(8).max(512),
     peerId: z.string().regex(/^peer-[a-f0-9]{12}$/),
     publicKeyB64: z.string().min(32).max(128),
     nonceSignature: z.string().min(64).max(256),
@@ -139,6 +320,7 @@ export const SignalingMessageSchema = z.discriminatedUnion("type", [
       "REVOKED_INVITE",
       "INVALID_SIGNATURE",
       "TLS_PIN_MISMATCH",
+      "HOST_KEY_PIN_MISMATCH",
       "DUPLICATE_PEER",
       "RATE_LIMITED",
       "SESSION_FULL",

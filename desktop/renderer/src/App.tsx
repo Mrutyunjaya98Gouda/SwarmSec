@@ -2,8 +2,11 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AlertTriangle, KeyRound, ShieldOff } from "lucide-react";
 import type {
   AppSettings,
+  ConnectionTransport,
   DatabaseStatus,
   HostSessionInfo,
+  JoinSessionParams,
+  StartHostParams,
   StoredThreatRecord,
   TransportAdapter,
 } from "@shared/events";
@@ -34,6 +37,13 @@ const FALLBACK_SETTINGS: AppSettings = {
   inviteTtlMinutes: 30,
   retentionDays: 30,
   thresholds: { ...DEFAULT_TRUST_THRESHOLDS },
+  defaultTransport: "internet",
+  internetRelayUrl: "",
+  enableStun: true,
+  iceServers: [
+    { urls: "stun:stun.cloudflare.com:3478" },
+    { urls: "stun:stun.l.google.com:19302" },
+  ],
 };
 
 export default function App() {
@@ -49,6 +59,19 @@ export default function App() {
 
   const adapterRef = useRef<TransportAdapter | null>(null);
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const settingsRef = useRef<AppSettings>(FALLBACK_SETTINGS);
+  const activeTransportRef = useRef<ConnectionTransport>("lan");
+
+  const getActiveIceServers = useCallback((): RTCIceServer[] => {
+    if (activeTransportRef.current !== "internet") return [];
+    const cfg = settingsRef.current;
+    if (!cfg.enableStun) return [];
+    return cfg.iceServers.map((s) => ({
+      urls: s.urls,
+      ...(s.username ? { username: s.username } : {}),
+      ...(s.credential ? { credential: s.credential } : {}),
+    }));
+  }, []);
 
   const showToast = useCallback((text: string) => {
     setBannerToast(text);
@@ -121,11 +144,20 @@ export default function App() {
       ]);
       if (cancelled) return;
       setIdentity(id);
-      setSettings(cfg);
+      const mergedCfg: AppSettings = {
+        ...FALLBACK_SETTINGS,
+        ...cfg,
+        thresholds: { ...FALLBACK_SETTINGS.thresholds, ...(cfg.thresholds ?? {}) },
+        iceServers: Array.isArray(cfg.iceServers) ? cfg.iceServers : FALLBACK_SETTINGS.iceServers,
+      };
+      settingsRef.current = mergedCfg;
+      setSettings(mergedCfg);
       setDbStatus(status);
       setStoredMessages(msgs);
 
-      const realAdapter = new HybridLanTransportAdapter(bridge, id.peerId);
+      const realAdapter = new HybridLanTransportAdapter(bridge, id.peerId, {
+        getIceServers: getActiveIceServers,
+      });
       attachAdapter(realAdapter, id.peerId);
     })();
 
@@ -133,24 +165,32 @@ export default function App() {
       cancelled = true;
       void adapterRef.current?.disconnect();
     };
-  }, [attachAdapter]);
+  }, [attachAdapter, getActiveIceServers]);
 
   const ensureRealAdapter = useCallback(() => {
     const bridge = window.swarmsec;
     if (!bridge || !identity) return;
     if (!adapterRef.current || adapterRef.current.mode !== "real") {
-      const realAdapter = new HybridLanTransportAdapter(bridge, identity.peerId);
+      const realAdapter = new HybridLanTransportAdapter(bridge, identity.peerId, {
+        getIceServers: getActiveIceServers,
+      });
       attachAdapter(realAdapter, identity.peerId);
     }
-  }, [attachAdapter, identity]);
+  }, [attachAdapter, getActiveIceServers, identity]);
 
-  const handleStartHost = async (port: number, inviteTtlMinutes: number) => {
+  const handleStartHost = async (params: StartHostParams) => {
     const bridge = window.swarmsec;
     if (!bridge) throw new Error("Electron preload bridge unavailable.");
+    const chosenTransport: ConnectionTransport = params.transport ?? "lan";
+    activeTransportRef.current = chosenTransport;
     ensureRealAdapter();
-    const info = await bridge.startHost({ port, inviteTtlMinutes });
+    const info = await bridge.startHost({ ...params, transport: chosenTransport });
     setHostInfo(info);
-    showToast(`Encrypted WSS Host started on port ${info.port}`);
+    showToast(
+      info.transport === "internet"
+        ? `Host-Blind E2EE Internet Host active via ${info.relayUrl ?? "relay"}`
+        : `Encrypted WSS LAN Host started on port ${info.port}`
+    );
   };
 
   const handleRotateInvite = async (inviteTtlMinutes: number) => {
@@ -158,7 +198,7 @@ export default function App() {
     if (!bridge) return;
     const updated = await bridge.rotateInvite({ inviteTtlMinutes });
     setHostInfo((prev) => (prev ? { ...prev, ...updated } : prev));
-    showToast("Session invite rotated (TLS pin preserved for active peers).");
+    showToast("Session invite rotated (active peers remain connected).");
   };
 
   const handleRevokeInvite = async () => {
@@ -176,13 +216,19 @@ export default function App() {
     showToast("Host session stopped.");
   };
 
-  const handleJoinSession = async (hostAddress: string, inviteCode: string) => {
+  const handleJoinSession = async (params: JoinSessionParams) => {
     const bridge = window.swarmsec;
     if (!bridge) throw new Error("Electron preload bridge unavailable.");
+    const chosenTransport: ConnectionTransport = params.transport ?? "lan";
+    activeTransportRef.current = chosenTransport;
     ensureRealAdapter();
     setHostInfo(null);
-    await bridge.joinSession({ hostAddress, inviteCode });
-    showToast("Authenticated via pinned TLS 1.3 & joined LAN mesh.");
+    await bridge.joinSession({ ...params, transport: chosenTransport });
+    showToast(
+      chosenTransport === "internet"
+        ? "Authenticated via Host-Blind E2EE relay & joined network."
+        : "Authenticated via pinned TLS 1.3 & joined LAN mesh."
+    );
   };
 
   const handleLeaveSession = async () => {
@@ -255,6 +301,7 @@ export default function App() {
     const bridge = window.swarmsec;
     if (!bridge) return;
     const next = await bridge.updateSettings(patch);
+    settingsRef.current = next;
     setSettings(next);
   };
 
@@ -378,6 +425,8 @@ export default function App() {
             hostInfo={hostInfo}
             defaultPort={settings.defaultPort}
             defaultInviteTtlMinutes={settings.inviteTtlMinutes}
+            defaultTransport={settings.defaultTransport}
+            defaultRelayUrl={settings.internetRelayUrl}
             onStartHost={handleStartHost}
             onRotateInvite={handleRotateInvite}
             onRevokeInvite={handleRevokeInvite}
@@ -387,6 +436,7 @@ export default function App() {
             onStartSimulation={handleStartSimulation}
             onStopSimulation={handleStopSimulation}
             onOpenConsole={() => setActiveTab("console")}
+            onOpenSettings={() => setActiveTab("privacy")}
           />
         )}
 

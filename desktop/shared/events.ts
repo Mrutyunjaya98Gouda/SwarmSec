@@ -27,6 +27,13 @@ export type ConnectionState =
 export type TopologyMode = "none" | "direct" | "hybrid" | "relay";
 export type LinkMode = "direct" | "relayed";
 export type SessionMode = "real" | "simulation";
+export type ConnectionTransport = "internet" | "lan";
+
+export interface IceServerConfig {
+  urls: string | string[];
+  username?: string;
+  credential?: string;
+}
 
 export interface PeerLink {
   id: string;
@@ -57,18 +64,30 @@ export interface ActivityEvent {
 }
 
 export interface HostSessionInfo {
+  transport: ConnectionTransport;
   sessionId: string;
   port: number;
   lanAddresses: string[];
+  roomId?: string;
+  relayUrl?: string;
   inviteCode: string;
   inviteExpiresAt: string;
   hostPeerId: string;
   tlsFingerprint: string;
-  transportSecurity: "wss-tls-pinned";
+  transportSecurity: "wss-tls-pinned" | "wss-relay-e2ee";
+}
+
+export interface StartHostParams {
+  transport?: ConnectionTransport;
+  port?: number;
+  relayUrl?: string;
+  inviteTtlMinutes: number;
 }
 
 export interface JoinSessionParams {
-  hostAddress: string;
+  transport?: ConnectionTransport;
+  hostAddress?: string;
+  relayUrl?: string;
   inviteCode: string;
 }
 
@@ -77,6 +96,10 @@ export interface AppSettings {
   inviteTtlMinutes: number;
   retentionDays: number;
   thresholds: TrustThresholds;
+  defaultTransport: ConnectionTransport;
+  internetRelayUrl: string;
+  enableStun: boolean;
+  iceServers: IceServerConfig[];
 }
 
 export interface StoredThreatRecord {
@@ -125,8 +148,8 @@ export interface SwarmSecBridgeAPI {
   listStoredMessages(): Promise<StoredThreatRecord[]>;
   wipeLocalData(options: { rotateKeys?: boolean }): Promise<DatabaseStatus>;
 
-  // Host & Join LAN session controls
-  startHost(options: { port: number; inviteTtlMinutes: number }): Promise<HostSessionInfo>;
+  // Host & Join session controls (Internet Relay + Local LAN)
+  startHost(options: StartHostParams): Promise<HostSessionInfo>;
   rotateInvite(options: { inviteTtlMinutes: number }): Promise<{ inviteCode: string; inviteExpiresAt: string }>;
   revokeInvite(): Promise<{ revoked: true }>;
   stopHost(): Promise<void>;

@@ -49,6 +49,7 @@ data/
 node_modules/
 desktop/dist/
 desktop/dist-electron/
+relay/dist/
 release/
 *.tgz
 coverage/

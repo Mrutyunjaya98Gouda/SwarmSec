@@ -374,4 +374,90 @@ describe("HybridLanTransportAdapter: Direct WebRTC & Encrypted WSS Relay Fallbac
     await hostAdapter.disconnect();
     await joinerAdapter.disconnect();
   });
+
+  it("passes configured STUN/TURN iceServers to RTCPeerConnection in Internet mode while keeping [] in LAN mode", async () => {
+    const observedConfigs: RTCConfiguration[] = [];
+    const BaseRtc = makeFakeRtcClass(true);
+    class RecordingRtc extends (BaseRtc as unknown as new (cfg?: RTCConfiguration) => RTCPeerConnection) {
+      constructor(cfg?: RTCConfiguration) {
+        super(cfg);
+        observedConfigs.push(cfg ?? {});
+      }
+    }
+    globalThis.RTCPeerConnection = RecordingRtc as unknown as typeof RTCPeerConnection;
+
+    const listeners = new Set<(m: SignalingMessage) => void>();
+    const localId = "peer-aaaaaaaaaaaa";
+    const remoteId = "peer-bbbbbbbbbbbb";
+
+    const lanAdapter = new HybridLanTransportAdapter(
+      makeMiniBridge(listeners, () => {}) as never,
+      localId
+    );
+    listeners.forEach((cb) =>
+      cb({
+        v: PROTOCOL_VERSION,
+        type: "auth_ok",
+        sessionId: "sess-lan",
+        hostPeerId: localId,
+        peers: [
+          {
+            peerId: localId,
+            publicKeyB64: "A".repeat(44),
+            role: "host",
+            joinedAt: new Date().toISOString(),
+            lastSeenAt: new Date().toISOString(),
+          },
+          {
+            peerId: remoteId,
+            publicKeyB64: "B".repeat(44),
+            role: "peer",
+            joinedAt: new Date().toISOString(),
+            lastSeenAt: new Date().toISOString(),
+          },
+        ],
+        maxDirectMeshPeers: MAX_DIRECT_MESH_PEERS,
+      })
+    );
+    await new Promise((r) => setTimeout(r, 20));
+    expect(observedConfigs[0]?.iceServers).toEqual([]);
+    await lanAdapter.disconnect();
+
+    observedConfigs.length = 0;
+    const netListeners = new Set<(m: SignalingMessage) => void>();
+    const stunList: RTCIceServer[] = [{ urls: "stun:stun.cloudflare.com:3478" }];
+    const netAdapter = new HybridLanTransportAdapter(
+      makeMiniBridge(netListeners, () => {}) as never,
+      localId,
+      { getIceServers: () => stunList }
+    );
+    netListeners.forEach((cb) =>
+      cb({
+        v: PROTOCOL_VERSION,
+        type: "auth_ok",
+        sessionId: "sess-net",
+        hostPeerId: localId,
+        peers: [
+          {
+            peerId: localId,
+            publicKeyB64: "A".repeat(44),
+            role: "host",
+            joinedAt: new Date().toISOString(),
+            lastSeenAt: new Date().toISOString(),
+          },
+          {
+            peerId: remoteId,
+            publicKeyB64: "B".repeat(44),
+            role: "peer",
+            joinedAt: new Date().toISOString(),
+            lastSeenAt: new Date().toISOString(),
+          },
+        ],
+        maxDirectMeshPeers: MAX_DIRECT_MESH_PEERS,
+      })
+    );
+    await new Promise((r) => setTimeout(r, 20));
+    expect(observedConfigs[0]?.iceServers).toEqual(stunList);
+    await netAdapter.disconnect();
+  });
 });

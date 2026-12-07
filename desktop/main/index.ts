@@ -28,7 +28,7 @@ function applyStrictCsp(): void {
   const isDev = Boolean(process.env.SWARMSEC_DEV_URL);
   const csp = isDev
     ? "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' data: blob:; connect-src 'self' ws: wss: http://localhost:5179;"
-    : "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' data: blob:; connect-src 'self' ws: wss:;";
+    : "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' data: blob:; connect-src 'self' wss:;";
 
   session.defaultSession.webRequest.onHeadersReceived((details, callback) => {
     callback({

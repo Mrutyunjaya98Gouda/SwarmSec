@@ -68,7 +68,30 @@ function wrapPem(label: string, der: Buffer): string {
   return `-----BEGIN ${label}-----\n${lines.join("\n")}\n-----END ${label}-----\n`;
 }
 
-export function generateEphemeralTlsIdentity(commonName = "swarmsec-lan-host"): EphemeralTlsIdentity {
+function encodeSanExtension(sanDns: string[], sanIps: string[]): Buffer {
+  const generalNames: Buffer[] = [];
+  for (const dns of sanDns) {
+    // dNSName [2] IMPLICIT IA5String
+    generalNames.push(derTlv(0x82, Buffer.from(dns, "ascii")));
+  }
+  for (const ip of sanIps) {
+    const octets = ip.split(".").map((n) => Number(n));
+    if (octets.length === 4 && octets.every((n) => Number.isInteger(n) && n >= 0 && n <= 255)) {
+      // iPAddress [7] IMPLICIT OCTET STRING
+      generalNames.push(derTlv(0x87, Buffer.from(octets)));
+    }
+  }
+  const sanValue = derSequence(...generalNames);
+  // OID 2.5.29.17 = subjectAltName (55 1d 11)
+  const ext = derSequence(derOid([0x55, 0x1d, 0x11]), derTlv(0x04, sanValue));
+  // extensions [3] EXPLICIT SEQUENCE OF Extension
+  return derTlv(0xa3, derSequence(ext));
+}
+
+export function generateEphemeralTlsIdentity(
+  commonName = "swarmsec-lan-host",
+  options?: { sanDns?: string[]; sanIps?: string[] }
+): EphemeralTlsIdentity {
   const { privateKey, publicKey } = crypto.generateKeyPairSync("ed25519");
   const spki = publicKey.export({ type: "spki", format: "der" });
 
@@ -83,8 +106,15 @@ export function generateEphemeralTlsIdentity(commonName = "swarmsec-lan-host"): 
   const serial = derInteger(crypto.randomBytes(16));
   const versionV3 = derTlv(0xa0, derInteger(Buffer.from([0x02])));
 
+  const hasSan =
+    (options?.sanDns && options.sanDns.length > 0) ||
+    (options?.sanIps && options.sanIps.length > 0);
+  const extensions = hasSan
+    ? [encodeSanExtension(options?.sanDns ?? [], options?.sanIps ?? [])]
+    : [];
+
   // RFC 8410 / X.509v3 TBSCertificate for pure Ed25519
-  const tbs = derSequence(versionV3, serial, ed25519AlgId, name, validity, name, spki);
+  const tbs = derSequence(versionV3, serial, ed25519AlgId, name, validity, name, spki, ...extensions);
   const signature = crypto.sign(null, tbs, privateKey);
   const certDer = derSequence(tbs, ed25519AlgId, derBitString(signature));
 
