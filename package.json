@@ -22,6 +22,7 @@
     "build": "npm run build:main && npm run build:renderer",
     "relay:build": "tsc -p relay/tsconfig.json",
     "relay:start": "node relay/dist/index.js",
+    "setup": "node bin/setup.cjs",
     "start": "npm run build && node bin/swarmsec.cjs",
     "start:built": "node bin/swarmsec.cjs",
     "typecheck": "tsc -p desktop/tsconfig.json --noEmit && tsc -p desktop/tsconfig.main.json --noEmit && tsc -p relay/tsconfig.json --noEmit",
