@@ -19,10 +19,11 @@ import type {
   LinkMode,
   StoredThreatRecord,
 } from "../shared/events";
+import type { LocalRegistrarRecord, PeerRegistrarStatus } from "../shared/registrar";
 import type { SignedThreatMessage } from "../shared/reports";
 import { DEFAULT_TRUST_THRESHOLDS } from "../shared/trust";
 
-const CURRENT_SCHEMA_VERSION = 2;
+const CURRENT_SCHEMA_VERSION = 3;
 
 export const DEFAULT_STUN_SERVERS: IceServerConfig[] = [
   { urls: "stun:stun.cloudflare.com:3478" },
@@ -35,9 +36,11 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   retentionDays: 30,
   thresholds: { ...DEFAULT_TRUST_THRESHOLDS },
   defaultTransport: "internet",
-  internetRelayUrl: process.env.SWARMSEC_RELAY_URL ?? "",
+  internetRelayUrl: process.env.SWARMSEC_RELAY_URL ?? "wss://swarmsec.onrender.com",
   enableStun: true,
   iceServers: DEFAULT_STUN_SERVERS.map((s) => ({ ...s })),
+  registrarUrl: process.env.SWARMSEC_REGISTRAR_URL ?? "",
+  requireRegistrarCredential: false,
 };
 
 let sqlPromise: Promise<SqlJsStatic> | null = null;
@@ -146,6 +149,21 @@ const MIGRATIONS: { version: number; sql: string }[] = [
 
       CREATE INDEX IF NOT EXISTS idx_threat_messages_received
         ON threat_messages (received_at);
+    `,
+  },
+  {
+    version: 3,
+    sql: `
+      ALTER TABLE threat_messages ADD COLUMN registrar_status TEXT NOT NULL DEFAULT 'unregistered';
+
+      CREATE TABLE IF NOT EXISTS registrar_credentials (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        registrar_url TEXT NOT NULL,
+        credential_id TEXT NOT NULL,
+        pseudonym_public_key TEXT NOT NULL,
+        record_json TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
     `,
   },
 ];
@@ -259,7 +277,8 @@ export class SwarmSecDatabase {
   public saveMessage(
     message: SignedThreatMessage,
     signatureValid: boolean,
-    transportMode: LinkMode | "local" | "simulation"
+    transportMode: LinkMode | "local" | "simulation",
+    registrarStatus: PeerRegistrarStatus = "unregistered"
   ): StoredThreatRecord {
     const receivedAt = new Date().toISOString();
     const targetRef = extractTargetRef(message);
@@ -269,8 +288,8 @@ export class SwarmSecDatabase {
       `INSERT OR IGNORE INTO threat_messages (
         message_id, stix_type, stix_id, sender_cred_id, target_ref,
         payload_timestamp, valid_until, received_at,
-        signature_valid, transport_mode, message_json
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);`,
+        signature_valid, transport_mode, registrar_status, message_json
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);`,
       [
         message.envelope.message_id,
         message.payload.type,
@@ -282,6 +301,7 @@ export class SwarmSecDatabase {
         receivedAt,
         signatureValid ? 1 : 0,
         transportMode,
+        registrarStatus,
         JSON.stringify(message),
       ]
     );
@@ -292,13 +312,14 @@ export class SwarmSecDatabase {
       signatureValid,
       receivedAt,
       transportMode,
+      registrarStatus,
     };
   }
 
   public listMessages(): StoredThreatRecord[] {
     const out: StoredThreatRecord[] = [];
     const stmt = this.db.prepare(
-      `SELECT message_json, signature_valid, received_at, transport_mode
+      `SELECT message_json, signature_valid, received_at, transport_mode, registrar_status
        FROM threat_messages
        ORDER BY payload_timestamp ASC;`
     );
@@ -310,6 +331,7 @@ export class SwarmSecDatabase {
           signatureValid: Number(row[1]) === 1,
           receivedAt: String(row[2]),
           transportMode: String(row[3]) as StoredThreatRecord["transportMode"],
+          registrarStatus: (String(row[4] ?? "unregistered") as PeerRegistrarStatus),
         });
       } catch {
         // skip malformed row defensively
@@ -317,6 +339,43 @@ export class SwarmSecDatabase {
     }
     stmt.free();
     return out;
+  }
+
+  public getRegistrarRecord(): LocalRegistrarRecord | null {
+    const stmt = this.db.prepare(
+      "SELECT record_json FROM registrar_credentials WHERE id = 1;"
+    );
+    let record: LocalRegistrarRecord | null = null;
+    if (stmt.step()) {
+      try {
+        record = JSON.parse(String(stmt.get()[0])) as LocalRegistrarRecord;
+      } catch {
+        record = null;
+      }
+    }
+    stmt.free();
+    return record;
+  }
+
+  public saveRegistrarRecord(record: LocalRegistrarRecord): void {
+    this.db.run(
+      `INSERT OR REPLACE INTO registrar_credentials (
+        id, registrar_url, credential_id, pseudonym_public_key, record_json, updated_at
+      ) VALUES (1, ?, ?, ?, ?, ?);`,
+      [
+        record.registrarUrl,
+        record.credential.credential_id,
+        record.credential.pseudonym_public_key,
+        JSON.stringify(record),
+        record.lastCheckedAt,
+      ]
+    );
+    this.persist();
+  }
+
+  public clearRegistrarRecord(): void {
+    this.db.run("DELETE FROM registrar_credentials;");
+    this.persist();
   }
 
   public getSettings(): AppSettings {
@@ -390,6 +449,7 @@ export class SwarmSecDatabase {
   public wipeAllData(): DatabaseStatus {
     this.db.run("DELETE FROM threat_messages;");
     this.db.run("DELETE FROM local_sequences;");
+    this.db.run("DELETE FROM registrar_credentials;");
     this.persist();
     return this.getStatus();
   }

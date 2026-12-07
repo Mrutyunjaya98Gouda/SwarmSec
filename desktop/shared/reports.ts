@@ -287,6 +287,7 @@ export const SignableEnvelopeSchema = z.object({
   timestamp: IsoTimestampSchema,
   message_id: z.string().min(4).max(100),
   payload_hash: z.string().regex(/^[a-f0-9]{64}$/i),
+  registrar_credential_id: z.string().min(4).max(128).optional(),
 });
 export type SignableEnvelope = z.infer<typeof SignableEnvelopeSchema>;
 

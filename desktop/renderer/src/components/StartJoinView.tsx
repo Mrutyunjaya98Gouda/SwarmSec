@@ -15,6 +15,7 @@ import {
   RotateCw,
   Lock,
   Settings,
+  Building2,
 } from "lucide-react";
 import type {
   ConnectionState,
@@ -24,6 +25,7 @@ import type {
   SessionMode,
   StartHostParams,
 } from "@shared/events";
+import type { LocalRegistrarRecord } from "@shared/registrar";
 import {
   detectInviteKind,
   MAX_DIRECT_MESH_PEERS,
@@ -42,6 +44,8 @@ interface StartJoinViewProps {
   defaultInviteTtlMinutes: number;
   defaultTransport?: ConnectionTransport;
   defaultRelayUrl?: string;
+  registrarRecord?: LocalRegistrarRecord | null;
+  requireRegistrarCredential?: boolean;
   onStartHost: (params: StartHostParams) => Promise<void>;
   onRotateInvite: (inviteTtlMinutes: number) => Promise<void>;
   onRevokeInvite: () => Promise<void>;
@@ -63,6 +67,8 @@ export function StartJoinView({
   defaultInviteTtlMinutes,
   defaultTransport = "lan",
   defaultRelayUrl = "",
+  registrarRecord = null,
+  requireRegistrarCredential = false,
   onStartHost,
   onRotateInvite,
   onRevokeInvite,
@@ -282,6 +288,51 @@ export function StartJoinView({
         )}
       </div>
 
+      {/* Registrar Identity Plane Status Strip */}
+      {onOpenSettings && (
+        <div
+          className={`flex flex-wrap items-center justify-between gap-3 rounded-lg border px-4 py-2.5 text-xs ${
+            registrarRecord &&
+            registrarRecord.resolvedStatus === "active" &&
+            registrarRecord.keyMatchesLocalIdentity
+              ? "border-success/35 bg-success/5"
+              : requireRegistrarCredential
+                ? "border-destructive/50 bg-destructive/10"
+                : "border-border/70 bg-card/50"
+          }`}
+        >
+          <div className="flex items-center gap-2 font-mono">
+            <Building2 className="h-4 w-4 text-primary-light" />
+            {registrarRecord &&
+            registrarRecord.resolvedStatus === "active" &&
+            registrarRecord.keyMatchesLocalIdentity ? (
+              <span>
+                <strong className="text-success">Registrar Verified (2-of-3 Ed25519)</strong> ·
+                Credential {registrarRecord.credential.credential_id.slice(0, 8)}… · Log #
+                {registrarRecord.logEntry.index}
+              </span>
+            ) : registrarRecord ? (
+              <span className="text-destructive">
+                Registrar credential status:{" "}
+                {!registrarRecord.keyMatchesLocalIdentity
+                  ? "identity rotated — re-registration required"
+                  : registrarRecord.resolvedStatus.toUpperCase()}
+              </span>
+            ) : (
+              <span className={requireRegistrarCredential ? "text-destructive" : "text-muted-foreground"}>
+                {requireRegistrarCredential
+                  ? "Strict Registrar mode is ON — register your organization before joining/hosting strict sessions."
+                  : "Optional: Register your organization with the Python Registrar for 2-of-3 verified peer credentials."}
+              </span>
+            )}
+          </div>
+          <Button variant="outline" size="sm" onClick={onOpenSettings}>
+            <Building2 className="h-3.5 w-3.5" />
+            {registrarRecord ? "Manage Registration" : "Register Organization"}
+          </Button>
+        </div>
+      )}
+
       {/* Transport Mode Switcher */}
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border/70 bg-card/60 p-3">
         <div className="flex flex-wrap items-center gap-2" role="tablist" aria-label="Network transport mode">
@@ -412,7 +463,7 @@ export function StartJoinView({
                       </div>
                       <Input
                         id="host-relay-url"
-                        placeholder="wss://swarmsec-relay.fly.dev"
+                        placeholder="wss://swarmsec.onrender.com"
                         value={relayUrlInput}
                         onChange={(e) => setRelayUrlInput(e.target.value)}
                         autoComplete="off"
@@ -740,7 +791,7 @@ export function StartJoinView({
                   </Label>
                   <Input
                     id="join-relay-override"
-                    placeholder={effectiveJoinRelayUrl || "wss://swarmsec-relay.fly.dev"}
+                    placeholder={effectiveJoinRelayUrl || "wss://swarmsec.onrender.com"}
                     value={joinRelayOverride}
                     onChange={(e) => setJoinRelayOverride(e.target.value)}
                     autoComplete="off"

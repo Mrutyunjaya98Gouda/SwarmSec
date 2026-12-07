@@ -13,6 +13,7 @@ import {
   Search,
 } from "lucide-react";
 import type { StoredThreatRecord } from "@shared/events";
+import type { PeerRegistrarStatus } from "@shared/registrar";
 import {
   normalizeIndicator,
   type CreateOpinionInput,
@@ -82,6 +83,16 @@ export function ThreatIntelConsole({
       ),
     [storedMessages, thresholds]
   );
+
+  const registrarStatusByIndicatorId = useMemo(() => {
+    const map = new Map<string, PeerRegistrarStatus>();
+    for (const rec of storedMessages) {
+      if (rec.message.payload.type === "indicator" && rec.registrarStatus) {
+        map.set(rec.message.payload.id, rec.registrarStatus);
+      }
+    }
+    return map;
+  }, [storedMessages]);
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -361,6 +372,7 @@ export function ThreatIntelConsole({
                 const alreadyReportedBySelf = localPeerId
                   ? item.reporters.includes(localPeerId)
                   : false;
+                const regStatus = registrarStatusByIndicatorId.get(item.primaryIndicatorId);
 
                 return (
                   <div
@@ -401,6 +413,15 @@ export function ThreatIntelConsole({
                           )}
                           {item.flags.includes("velocity_burst_penalty") && (
                             <Badge variant="warning">VELOCITY BURST</Badge>
+                          )}
+                          {regStatus === "verified" ? (
+                            <Badge variant="success">REGISTRAR 2-OF-3</Badge>
+                          ) : regStatus === "revoked" || regStatus === "expired" || regStatus === "invalid" ? (
+                            <Badge variant="destructive">REGISTRAR {regStatus.toUpperCase()}</Badge>
+                          ) : (
+                            <Badge variant="outline" className="text-muted-foreground">
+                              ED25519 ONLY
+                            </Badge>
                           )}
                         </div>
 

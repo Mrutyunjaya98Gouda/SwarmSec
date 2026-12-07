@@ -21,6 +21,7 @@ import {
   type SessionPeer,
   type SignalingMessage,
 } from "../shared/protocol";
+import type { RegistrarCredential } from "../shared/registrar";
 import type { IdentityKeyStore } from "./keyStore";
 import { createLogger } from "./logger";
 
@@ -37,6 +38,7 @@ export interface JoinResult {
 export interface LanClientCallbacks {
   onSignalingMessage: (msg: SignalingMessage) => void;
   onStateChange: (state: ConnectionState, detail?: string) => void;
+  getLocalRegistrarCredential?: () => RegistrarCredential | undefined;
 }
 
 export function normalizeHostWssUrl(rawAddress: string): string {
@@ -193,6 +195,7 @@ export class LanSignalingClient {
             sessionId: msg.sessionId,
             peerId: identity.peerId,
           });
+          const registrarCredential = this.callbacks.getLocalRegistrarCredential?.();
           this.safeSend({
             v: PROTOCOL_VERSION,
             type: "auth_response",
@@ -200,6 +203,7 @@ export class LanSignalingClient {
             peerId: identity.peerId,
             publicKeyB64: identity.publicKeyB64,
             nonceSignature,
+            ...(registrarCredential ? { registrarCredential } : {}),
           });
           return;
         }

@@ -7,6 +7,7 @@
 
 import type { KeystoreStatus, LocalIdentitySummary } from "./identity";
 import type { PeerRole, SessionPeer, SignalingMessage } from "./protocol";
+import type { LocalRegistrarRecord, PeerRegistrarStatus } from "./registrar";
 import type {
   CreateOpinionInput,
   CreateReportInput,
@@ -100,6 +101,8 @@ export interface AppSettings {
   internetRelayUrl: string;
   enableStun: boolean;
   iceServers: IceServerConfig[];
+  registrarUrl: string;
+  requireRegistrarCredential: boolean;
 }
 
 export interface StoredThreatRecord {
@@ -107,6 +110,7 @@ export interface StoredThreatRecord {
   signatureValid: boolean;
   receivedAt: string;
   transportMode: LinkMode | "local" | "simulation";
+  registrarStatus?: PeerRegistrarStatus;
 }
 
 export interface DatabaseStatus {
@@ -170,4 +174,10 @@ export interface SwarmSecBridgeAPI {
     message: SignedThreatMessage,
     transportMode: LinkMode | "local" | "simulation"
   ): Promise<StoredThreatRecord>;
+
+  // Centralized Python Registrar integration (2-of-3 Ed25519 credentials & revocation checks)
+  getRegistrarStatus(): Promise<LocalRegistrarRecord | null>;
+  registerWithRegistrar(params: { registrarUrl: string; orgId: string }): Promise<LocalRegistrarRecord>;
+  refreshRegistrarStatus(): Promise<LocalRegistrarRecord | null>;
+  clearRegistrarCredential(): Promise<void>;
 }

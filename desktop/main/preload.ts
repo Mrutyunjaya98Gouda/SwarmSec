@@ -50,6 +50,11 @@ const api: SwarmSecBridgeAPI = {
   createSignedOpinion: (input) => ipcRenderer.invoke("swarmsec:create-opinion", input),
   verifyAndStoreMessage: (message, transportMode) =>
     ipcRenderer.invoke("swarmsec:verify-and-store", { message, transportMode }),
+
+  getRegistrarStatus: () => ipcRenderer.invoke("swarmsec:get-registrar-status"),
+  registerWithRegistrar: (params) => ipcRenderer.invoke("swarmsec:register-with-registrar", params),
+  refreshRegistrarStatus: () => ipcRenderer.invoke("swarmsec:refresh-registrar-status"),
+  clearRegistrarCredential: () => ipcRenderer.invoke("swarmsec:clear-registrar-credential"),
 };
 
 contextBridge.exposeInMainWorld("swarmsec", api);

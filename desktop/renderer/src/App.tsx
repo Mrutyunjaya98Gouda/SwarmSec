@@ -11,6 +11,7 @@ import type {
   TransportAdapter,
 } from "@shared/events";
 import type { KeystoreStatus, LocalIdentitySummary } from "@shared/identity";
+import type { LocalRegistrarRecord } from "@shared/registrar";
 import type {
   CreateOpinionInput,
   CreateReportInput,
@@ -38,12 +39,14 @@ const FALLBACK_SETTINGS: AppSettings = {
   retentionDays: 30,
   thresholds: { ...DEFAULT_TRUST_THRESHOLDS },
   defaultTransport: "internet",
-  internetRelayUrl: "",
+  internetRelayUrl: "wss://swarmsec.onrender.com",
   enableStun: true,
   iceServers: [
     { urls: "stun:stun.cloudflare.com:3478" },
     { urls: "stun:stun.l.google.com:19302" },
   ],
+  registrarUrl: "",
+  requireRegistrarCredential: false,
 };
 
 export default function App() {
@@ -52,6 +55,7 @@ export default function App() {
   const [identity, setIdentity] = useState<LocalIdentitySummary | null>(null);
   const [settings, setSettings] = useState<AppSettings>(FALLBACK_SETTINGS);
   const [dbStatus, setDbStatus] = useState<DatabaseStatus | null>(null);
+  const [registrarRecord, setRegistrarRecord] = useState<LocalRegistrarRecord | null>(null);
   const [hostInfo, setHostInfo] = useState<HostSessionInfo | null>(null);
   const [storedMessages, setStoredMessages] = useState<StoredThreatRecord[]>([]);
   const [meshState, setMeshState] = useState<MeshState>(INITIAL_MESH_STATE);
@@ -136,11 +140,12 @@ export default function App() {
         return;
       }
 
-      const [id, cfg, status, msgs] = await Promise.all([
+      const [id, cfg, status, msgs, regStatus] = await Promise.all([
         bridge.getIdentity(),
         bridge.getSettings(),
         bridge.getDatabaseStatus(),
         bridge.listStoredMessages(),
+        bridge.getRegistrarStatus?.() ?? Promise.resolve(null),
       ]);
       if (cancelled) return;
       setIdentity(id);
@@ -154,6 +159,7 @@ export default function App() {
       setSettings(mergedCfg);
       setDbStatus(status);
       setStoredMessages(msgs);
+      setRegistrarRecord(regStatus);
 
       const realAdapter = new HybridLanTransportAdapter(bridge, id.peerId, {
         getIceServers: getActiveIceServers,
@@ -310,6 +316,34 @@ export default function App() {
     if (!bridge) return;
     const nextId = await bridge.rotateIdentity();
     setIdentity(nextId);
+    if (bridge.getRegistrarStatus) {
+      setRegistrarRecord(await bridge.getRegistrarStatus());
+    }
+  };
+
+  const handleRegisterWithRegistrar = async (params: { registrarUrl: string; orgId: string }) => {
+    const bridge = window.swarmsec;
+    if (!bridge) return;
+    const rec = await bridge.registerWithRegistrar(params);
+    setRegistrarRecord(rec);
+    const updatedCfg = await bridge.getSettings();
+    settingsRef.current = updatedCfg;
+    setSettings(updatedCfg);
+    showToast("Registered with Python Registrar & verified 2-of-3 credential + Merkle proof.");
+  };
+
+  const handleRefreshRegistrarStatus = async () => {
+    const bridge = window.swarmsec;
+    if (!bridge) return;
+    const rec = await bridge.refreshRegistrarStatus();
+    setRegistrarRecord(rec);
+  };
+
+  const handleClearRegistrarCredential = async () => {
+    const bridge = window.swarmsec;
+    if (!bridge) return;
+    await bridge.clearRegistrarCredential();
+    setRegistrarRecord(null);
   };
 
   const handleWipeLocalData = async (rotateKeys: boolean) => {
@@ -317,6 +351,7 @@ export default function App() {
     if (!bridge) return;
     const status = await bridge.wipeLocalData({ rotateKeys });
     setHostInfo(null);
+    setRegistrarRecord(null);
     setDbStatus(status);
     setStoredMessages([]);
     if (rotateKeys) {
@@ -388,6 +423,8 @@ export default function App() {
         topologyMode={topologyMode}
         peerCount={peerList.length}
         localPeerId={identity?.peerId ?? null}
+        registrarRecord={registrarRecord}
+        onOpenRegistrar={() => setActiveTab("privacy")}
       />
 
       {identity?.storageMode === "insecure-test-plaintext" && (
@@ -427,6 +464,8 @@ export default function App() {
             defaultInviteTtlMinutes={settings.inviteTtlMinutes}
             defaultTransport={settings.defaultTransport}
             defaultRelayUrl={settings.internetRelayUrl}
+            registrarRecord={registrarRecord}
+            requireRegistrarCredential={settings.requireRegistrarCredential}
             onStartHost={handleStartHost}
             onRotateInvite={handleRotateInvite}
             onRevokeInvite={handleRevokeInvite}
@@ -479,9 +518,13 @@ export default function App() {
             identity={identity}
             settings={settings}
             dbStatus={dbStatus}
+            registrarRecord={registrarRecord}
             onUpdateSettings={handleUpdateSettings}
             onRotateIdentity={handleRotateIdentity}
             onWipeLocalData={handleWipeLocalData}
+            onRegisterWithRegistrar={handleRegisterWithRegistrar}
+            onRefreshRegistrarStatus={handleRefreshRegistrarStatus}
+            onClearRegistrarCredential={handleClearRegistrarCredential}
           />
         )}
       </main>

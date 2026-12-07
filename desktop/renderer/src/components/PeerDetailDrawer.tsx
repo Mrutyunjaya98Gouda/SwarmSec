@@ -1,4 +1,4 @@
-import { X, ShieldCheck, Clock, Link2, Radio } from "lucide-react";
+import { X, ShieldCheck, Clock, Link2, Radio, Building2 } from "lucide-react";
 import type { PeerLink, StoredThreatRecord } from "@shared/events";
 import { formatPublicKeyFingerprint } from "@shared/identity";
 import type { SessionPeer } from "@shared/protocol";
@@ -67,6 +67,25 @@ export function PeerDetailDrawer({
             Auth Status
           </span>
           <span className="text-success">Ed25519 Verified</span>
+        </div>
+
+        <div className="flex items-center justify-between rounded bg-background/60 px-2.5 py-2">
+          <span className="flex items-center gap-1.5 text-muted-foreground">
+            <Building2 className="h-3.5 w-3.5 text-info" />
+            Registrar Credential
+          </span>
+          {peer.registrarStatus === "verified" ? (
+            <span className="text-success">
+              2-of-3 Verified
+              {peer.registrarCredential
+                ? ` (${peer.registrarCredential.credential_id.slice(0, 8)}…)`
+                : ""}
+            </span>
+          ) : peer.registrarStatus === "revoked" || peer.registrarStatus === "expired" || peer.registrarStatus === "invalid" ? (
+            <span className="text-destructive">{peer.registrarStatus.toUpperCase()}</span>
+          ) : (
+            <span className="text-muted-foreground">Unregistered (Invite-Only)</span>
+          )}
         </div>
 
         <div className="flex items-center justify-between rounded bg-background/60 px-2.5 py-2">

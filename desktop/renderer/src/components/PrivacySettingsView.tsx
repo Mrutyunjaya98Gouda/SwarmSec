@@ -17,6 +17,8 @@ import type {
   IceServerConfig,
 } from "@shared/events";
 import type { LocalIdentitySummary } from "@shared/identity";
+import type { LocalRegistrarRecord } from "@shared/registrar";
+import { RegistrarCard } from "@renderer/components/RegistrarCard";
 import { Badge, Button, Card, Input, Label } from "@renderer/components/ui/primitives";
 import { formatDateTime } from "@renderer/lib/utils";
 
@@ -29,18 +31,26 @@ interface PrivacySettingsViewProps {
   identity: LocalIdentitySummary | null;
   settings: AppSettings;
   dbStatus: DatabaseStatus | null;
+  registrarRecord?: LocalRegistrarRecord | null;
   onUpdateSettings: (patch: Partial<AppSettings>) => Promise<void>;
   onRotateIdentity: () => Promise<void>;
   onWipeLocalData: (rotateKeys: boolean) => Promise<void>;
+  onRegisterWithRegistrar?: (params: { registrarUrl: string; orgId: string }) => Promise<void>;
+  onRefreshRegistrarStatus?: () => Promise<void>;
+  onClearRegistrarCredential?: () => Promise<void>;
 }
 
 export function PrivacySettingsView({
   identity,
   settings,
   dbStatus,
+  registrarRecord = null,
   onUpdateSettings,
   onRotateIdentity,
   onWipeLocalData,
+  onRegisterWithRegistrar,
+  onRefreshRegistrarStatus,
+  onClearRegistrarCredential,
 }: PrivacySettingsViewProps) {
   const [retentionDays, setRetentionDays] = useState(String(settings.retentionDays));
   const [medThresh, setMedThresh] = useState(String(settings.thresholds.mediumCorroboration));
@@ -268,7 +278,7 @@ export function PrivacySettingsView({
               <Label htmlFor="default-relay-url">Default Internet Relay URL (wss://)</Label>
               <Input
                 id="default-relay-url"
-                placeholder="wss://swarmsec-relay.fly.dev"
+                placeholder="wss://swarmsec.onrender.com"
                 value={internetRelayUrl}
                 onChange={(e) => setInternetRelayUrl(e.target.value)}
                 autoComplete="off"
@@ -376,6 +386,20 @@ export function PrivacySettingsView({
           </Button>
         </form>
       </Card>
+
+      {onRegisterWithRegistrar && onRefreshRegistrarStatus && onClearRegistrarCredential && (
+        <RegistrarCard
+          registrarUrl={settings.registrarUrl ?? ""}
+          requireRegistrarCredential={Boolean(settings.requireRegistrarCredential)}
+          registrarRecord={registrarRecord}
+          onRegisterWithRegistrar={onRegisterWithRegistrar}
+          onRefreshRegistrarStatus={onRefreshRegistrarStatus}
+          onClearRegistrarCredential={onClearRegistrarCredential}
+          onToggleRequireCredential={(required) =>
+            onUpdateSettings({ requireRegistrarCredential: required })
+          }
+        />
+      )}
 
       {/* Wipe Local Data */}
       <Card className="border-destructive/40 bg-destructive/5 p-5">

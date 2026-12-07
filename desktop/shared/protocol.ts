@@ -6,6 +6,7 @@
  */
 
 import { z } from "zod";
+import { PeerRegistrarStatusSchema, RegistrarCredentialSchema } from "./registrar";
 import { SignedThreatMessageSchema } from "./reports";
 
 export const PROTOCOL_VERSION = 1 as const;
@@ -279,6 +280,8 @@ export const SessionPeerSchema = z.object({
   role: PeerRoleSchema,
   joinedAt: z.string().datetime({ offset: true }),
   lastSeenAt: z.string().datetime({ offset: true }),
+  registrarCredential: RegistrarCredentialSchema.optional(),
+  registrarStatus: PeerRegistrarStatusSchema.optional(),
 });
 export type SessionPeer = z.infer<typeof SessionPeerSchema>;
 
@@ -300,6 +303,7 @@ export const SignalingMessageSchema = z.discriminatedUnion("type", [
     peerId: z.string().regex(/^peer-[a-f0-9]{12}$/),
     publicKeyB64: z.string().min(32).max(128),
     nonceSignature: z.string().min(64).max(256),
+    registrarCredential: RegistrarCredentialSchema.optional(),
   }),
   // Host -> Joiner: authenticated admission with current verified roster
   z.object({
@@ -321,6 +325,10 @@ export const SignalingMessageSchema = z.discriminatedUnion("type", [
       "INVALID_SIGNATURE",
       "TLS_PIN_MISMATCH",
       "HOST_KEY_PIN_MISMATCH",
+      "MISSING_CREDENTIAL",
+      "INVALID_CREDENTIAL",
+      "REVOKED_CREDENTIAL",
+      "EXPIRED_CREDENTIAL",
       "DUPLICATE_PEER",
       "RATE_LIMITED",
       "SESSION_FULL",

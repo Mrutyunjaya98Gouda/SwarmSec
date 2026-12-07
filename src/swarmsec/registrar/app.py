@@ -5,10 +5,11 @@ and transparency log verification.
 """
 
 import base64
+import hmac
 import os
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, Header, HTTPException
 from pydantic import BaseModel
 
 from swarmsec.crypto.keys import (
@@ -49,8 +50,13 @@ async def lifespan(app: FastAPI):
     _REGISTRAR_PUBLIC_KEYS.clear()
     _ORG_MAPPINGS.clear()
 
+    key_dir = os.environ.get("SWARMSEC_REGISTRAR_KEY_DIR", "").strip()
+    if key_dir:
+        os.makedirs(key_dir, exist_ok=True)
+
     for i in range(1, 4):
-        key_file = os.environ.get(f"SWARMSEC_REGISTRAR_KEY_FILE_{i}", f"registrar_{i}.key")
+        default_key_file = os.path.join(key_dir, f"registrar_{i}.key") if key_dir else f"registrar_{i}.key"
+        key_file = os.environ.get(f"SWARMSEC_REGISTRAR_KEY_FILE_{i}", default_key_file)
         if os.path.exists(key_file):
             priv = load_private_key(key_file)
             _REGISTRAR_PRIVATE_KEYS.append(priv)
@@ -69,7 +75,8 @@ async def lifespan(app: FastAPI):
             )
 
     # Initialize the transparency log (in-memory for tests, or file-backed if configured)
-    log_file = os.environ.get("SWARMSEC_LOG_FILE")
+    default_log_file = os.path.join(key_dir, "transparency_log.jsonl") if key_dir else None
+    log_file = os.environ.get("SWARMSEC_LOG_FILE", default_log_file)
     _TRANSPARENCY_LOG = TransparencyLog(log_file)
 
     yield
@@ -185,8 +192,20 @@ def get_credential(credential_id: str):
 
 
 @app.post("/credential/{credential_id}/revoke", response_model=CredentialStatusUpdate)
-def revoke_credential(credential_id: str):
+def revoke_credential(
+    credential_id: str,
+    authorization: str | None = Header(default=None),
+):
     """Revoke a known credential and append the signed status update to the log."""
+    expected_token = os.environ.get("SWARMSEC_ADMIN_TOKEN", "").strip()
+    if expected_token and not hmac.compare_digest(
+        authorization or "", f"Bearer {expected_token}"
+    ):
+        raise HTTPException(
+            status_code=401,
+            detail="Admin bearer token required for credential revocation.",
+        )
+
     cred_data, _, _ = _lookup_credential_in_log(credential_id)
     if cred_data is None:
         raise HTTPException(status_code=404, detail="Credential not found")

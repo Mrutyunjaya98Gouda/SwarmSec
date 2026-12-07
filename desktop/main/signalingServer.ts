@@ -34,6 +34,11 @@ import {
   type SessionPeer,
   type SignalingMessage,
 } from "../shared/protocol";
+import type {
+  JoinerCredentialVerifier,
+  PeerRegistrarStatus,
+  RegistrarCredential,
+} from "../shared/registrar";
 import { verifyCanonicalSignature } from "./keyStore";
 import { createLogger } from "./logger";
 import { generateEphemeralTlsIdentity, type EphemeralTlsIdentity } from "./tlsCert";
@@ -75,6 +80,7 @@ interface AuthenticatedClient {
 
 export interface HostServerCallbacks {
   onSignalingMessage: (msg: SignalingMessage) => void;
+  verifyJoinerCredential?: JoinerCredentialVerifier;
 }
 
 export class LanSignalingServer {
@@ -106,6 +112,8 @@ export class LanSignalingServer {
     hostPeerId: string;
     hostPublicKeyB64: string;
     bindHost?: string;
+    hostRegistrarCredential?: RegistrarCredential;
+    hostRegistrarStatus?: PeerRegistrarStatus;
   }): Promise<HostSessionInfo> {
     if (this.wss || this.httpsServer) {
       await this.stop("Restarting host session");
@@ -126,6 +134,12 @@ export class LanSignalingServer {
       role: "host",
       joinedAt: nowIso,
       lastSeenAt: nowIso,
+      ...(options.hostRegistrarCredential
+        ? { registrarCredential: options.hostRegistrarCredential }
+        : {}),
+      ...(options.hostRegistrarStatus
+        ? { registrarStatus: options.hostRegistrarStatus }
+        : {}),
     };
 
     const bindHost = options.bindHost ?? "0.0.0.0";
@@ -338,6 +352,7 @@ export class LanSignalingServer {
 
     const nonce = crypto.randomBytes(24).toString("hex");
     let authenticatedPeerId: string | null = null;
+    let authInProgress = false;
 
     const authTimer = setTimeout(() => {
       if (!authenticatedPeerId) {
@@ -354,7 +369,7 @@ export class LanSignalingServer {
       hostPublicKeyB64: this.hostPeer.publicKeyB64,
     });
 
-    ws.on("message", (raw) => {
+    ws.on("message", async (raw) => {
       const data = typeof raw === "string" ? raw : new Uint8Array(raw as Buffer);
       const parsed = parseSignalingMessage(data);
       if (!parsed.ok) {
@@ -369,6 +384,7 @@ export class LanSignalingServer {
       const msg = parsed.data;
 
       if (!authenticatedPeerId) {
+        if (authInProgress) return;
         if (msg.type !== "auth_response") {
           this.recordFailedAttempt(remoteIp);
           this.sendAuthErrorAndClose(ws, "PROTOCOL_ERROR", "Expected auth_response.");
@@ -455,6 +471,32 @@ export class LanSignalingServer {
           return;
         }
 
+        // Optional Registrar 2-of-3 credential verification
+        let registrarStatus: PeerRegistrarStatus = msg.registrarCredential
+          ? "verified"
+          : "unregistered";
+        if (this.callbacks.verifyJoinerCredential) {
+          authInProgress = true;
+          try {
+            const check = await this.callbacks.verifyJoinerCredential(
+              msg.registrarCredential,
+              msg.publicKeyB64
+            );
+            registrarStatus = check.status;
+            if (!check.ok) {
+              this.recordFailedAttempt(remoteIp);
+              this.sendAuthErrorAndClose(
+                ws,
+                check.errorCode ?? "INVALID_CREDENTIAL",
+                check.errorMessage ?? "Registrar credential verification failed."
+              );
+              return;
+            }
+          } finally {
+            authInProgress = false;
+          }
+        }
+
         clearTimeout(authTimer);
         authenticatedPeerId = msg.peerId;
         const nowIso = new Date().toISOString();
@@ -464,6 +506,8 @@ export class LanSignalingServer {
           role: "peer",
           joinedAt: nowIso,
           lastSeenAt: nowIso,
+          ...(msg.registrarCredential ? { registrarCredential: msg.registrarCredential } : {}),
+          registrarStatus,
         };
         this.clients.set(peer.peerId, { ws, peer, lastHeartbeatMs: Date.now() });
 

@@ -73,30 +73,59 @@ function sampleSightingMessage(id: string, targetIndicatorId: string): SignedThr
   };
 }
 
-describe("SwarmSecDatabase SQLite persistence (v2 STIX 2.1)", () => {
-  it("runs v2 migrations, persists STIX indicators/sightings & settings across reopens, and wipes cleanly", async () => {
+describe("SwarmSecDatabase SQLite persistence (v3 STIX 2.1 + Registrar)", () => {
+  it("runs v3 migrations, persists STIX indicators/sightings, settings & registrar credentials across reopens, and wipes cleanly", async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "swarmsec-db-"));
     try {
       const db1 = await SwarmSecDatabase.open(tmpDir);
-      expect(db1.getStatus().schemaVersion).toBe(2);
+      expect(db1.getStatus().schemaVersion).toBe(3);
+      expect(db1.getSettings().internetRelayUrl).toBe("wss://swarmsec.onrender.com");
       expect(db1.nextSequenceNumber("peer-111122223333")).toBe(1);
       expect(db1.nextSequenceNumber("peer-111122223333")).toBe(2);
 
       const ind = sampleIndicatorMessage("00000001");
-      db1.saveMessage(ind, true, "direct");
+      db1.saveMessage(ind, true, "direct", "verified");
       db1.saveMessage(sampleSightingMessage("00000002", ind.payload.id), true, "relayed");
       expect(db1.getStatus().reportCount).toBe(1);
       expect(db1.getStatus().sightingCount).toBe(1);
+
+      db1.saveRegistrarRecord({
+        registrarUrl: "http://127.0.0.1:8000",
+        credential: {
+          credential_id: "cred-1234",
+          pseudonym_public_key: "A".repeat(43) + "=",
+          status: "active",
+          issued_at: new Date().toISOString(),
+          expires_at: new Date(Date.now() + 86400_000).toISOString(),
+          registrar_signatures: ["S".repeat(88), "T".repeat(88)],
+        },
+        logEntry: {
+          index: 0,
+          payload_canonical: "e30=",
+          prev_hash: "0".repeat(64),
+          entry_hash: "a".repeat(64),
+        },
+        registrarPubkeysRawB64: ["A".repeat(44), "B".repeat(44), "C".repeat(44)],
+        resolvedStatus: "active",
+        merkleVerified: true,
+        keyMatchesLocalIdentity: true,
+        lastCheckedAt: new Date().toISOString(),
+      });
 
       db1.updateSettings({ retentionDays: 14 });
       db1.close();
 
       const db2 = await SwarmSecDatabase.open(tmpDir);
-      expect(db2.listMessages()).toHaveLength(2);
+      const msgs = db2.listMessages();
+      expect(msgs).toHaveLength(2);
+      expect(msgs[0].registrarStatus).toBe("verified");
+      expect(msgs[1].registrarStatus).toBe("unregistered");
+      expect(db2.getRegistrarRecord()?.credential.credential_id).toBe("cred-1234");
       expect(db2.getSettings().retentionDays).toBe(14);
       expect(db2.nextSequenceNumber("peer-111122223333")).toBe(3);
 
       const wiped = db2.wipeAllData();
+      expect(db2.getRegistrarRecord()).toBeNull();
       expect(wiped.reportCount).toBe(0);
       expect(wiped.sightingCount).toBe(0);
       expect(db2.listMessages()).toHaveLength(0);
@@ -112,7 +141,7 @@ describe("SwarmSecDatabase SQLite persistence (v2 STIX 2.1)", () => {
       fs.writeFileSync(path.join(tmpDir, "swarmsec.sqlite"), "NOT A VALID SQLITE FILE");
       const db = await SwarmSecDatabase.open(tmpDir);
       expect(db.getStatus().recoveredFromCorruption).toBe(true);
-      expect(db.getStatus().schemaVersion).toBe(2);
+      expect(db.getStatus().schemaVersion).toBe(3);
       db.close();
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });

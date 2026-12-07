@@ -8,8 +8,10 @@ import {
   Loader2,
   AlertTriangle,
   FlaskConical,
+  Building2,
 } from "lucide-react";
 import type { ConnectionState, SessionMode, TopologyMode } from "@shared/events";
+import type { LocalRegistrarRecord } from "@shared/registrar";
 import { Badge } from "@renderer/components/ui/primitives";
 import { cn } from "@renderer/lib/utils";
 
@@ -23,6 +25,8 @@ interface HeaderProps {
   topologyMode: TopologyMode;
   peerCount: number;
   localPeerId: string | null;
+  registrarRecord?: LocalRegistrarRecord | null;
+  onOpenRegistrar?: () => void;
 }
 
 function getConnectionBadge(state: ConnectionState) {
@@ -52,6 +56,8 @@ export function Header({
   topologyMode,
   peerCount,
   localPeerId,
+  registrarRecord,
+  onOpenRegistrar,
 }: HeaderProps) {
   const conn = getConnectionBadge(connectionState);
   const ConnIcon = conn.icon;
@@ -123,6 +129,36 @@ export function Header({
             <span>{conn.label}</span>
             {peerCount > 0 && <span className="opacity-80">({peerCount})</span>}
           </Badge>
+
+          {onOpenRegistrar && (
+            <button
+              type="button"
+              onClick={onOpenRegistrar}
+              className="focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring rounded"
+              title="Open Organization Registration & Registrar Settings"
+            >
+              {registrarRecord &&
+              registrarRecord.resolvedStatus === "active" &&
+              registrarRecord.keyMatchesLocalIdentity ? (
+                <Badge variant="success">
+                  <Building2 className="h-3 w-3" />
+                  ORG VERIFIED (2-of-3)
+                </Badge>
+              ) : registrarRecord ? (
+                <Badge variant="destructive">
+                  <Building2 className="h-3 w-3" />
+                  {!registrarRecord.keyMatchesLocalIdentity
+                    ? "KEY ROTATED"
+                    : registrarRecord.resolvedStatus.toUpperCase()}
+                </Badge>
+              ) : (
+                <Badge variant="warning">
+                  <Building2 className="h-3 w-3" />
+                  UNREGISTERED
+                </Badge>
+              )}
+            </button>
+          )}
 
           {localPeerId && (
             <span

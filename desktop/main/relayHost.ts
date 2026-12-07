@@ -32,6 +32,11 @@ import {
   type SessionPeer,
   type SignalingMessage,
 } from "../shared/protocol";
+import type {
+  JoinerCredentialVerifier,
+  PeerRegistrarStatus,
+  RegistrarCredential,
+} from "../shared/registrar";
 import {
   normalizeRelayWssUrl,
   parseRelayWireMessage,
@@ -74,6 +79,7 @@ interface AdmittedPeer {
 export interface InternetRelayHostCallbacks {
   onSignalingMessage: (msg: SignalingMessage) => void;
   onStateChange?: (state: ConnectionState, detail?: string) => void;
+  verifyJoinerCredential?: JoinerCredentialVerifier;
 }
 
 export interface InternetRelayHostOptions {
@@ -142,6 +148,8 @@ export class InternetRelayHost {
     relayUrl: string;
     inviteTtlMinutes: number;
     embedRelayUrlInInvite?: boolean;
+    hostRegistrarCredential?: RegistrarCredential;
+    hostRegistrarStatus?: PeerRegistrarStatus;
   }): Promise<HostSessionInfo> {
     if (this.ws || this.running) {
       await this.stop("Restarting internet relay host session");
@@ -166,6 +174,12 @@ export class InternetRelayHost {
       role: "host",
       joinedAt: nowIso,
       lastSeenAt: nowIso,
+      ...(options.hostRegistrarCredential
+        ? { registrarCredential: options.hostRegistrarCredential }
+        : {}),
+      ...(options.hostRegistrarStatus
+        ? { registrarStatus: options.hostRegistrarStatus }
+        : {}),
     };
     this.hostKeyFingerprintHex = sha256Hex(identity.publicKeyB64.trim());
     this.hostKeyPinB64Url = hexDigestToBase64Url(this.hostKeyFingerprintHex);
@@ -657,7 +671,7 @@ export class InternetRelayHost {
         return;
       }
 
-      this.verifyAndAdmitJoiner(pendingEntry, parsed.data);
+      void this.verifyAndAdmitJoiner(pendingEntry, parsed.data);
       return;
     }
 
@@ -752,10 +766,10 @@ export class InternetRelayHost {
     });
   }
 
-  private verifyAndAdmitJoiner(
+  private async verifyAndAdmitJoiner(
     entry: PendingJoiner,
     auth: Extract<SignalingMessage, { type: "auth_response" }>
-  ): void {
+  ): Promise<void> {
     if (this.isRateLimited(entry.peerId)) {
       this.rejectPending(entry, "RATE_LIMITED", "Too many failed join attempts. Try again in a minute.");
       return;
@@ -804,6 +818,30 @@ export class InternetRelayHost {
       return;
     }
 
+    let registrarStatus: PeerRegistrarStatus = auth.registrarCredential
+      ? "verified"
+      : "unregistered";
+    if (this.callbacks.verifyJoinerCredential) {
+      const check = await this.callbacks.verifyJoinerCredential(
+        auth.registrarCredential,
+        auth.publicKeyB64
+      );
+      registrarStatus = check.status;
+      if (!check.ok) {
+        this.rejectPending(
+          entry,
+          check.errorCode ?? "INVALID_CREDENTIAL",
+          check.errorMessage ?? "Registrar credential verification failed."
+        );
+        return;
+      }
+    }
+
+    // Ensure pending entry was not evicted/timed out during async verification
+    if (this.pending.get(entry.peerId) !== entry || !this.isRunning()) {
+      return;
+    }
+
     clearTimeout(entry.authTimer);
     this.pending.delete(entry.peerId);
 
@@ -814,6 +852,8 @@ export class InternetRelayHost {
       role: "peer",
       joinedAt: nowIso,
       lastSeenAt: nowIso,
+      ...(auth.registrarCredential ? { registrarCredential: auth.registrarCredential } : {}),
+      registrarStatus,
     };
     this.admitted.set(auth.peerId, {
       peer,

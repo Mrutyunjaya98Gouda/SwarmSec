@@ -16,6 +16,13 @@ import {
 } from "../shared/protocol";
 import { normalizeRelayWssUrl } from "../shared/relayProtocol";
 import {
+  normalizeRegistrarUrl,
+  type JoinerCredentialCheckResult,
+  type LocalRegistrarRecord,
+  type PeerRegistrarStatus,
+  type RegistrarCredential,
+} from "../shared/registrar";
+import {
   computePayloadHash,
   formatAsStixPattern,
   IndicatorTypeSchema,
@@ -37,6 +44,8 @@ import type { SwarmSecDatabase } from "./database";
 import { verifyCanonicalSignature, type IdentityKeyStore } from "./keyStore";
 import { LanSignalingClient } from "./lanClient";
 import { createLogger } from "./logger";
+import { RegistrarClient } from "./registrarClient";
+import { isCredentialExpired, spkiDerB64ToRaw32B64 } from "./registrarCrypto";
 import { InternetRelayClient } from "./relayClient";
 import { InternetRelayHost } from "./relayHost";
 import { LanSignalingServer } from "./signalingServer";
@@ -134,6 +143,25 @@ const SettingsPatchSchema = z.object({
     .optional(),
   enableStun: z.boolean().optional(),
   iceServers: z.array(IceServerSchema).max(12).optional(),
+  registrarUrl: z
+    .string()
+    .max(256)
+    .refine((val) => {
+      if (!val.trim()) return true;
+      try {
+        normalizeRegistrarUrl(val);
+        return true;
+      } catch {
+        return false;
+      }
+    }, "Registrar URL must use https:// (or http://localhost / http://127.0.0.1 for local dev)")
+    .optional(),
+  requireRegistrarCredential: z.boolean().optional(),
+});
+
+const RegisterOrgSchema = z.object({
+  registrarUrl: z.string().min(4).max(256),
+  orgId: z.string().min(1).max(128),
 });
 
 const WipeSchema = z.object({
@@ -145,6 +173,7 @@ export interface SessionRuntime {
   client: LanSignalingClient | null;
   relayHost: InternetRelayHost | null;
   relayClient: InternetRelayClient | null;
+  registrarClient: RegistrarClient;
   shutdown(): Promise<void>;
 }
 
@@ -177,14 +206,93 @@ export function registerIpcHandlers(deps: {
     pushToRenderer("swarmsec:session-state", { state, detail, role });
   };
 
+  const registrarClient = new RegistrarClient();
+
+  const getActiveLocalRegistrarRecord = (): LocalRegistrarRecord | null => {
+    const stored = database.getRegistrarRecord();
+    if (!stored || !keyStore) return stored;
+    let keyMatches = false;
+    try {
+      const localRaw = spkiDerB64ToRaw32B64(keyStore.getSummary().publicKeyB64);
+      keyMatches = stored.credential.pseudonym_public_key === localRaw;
+    } catch {
+      keyMatches = false;
+    }
+    const expired = stored.resolvedStatus === "active" && isCredentialExpired(stored.credential);
+    return {
+      ...stored,
+      resolvedStatus: expired ? "expired" : stored.resolvedStatus,
+      keyMatchesLocalIdentity: keyMatches,
+    };
+  };
+
+  const getLocalActiveCredential = (): RegistrarCredential | undefined => {
+    const rec = getActiveLocalRegistrarRecord();
+    if (!rec || !rec.keyMatchesLocalIdentity || rec.resolvedStatus !== "active") {
+      return undefined;
+    }
+    return rec.credential;
+  };
+
+  const verifyJoinerCredential = async (
+    credential: RegistrarCredential | undefined,
+    peerSpkiPubB64: string
+  ): Promise<JoinerCredentialCheckResult> => {
+    const settings = database.getSettings();
+    const localRec = getActiveLocalRegistrarRecord();
+    const effectiveRegistrarUrl = settings.registrarUrl.trim() || localRec?.registrarUrl || "";
+
+    if (!credential) {
+      if (settings.requireRegistrarCredential) {
+        return {
+          ok: false,
+          status: "unregistered",
+          errorCode: "MISSING_CREDENTIAL",
+          errorMessage:
+            "Session requires a Registrar-issued 2-of-3 Ed25519 credential. Register in Privacy & Data first.",
+        };
+      }
+      return { ok: true, status: "unregistered" };
+    }
+
+    const check = await registrarClient.verifyPeerCredential(credential, peerSpkiPubB64, {
+      registrarUrl: effectiveRegistrarUrl || undefined,
+      fallbackPubkeys: localRec?.registrarPubkeysRawB64,
+      checkRemoteStatus: Boolean(effectiveRegistrarUrl),
+    });
+
+    if (check.status === "verified") {
+      return { ok: true, status: "verified" };
+    }
+
+    if (settings.requireRegistrarCredential) {
+      const errorCode =
+        check.status === "revoked"
+          ? "REVOKED_CREDENTIAL"
+          : check.status === "expired"
+            ? "EXPIRED_CREDENTIAL"
+            : "INVALID_CREDENTIAL";
+      return {
+        ok: false,
+        status: check.status,
+        errorCode,
+        errorMessage: check.reason ?? "Registrar credential verification failed.",
+      };
+    }
+
+    return { ok: true, status: check.status };
+  };
+
   const server = new LanSignalingServer({
     onSignalingMessage: (msg) => pushToRenderer("swarmsec:signaling", msg),
+    verifyJoinerCredential,
   });
 
   const client = keyStore
     ? new LanSignalingClient(keyStore, {
         onSignalingMessage: (msg) => pushToRenderer("swarmsec:signaling", msg),
         onStateChange: (state, detail) => emitState(state, detail, "peer"),
+        getLocalRegistrarCredential: getLocalActiveCredential,
       })
     : null;
 
@@ -192,6 +300,7 @@ export function registerIpcHandlers(deps: {
     ? new InternetRelayHost(keyStore, {
         onSignalingMessage: (msg) => pushToRenderer("swarmsec:signaling", msg),
         onStateChange: (state, detail) => emitState(state, detail, "host"),
+        verifyJoinerCredential,
       })
     : null;
 
@@ -199,6 +308,7 @@ export function registerIpcHandlers(deps: {
     ? new InternetRelayClient(keyStore, {
         onSignalingMessage: (msg) => pushToRenderer("swarmsec:signaling", msg),
         onStateChange: (state, detail) => emitState(state, detail, "peer"),
+        getLocalRegistrarCredential: getLocalActiveCredential,
       })
     : null;
 
@@ -227,7 +337,45 @@ export function registerIpcHandlers(deps: {
   });
 
   ipcMain.handle("swarmsec:get-identity", () => requireKeyStore().getSummary());
-  ipcMain.handle("swarmsec:rotate-identity", () => requireKeyStore().rotate());
+  ipcMain.handle("swarmsec:rotate-identity", () => {
+    const next = requireKeyStore().rotate();
+    const existingReg = database.getRegistrarRecord();
+    if (existingReg) {
+      database.saveRegistrarRecord({
+        ...existingReg,
+        keyMatchesLocalIdentity: false,
+      });
+    }
+    return next;
+  });
+  ipcMain.handle("swarmsec:get-registrar-status", () => getActiveLocalRegistrarRecord());
+  ipcMain.handle("swarmsec:register-with-registrar", async (_evt, raw) => {
+    const ks = requireKeyStore();
+    const params = RegisterOrgSchema.parse(raw);
+    const record = await registrarClient.registerOrganization({
+      registrarUrl: params.registrarUrl,
+      orgId: params.orgId,
+      localSpkiPublicKeyB64: ks.getSummary().publicKeyB64,
+    });
+    database.saveRegistrarRecord(record);
+    database.updateSettings({ registrarUrl: record.registrarUrl });
+    return record;
+  });
+  ipcMain.handle("swarmsec:refresh-registrar-status", async () => {
+    const ks = requireKeyStore();
+    const existing = database.getRegistrarRecord();
+    if (!existing) return null;
+    const updated = await registrarClient.refreshLocalRecord(
+      existing,
+      ks.getSummary().publicKeyB64
+    );
+    database.saveRegistrarRecord(updated);
+    return updated;
+  });
+  ipcMain.handle("swarmsec:clear-registrar-credential", () => {
+    database.clearRegistrarRecord();
+    registrarClient.clearCaches();
+  });
   ipcMain.handle("swarmsec:get-settings", () => database.getSettings());
   ipcMain.handle("swarmsec:update-settings", (_evt, raw) => {
     const patch = SettingsPatchSchema.parse(raw);
@@ -243,6 +391,7 @@ export function registerIpcHandlers(deps: {
     if (opts.rotateKeys && keyStore) {
       keyStore.rotate();
     }
+    registrarClient.clearCaches();
     return database.wipeAllData();
   });
 
@@ -253,6 +402,9 @@ export function registerIpcHandlers(deps: {
     const transport: ConnectionTransport = opts.transport ?? "lan";
 
     await stopAllTransports("Starting host session");
+
+    const hostRegCred = getLocalActiveCredential();
+    const hostRegStatus: PeerRegistrarStatus = hostRegCred ? "verified" : "unregistered";
 
     if (transport === "internet") {
       const targetRelay = opts.relayUrl?.trim() || settings.internetRelayUrl.trim();
@@ -265,6 +417,8 @@ export function registerIpcHandlers(deps: {
         relayUrl: targetRelay,
         inviteTtlMinutes: opts.inviteTtlMinutes,
         embedRelayUrlInInvite: true,
+        hostRegistrarCredential: hostRegCred,
+        hostRegistrarStatus: hostRegStatus,
       });
       emitState("hosting", `Host-Blind E2EE room active via ${info.relayUrl}`, "host");
       return info;
@@ -276,6 +430,8 @@ export function registerIpcHandlers(deps: {
       inviteTtlMinutes: opts.inviteTtlMinutes,
       hostPeerId: identity.peerId,
       hostPublicKeyB64: identity.publicKeyB64,
+      hostRegistrarCredential: hostRegCred,
+      hostRegistrarStatus: hostRegStatus,
     });
     emitState("hosting", `Encrypted WSS host listening on port ${info.port}`, "host");
     return info;
@@ -368,6 +524,7 @@ export function registerIpcHandlers(deps: {
   ): SignedThreatMessage => {
     const ks = requireKeyStore();
     const identity = ks.getSummary();
+    const localCred = getLocalActiveCredential();
     const envelope = {
       schema_version: REPORT_SCHEMA_VERSION,
       credential_id: identity.peerId,
@@ -376,10 +533,11 @@ export function registerIpcHandlers(deps: {
       timestamp: nowIso,
       message_id: `msg-${crypto.randomUUID()}`,
       payload_hash: computePayloadHash(payload),
+      ...(localCred ? { registrar_credential_id: localCred.credential_id } : {}),
     };
     const signature = ks.signCanonical(envelope);
     const signed: SignedThreatMessage = { envelope, signature, payload };
-    database.saveMessage(signed, true, "local");
+    database.saveMessage(signed, true, "local", localCred ? "verified" : "unregistered");
     return signed;
   };
 
@@ -460,7 +618,7 @@ export function registerIpcHandlers(deps: {
     return signAndStore(payload, nowIso);
   });
 
-  ipcMain.handle("swarmsec:verify-and-store", (_evt, raw) => {
+  ipcMain.handle("swarmsec:verify-and-store", async (_evt, raw) => {
     const { message, transportMode } = VerifyAndStoreSchema.parse(raw) as {
       message: SignedThreatMessage;
       transportMode: LinkMode | "local" | "simulation";
@@ -481,7 +639,28 @@ export function registerIpcHandlers(deps: {
       logger.warn("Rejected malformed STIX threat message", { reason: structureCheck.reason });
     }
 
-    return database.saveMessage(message, signatureValid, transportMode);
+    const settings = database.getSettings();
+    const localReg = getActiveLocalRegistrarRecord();
+    const effectiveRegistrarUrl = settings.registrarUrl.trim() || localReg?.registrarUrl || "";
+
+    let registrarStatus: PeerRegistrarStatus = "unregistered";
+    if (signatureValid && message.envelope.registrar_credential_id) {
+      if (effectiveRegistrarUrl) {
+        registrarStatus = await registrarClient.verifyCredentialById(
+          message.envelope.registrar_credential_id,
+          message.envelope.sender_public_key_b64,
+          effectiveRegistrarUrl
+        );
+      } else {
+        registrarStatus = "unregistered";
+      }
+    }
+
+    if (settings.requireRegistrarCredential && registrarStatus !== "verified") {
+      signatureValid = false;
+    }
+
+    return database.saveMessage(message, signatureValid, transportMode, registrarStatus);
   });
 
   return {
@@ -489,6 +668,7 @@ export function registerIpcHandlers(deps: {
     client,
     relayHost,
     relayClient,
+    registrarClient,
     shutdown: async () => {
       await stopAllTransports("Application closing");
     },

@@ -2,11 +2,14 @@
 import { render, screen, fireEvent, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi, afterEach } from "vitest";
 import App from "@renderer/App";
+import { Header } from "@renderer/components/layout/Header";
 import { PeerDetailDrawer } from "@renderer/components/PeerDetailDrawer";
 import { PrivacySettingsView } from "@renderer/components/PrivacySettingsView";
+import { RegistrarCard } from "@renderer/components/RegistrarCard";
 import { StartJoinView } from "@renderer/components/StartJoinView";
 import { ThreatIntelConsole } from "@renderer/components/ThreatIntelConsole";
 import { formatInternetInviteToken, hexDigestToBase64Url } from "@shared/protocol";
+import type { LocalRegistrarRecord } from "@shared/registrar";
 import { DEFAULT_TRUST_THRESHOLDS } from "@shared/trust";
 
 describe("SwarmSec Desktop UI components", () => {
@@ -221,6 +224,8 @@ describe("SwarmSec Desktop UI components", () => {
           internetRelayUrl: "",
           enableStun: true,
           iceServers: [{ urls: "stun:stun.cloudflare.com:3478" }],
+          registrarUrl: "",
+          requireRegistrarCredential: false,
         }}
         dbStatus={null}
         onUpdateSettings={onUpdateSettings}
@@ -242,5 +247,139 @@ describe("SwarmSec Desktop UI components", () => {
         iceServers: [{ urls: "stun:stun.cloudflare.com:3478" }],
       });
     });
+  });
+
+  it("renders RegistrarCard registration flow, 2-of-3 verified status, and Merkle proof badge", async () => {
+    const onRegister = vi.fn().mockResolvedValue(undefined);
+    const sampleRecord: LocalRegistrarRecord = {
+      registrarUrl: "http://127.0.0.1:8000",
+      credential: {
+        credential_id: "cred-99887766",
+        pseudonym_public_key: "A".repeat(43) + "=",
+        status: "active",
+        issued_at: new Date().toISOString(),
+        expires_at: new Date(Date.now() + 86_400_000).toISOString(),
+        registrar_signatures: ["S".repeat(88), "T".repeat(88)],
+      },
+      logEntry: {
+        index: 4,
+        payload_canonical: "e30=",
+        prev_hash: "0".repeat(64),
+        entry_hash: "a".repeat(64),
+      },
+      merkleProof: {
+        index: 4,
+        leaf_hash: "a".repeat(64),
+        merkle_root: "b".repeat(64),
+        audit_path: [],
+      },
+      registrarPubkeysRawB64: ["A".repeat(44), "B".repeat(44), "C".repeat(44)],
+      resolvedStatus: "active",
+      merkleVerified: true,
+      keyMatchesLocalIdentity: true,
+      lastCheckedAt: new Date().toISOString(),
+    };
+
+    const { rerender } = render(
+      <RegistrarCard
+        registrarUrl=""
+        requireRegistrarCredential={false}
+        registrarRecord={null}
+        onRegisterWithRegistrar={onRegister}
+        onRefreshRegistrarStatus={vi.fn().mockResolvedValue(undefined)}
+        onClearRegistrarCredential={vi.fn().mockResolvedValue(undefined)}
+        onToggleRequireCredential={vi.fn().mockResolvedValue(undefined)}
+      />
+    );
+
+    expect(screen.getByText("UNREGISTERED")).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText(/Registrar Server URL/i), {
+      target: { value: "http://127.0.0.1:8000" },
+    });
+    fireEvent.change(screen.getByLabelText(/Organization ID/i), {
+      target: { value: "org-b" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /Register & Verify Pseudonym/i }));
+
+    await waitFor(() => {
+      expect(onRegister).toHaveBeenCalledWith({
+        registrarUrl: "http://127.0.0.1:8000",
+        orgId: "org-b",
+      });
+    });
+
+    rerender(
+      <RegistrarCard
+        registrarUrl="http://127.0.0.1:8000"
+        requireRegistrarCredential={true}
+        registrarRecord={sampleRecord}
+        onRegisterWithRegistrar={onRegister}
+        onRefreshRegistrarStatus={vi.fn().mockResolvedValue(undefined)}
+        onClearRegistrarCredential={vi.fn().mockResolvedValue(undefined)}
+        onToggleRequireCredential={vi.fn().mockResolvedValue(undefined)}
+      />
+    );
+
+    expect(screen.getByText("ORG VERIFIED (2-of-3)")).toBeInTheDocument();
+    expect(screen.getByText(/Log #4 · Merkle Verified/i)).toBeInTheDocument();
+    expect(screen.getByText("cred-99887766")).toBeInTheDocument();
+  });
+
+  it("displays clickable UNREGISTERED and ORG VERIFIED (2-of-3) status badges in Header", () => {
+    const onOpenRegistrar = vi.fn();
+    const { rerender } = render(
+      <Header
+        activeTab="start"
+        onSelectTab={vi.fn()}
+        connectionState="idle"
+        sessionMode="real"
+        topologyMode="none"
+        peerCount={0}
+        localPeerId="peer-000000000000"
+        registrarRecord={null}
+        onOpenRegistrar={onOpenRegistrar}
+      />
+    );
+
+    const unregisteredPill = screen.getByText("UNREGISTERED");
+    fireEvent.click(unregisteredPill);
+    expect(onOpenRegistrar).toHaveBeenCalledTimes(1);
+
+    rerender(
+      <Header
+        activeTab="start"
+        onSelectTab={vi.fn()}
+        connectionState="idle"
+        sessionMode="real"
+        topologyMode="none"
+        peerCount={0}
+        localPeerId="peer-000000000000"
+        registrarRecord={{
+          registrarUrl: "http://127.0.0.1:8000",
+          credential: {
+            credential_id: "cred-1",
+            pseudonym_public_key: "A".repeat(43) + "=",
+            status: "active",
+            issued_at: new Date().toISOString(),
+            expires_at: new Date(Date.now() + 86_400_000).toISOString(),
+            registrar_signatures: ["S".repeat(88), "T".repeat(88)],
+          },
+          logEntry: {
+            index: 0,
+            payload_canonical: "e30=",
+            prev_hash: "0".repeat(64),
+            entry_hash: "a".repeat(64),
+          },
+          registrarPubkeysRawB64: ["A".repeat(44), "B".repeat(44), "C".repeat(44)],
+          resolvedStatus: "active",
+          merkleVerified: true,
+          keyMatchesLocalIdentity: true,
+          lastCheckedAt: new Date().toISOString(),
+        }}
+        onOpenRegistrar={onOpenRegistrar}
+      />
+    );
+
+    expect(screen.getByText("ORG VERIFIED (2-of-3)")).toBeInTheDocument();
   });
 });

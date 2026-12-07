@@ -27,6 +27,7 @@ import {
   RELAY_PROTOCOL_VERSION,
   type RelayWireMessage,
 } from "../shared/relayProtocol";
+import type { RegistrarCredential } from "../shared/registrar";
 import {
   decryptFramePayload,
   derivePairwiseKey,
@@ -45,6 +46,10 @@ const TERMINAL_AUTH_CODES = new Set([
   "REVOKED_INVITE",
   "INVALID_SIGNATURE",
   "HOST_KEY_PIN_MISMATCH",
+  "MISSING_CREDENTIAL",
+  "INVALID_CREDENTIAL",
+  "REVOKED_CREDENTIAL",
+  "EXPIRED_CREDENTIAL",
   "ROOM_NOT_FOUND",
   "HOST_OFFLINE",
   "ROOM_FULL",
@@ -53,6 +58,7 @@ const TERMINAL_AUTH_CODES = new Set([
 export interface InternetRelayClientCallbacks {
   onSignalingMessage: (msg: SignalingMessage) => void;
   onStateChange: (state: ConnectionState, detail?: string) => void;
+  getLocalRegistrarCredential?: () => RegistrarCredential | undefined;
 }
 
 export interface InternetRelayClientOptions {
@@ -410,6 +416,7 @@ export class InternetRelayClient {
             sessionId: wire.sessionId,
             peerId: identity.peerId,
           });
+          const registrarCredential = this.callbacks.getLocalRegistrarCredential?.();
           const authResponse: SignalingMessage = {
             v: PROTOCOL_VERSION,
             type: "auth_response",
@@ -417,6 +424,7 @@ export class InternetRelayClient {
             peerId: identity.peerId,
             publicKeyB64: identity.publicKeyB64,
             nonceSignature,
+            ...(registrarCredential ? { registrarCredential } : {}),
           };
           const enc = encryptFramePayload(pairwiseKey, authResponse, {
             roomId,

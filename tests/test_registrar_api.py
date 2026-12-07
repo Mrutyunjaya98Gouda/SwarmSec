@@ -180,3 +180,56 @@ def test_registrar_key_persists_across_restarts(tmp_path, monkeypatch, pseudo_pu
         monkeypatch.delenv(f"SWARMSEC_REGISTRAR_KEY_FILE_{i}", raising=False)
     monkeypatch.delenv("SWARMSEC_LOG_FILE", raising=False)
     importlib.reload(app_module)
+
+
+def test_custom_allowed_orgs_and_admin_revoke_token(tmp_path, monkeypatch, pseudo_pubkey_b64):
+    import importlib
+
+    from fastapi.testclient import TestClient
+
+    import swarmsec.registrar.app as app_module
+
+    monkeypatch.setenv("SWARMSEC_REGISTRAR_KEY_DIR", str(tmp_path / "reg-data"))
+    monkeypatch.setenv("SWARMSEC_ALLOWED_ORGS", "my-custom-soc,partner-cert")
+    monkeypatch.setenv("SWARMSEC_ADMIN_TOKEN", "super-secret-admin-token")
+
+    importlib.reload(app_module)
+    try:
+        with TestClient(app_module.app) as custom_client:
+            # Disallowed org still rejected
+            denied = custom_client.post(
+                "/register",
+                json={"org_id": "not-listed", "pseudonym_public_key": pseudo_pubkey_b64},
+            )
+            assert denied.status_code == 403
+
+            # Custom org from SWARMSEC_ALLOWED_ORGS accepted
+            allowed = custom_client.post(
+                "/register",
+                json={"org_id": "my-custom-soc", "pseudonym_public_key": pseudo_pubkey_b64},
+            )
+            assert allowed.status_code == 200
+            cred_id = allowed.json()["credential"]["credential_id"]
+
+            # Revoke without token or wrong token rejected with 401
+            assert custom_client.post(f"/credential/{cred_id}/revoke").status_code == 401
+            assert (
+                custom_client.post(
+                    f"/credential/{cred_id}/revoke",
+                    headers={"Authorization": "Bearer wrong-token"},
+                ).status_code
+                == 401
+            )
+
+            # Revoke with valid Bearer token succeeds
+            ok = custom_client.post(
+                f"/credential/{cred_id}/revoke",
+                headers={"Authorization": "Bearer super-secret-admin-token"},
+            )
+            assert ok.status_code == 200
+            assert ok.json()["new_status"] == "revoked"
+    finally:
+        monkeypatch.delenv("SWARMSEC_REGISTRAR_KEY_DIR", raising=False)
+        monkeypatch.delenv("SWARMSEC_ALLOWED_ORGS", raising=False)
+        monkeypatch.delenv("SWARMSEC_ADMIN_TOKEN", raising=False)
+        importlib.reload(app_module)
