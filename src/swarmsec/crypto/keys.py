@@ -102,9 +102,11 @@ def save_keypair(
         format=serialization.PublicFormat.SubjectPublicKeyInfo,
     )
 
-    # Write private key with restricted permissions
-    priv_path.write_bytes(priv_pem)
-    os.chmod(priv_path, 0o600)
+    # Created for the owner only, so the key is never readable by others, not even briefly.
+    # An existing file keeps its old mode when it is opened, so replace it.
+    priv_path.unlink(missing_ok=True)
+    with os.fdopen(os.open(priv_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as f:
+        f.write(priv_pem)
 
     pub_path.write_bytes(pub_pem)
 

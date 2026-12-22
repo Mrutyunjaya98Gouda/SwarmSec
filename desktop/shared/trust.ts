@@ -246,6 +246,28 @@ export function computeFeedbackGraphWeight(
   return Math.round(finalWeight * 100) / 100;
 }
 
+/**
+ * Sightings and opinions name a report by its ID. A later report that reuses the ID
+ * would inherit them, so only the first record that arrived may use an ID.
+ * The Python node refuses such messages when they arrive.
+ */
+export function withoutReusedIds(records: VerifiedThreatRecord[]): VerifiedThreatRecord[] {
+  const arrival = (r: VerifiedThreatRecord) =>
+    Date.parse(r.receivedAt ?? r.message.envelope.timestamp);
+  const used = new Set<string>();
+  const refused = new Set<VerifiedThreatRecord>();
+  for (const rec of [...records].sort((a, b) => arrival(a) - arrival(b))) {
+    if (!rec.signatureValid) continue;
+    const ids = [rec.message.envelope.message_id, rec.message.payload.id];
+    if (ids.some((id) => used.has(id))) {
+      refused.add(rec);
+    } else {
+      ids.forEach((id) => used.add(id));
+    }
+  }
+  return records.filter((r) => !refused.has(r));
+}
+
 function extractUrlHost(urlStr?: string): string | null {
   if (!urlStr) return null;
   try {
@@ -257,12 +279,13 @@ function extractUrlHost(urlStr?: string): string | null {
 
 export function computePatternCorroboration(
   pattern: string,
-  allRecords: VerifiedThreatRecord[],
+  records: VerifiedThreatRecord[],
   options: {
     nowMs?: number;
     thresholds?: TrustThresholds;
   } = {}
 ): CorroborationSummary | null {
+  const allRecords = withoutReusedIds(records);
   const nowMs = options.nowMs ?? Date.now();
   const thresholds = options.thresholds ?? DEFAULT_TRUST_THRESHOLDS;
 

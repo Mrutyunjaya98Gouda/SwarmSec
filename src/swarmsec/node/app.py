@@ -16,7 +16,7 @@ from fastapi import Depends, FastAPI, HTTPException, WebSocket, WebSocketDisconn
 from pydantic import BaseModel, Field
 
 from swarmsec.crypto.canonicalize import canonicalize
-from swarmsec.crypto.keys import load_private_key, sign
+from swarmsec.crypto.keys import load_private_key, serialize_public_key, sign
 from swarmsec.node.access import (
     load_or_create_token,
     require_operator,
@@ -34,7 +34,7 @@ from swarmsec.node.models import (
 from swarmsec.node.scoring import HIGH_PRIORITY_THRESHOLD, compute_corroboration_score
 from swarmsec.node.store import NodeStore
 from swarmsec.node.verify import MessageVerifier
-from swarmsec.registrar.credential import verify_status_update
+from swarmsec.registrar.credential import is_credential_expired, verify_status_update
 from swarmsec.registrar.models import Credential, CredentialStatusUpdate
 from swarmsec.settings import ConfigurationError, require_safe_url, tls_client_kwargs
 
@@ -48,6 +48,7 @@ REVOCATION_POLL_SECONDS = 60
 # State. The store holds the durable copy.
 _PEERS: list[str] = []
 _MESSAGES: dict[str, SwarmSecMessage] = {}
+_OBJECT_IDS: set[str] = set()  # every message ID and STIX object ID in use
 _FIRST_SEEN: dict[str, str] = {}  # message_id -> when this node received it
 _INDICATORS: dict[str, list[str]] = {}  # indicator pattern -> message_ids
 _FEEDBACKS: dict[str, list[str]] = {}  # indicator_id -> message_ids
@@ -72,6 +73,7 @@ def _index(message: SwarmSecMessage, first_seen: str) -> set[str]:
     mid = message.envelope.message_id
     cred = message.envelope.credential_id
     _MESSAGES[mid] = message
+    _OBJECT_IDS.update((mid, message.payload.id))
     _FIRST_SEEN[mid] = first_seen
     _SEQ_NUMS[cred] = max(_SEQ_NUMS.get(cred, 0), message.envelope.sequence_number)
 
@@ -87,6 +89,11 @@ def _index(message: SwarmSecMessage, first_seen: str) -> set[str]:
         for pattern, mids in _INDICATORS.items()
         if any(m in targets or _MESSAGES[m].payload.id in targets for m in mids if m in _MESSAGES)
     }
+
+
+def _reuses_an_id(message: SwarmSecMessage) -> bool:
+    """Opinions name a report by its ID. A second report with that ID would inherit them."""
+    return bool(_OBJECT_IDS & {message.envelope.message_id, message.payload.id})
 
 
 def _accept(message: SwarmSecMessage) -> set[str]:
@@ -146,7 +153,7 @@ async def _sync_history(client: httpx.AsyncClient, peer: str) -> None:
             continue
         # Old messages arrive together, so the live rate limit does not apply.
         valid, _ = await _VERIFIER.verify(message, live=False)
-        if valid:
+        if valid and not _reuses_an_id(message):
             _accept(message)
         else:
             refused += 1
@@ -166,7 +173,7 @@ async def lifespan(app: FastAPI):
     if not os.environ.get("SWARMSEC_NODE_TOKEN"):
         logger.info(f"Operator token: {os.path.abspath(token_path())}")
 
-    for state in (_MESSAGES, _FIRST_SEEN, _INDICATORS, _FEEDBACKS, _SEQ_NUMS):
+    for state in (_MESSAGES, _OBJECT_IDS, _FIRST_SEEN, _INDICATORS, _FEEDBACKS, _SEQ_NUMS):
         state.clear()
     for message, first_seen in _STORE.load_messages():
         _index(message, first_seen)
@@ -254,6 +261,9 @@ async def receive_gossip(message: SwarmSecMessage):
         raise HTTPException(status_code=400, detail=f"Rejected: {reason}")
     if message.envelope.message_id in _MESSAGES:  # another copy arrived meanwhile
         return {"status": "already_seen"}
+    if _reuses_an_id(message):
+        logger.warning(f"Message rejected: {message.payload.id} is already in use")
+        raise HTTPException(status_code=400, detail="Rejected: ID already in use")
 
     _announce(message, _accept(message))
     return {"status": "accepted"}
@@ -265,7 +275,7 @@ async def receive_revocation(update: CredentialStatusUpdate):
     if update.credential_id in _REVOKED_CREDENTIALS:
         return {"status": "already_revoked"}
     if not _VERIFIER.registrar_pubkeys:
-        _VERIFIER._fetch_registrar_pubkeys()
+        await asyncio.to_thread(_VERIFIER._fetch_registrar_pubkeys)
         if not _VERIFIER.registrar_pubkeys:
             raise HTTPException(status_code=503, detail="Registrar public keys unavailable")
     if not _apply_revocation(update):
@@ -306,6 +316,15 @@ def _sign_as_this_node(payload: StixIndicator | StixOpinion) -> SwarmSecMessage:
     except (OSError, ValueError) as e:
         logger.error(f"Cannot load the node identity: {e}")
         raise HTTPException(status_code=503, detail="The node identity cannot be loaded.") from e
+
+    # Peers would refuse these messages, so do not report them as published.
+    public_key = base64.b64encode(serialize_public_key(key.public_key())).decode("ascii")
+    if public_key != credential.pseudonym_public_key:
+        raise HTTPException(status_code=503, detail="The node's key does not match its credential.")
+    if credential.credential_id in _REVOKED_CREDENTIALS or is_credential_expired(credential):
+        raise HTTPException(
+            status_code=409, detail="The node's credential is revoked or expired. Register again."
+        )
 
     message = SwarmSecMessage(
         envelope=SignableEnvelopeFields(
@@ -422,7 +441,7 @@ def get_feed(format: str = "json"):
             feedbacks=feedback_messages if feedback_messages else None,
             all_messages=_MESSAGES if feedback_messages else None,
             revoked_credentials=_REVOKED_CREDENTIALS,
-        first_seen=_FIRST_SEEN,
+            first_seen=_FIRST_SEEN,
         )
 
         first_msg = min(messages, key=lambda m: m.envelope.timestamp)

@@ -9,6 +9,7 @@ primary_region = "iad"
 [env]
   PORT = "8443"
   TRUST_PROXY = "1"
+  CLIENT_IP_HEADER = "fly-client-ip"
   MAX_ROOMS = "500"
   MAX_PEERS_PER_ROOM = "32"
 

@@ -5,7 +5,8 @@
  * - PORT (default: 8443)
  * - BIND_HOST (default: 0.0.0.0)
  * - TLS_CERT_PATH + TLS_KEY_PATH (optional; omit when TLS is terminated by Fly.io / Render / Railway)
- * - TRUST_PROXY=1 (enable when behind a reverse proxy / PaaS TLS edge)
+ * - TRUST_PROXY=1 (only behind a reverse proxy / PaaS TLS edge: clients can forge the header otherwise)
+ * - CLIENT_IP_HEADER (default: x-forwarded-for; on Fly.io use fly-client-ip)
  * - MAX_ROOMS (default: 500)
  * - MAX_PEERS_PER_ROOM (default: 32)
  */
@@ -31,6 +32,7 @@ async function main(): Promise<void> {
   const relay = new SwarmSecRelayServer({
     tls,
     trustProxy,
+    clientIpHeader: process.env.CLIENT_IP_HEADER,
     maxRooms,
     maxPeersPerRoom,
   });

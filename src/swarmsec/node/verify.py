@@ -1,5 +1,6 @@
 """Peer-side verification of gossip messages."""
 
+import asyncio
 import base64
 import hashlib
 import logging
@@ -145,7 +146,7 @@ class MessageVerifier:
 
         # 3. Verify the registrar's Ed25519 signatures on the credential itself
         if not self.registrar_pubkeys:
-            self._fetch_registrar_pubkeys()
+            await asyncio.to_thread(self._fetch_registrar_pubkeys)
 
         if not self.registrar_pubkeys:
             return False, "Registrar public keys unavailable"
@@ -194,7 +195,7 @@ class MessageVerifier:
         # 6. Refuse a timestamp from the future. It would skip the vesting period.
         try:
             sent_at = parse_iso8601(message.envelope.timestamp)
-        except ValueError:
+        except (ValueError, OverflowError):
             return False, "Invalid timestamp"
         if sent_at > datetime.now(UTC) + MAX_CLOCK_SKEW:
             return False, "Timestamp is in the future"

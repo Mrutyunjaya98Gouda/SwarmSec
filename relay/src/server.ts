@@ -30,6 +30,8 @@ export interface RelayServerOptions {
     cert: string | Buffer;
   };
   trustProxy?: boolean;
+  /** Header in which the proxy puts the client's address. Used only with trustProxy. */
+  clientIpHeader?: string;
   maxRooms?: number;
   maxPeersPerRoom?: number;
   maxConnectionsPerMinutePerIp?: number;
@@ -69,6 +71,8 @@ interface SocketContext {
 
 const MAX_CLOCK_SKEW_MS = 2 * 60_000;
 const SWEEP_INTERVAL_MS = 15_000;
+/** Clients send a heartbeat every 5 s. After this silence their place may be taken over. */
+const PEER_SILENT_MS = 15_000;
 
 export class SwarmSecRelayServer {
   private server: http.Server | https.Server | null = null;
@@ -86,6 +90,7 @@ export class SwarmSecRelayServer {
   private readonly idleRoomTtlMs: number;
   private readonly maxRoomAgeMs: number;
   private readonly trustProxy: boolean;
+  private readonly clientIpHeader: string;
   private readonly tls?: { key: string | Buffer; cert: string | Buffer };
   private readonly onRawFrame?: (
     rawText: string,
@@ -100,6 +105,7 @@ export class SwarmSecRelayServer {
     this.idleRoomTtlMs = options.idleRoomTtlMs ?? 60 * 60_000;
     this.maxRoomAgeMs = options.maxRoomAgeMs ?? 24 * 60 * 60_000;
     this.trustProxy = Boolean(options.trustProxy);
+    this.clientIpHeader = (options.clientIpHeader || "x-forwarded-for").toLowerCase();
     this.tls = options.tls;
     this.onRawFrame = options.onRawFrame;
   }
@@ -212,7 +218,7 @@ export class SwarmSecRelayServer {
 
   private extractClientIp(req: http.IncomingMessage): string {
     if (this.trustProxy) {
-      const forwarded = req.headers["x-forwarded-for"];
+      const forwarded = req.headers[this.clientIpHeader];
       if (typeof forwarded === "string" && forwarded.trim().length > 0) {
         return forwarded.split(",")[0].trim();
       }
@@ -414,6 +420,18 @@ export class SwarmSecRelayServer {
         // Replace stale un-admitted or duplicate socket for same peerId cleanly
         const existing = room.peers.get(msg.peerId);
         if (existing && existing.ws !== ws) {
+          // Joining needs only the room and peer ID, so it must not throw out a member
+          // who is still there. A member who lost the connection gets back in soon.
+          const lastSeenMs = this.socketCtx.get(existing.ws)?.lastSeenMs ?? 0;
+          if (
+            existing.admitted &&
+            existing.ws.readyState === WebSocket.OPEN &&
+            Date.now() - lastSeenMs < PEER_SILENT_MS
+          ) {
+            this.sendError(ws, "SERVER_BUSY", "This peer is still connected. Try again shortly.");
+            ws.close(1013, "PEER_CONNECTED");
+            return;
+          }
           try {
             existing.ws.close(1000, "Replaced by new connection");
           } catch {
@@ -517,6 +535,8 @@ export class SwarmSecRelayServer {
           this.sendError(ws, "UNAUTHORIZED", "fromPeerId does not match authenticated socket.");
           return;
         }
+        // An evicted or replaced socket can still send until its close completes.
+        if (ctx.role === "peer" && room.peers.get(ctx.peerId)?.ws !== ws) return;
 
         // Un-admitted peers may ONLY send pairwise handshake frames strictly to the Host
         if (!ctx.admitted) {
@@ -615,6 +635,9 @@ export class SwarmSecRelayServer {
 
   private sweepIdleRooms(): void {
     const now = Date.now();
+    for (const [ip, attempts] of this.connAttemptsByIp) {
+      if (attempts.every((ts) => now - ts >= 60_000)) this.connAttemptsByIp.delete(ip);
+    }
     for (const [roomId, room] of this.rooms.entries()) {
       const idle = now - room.lastActivityMs > this.idleRoomTtlMs;
       const expired = now - room.createdAtMs > this.maxRoomAgeMs;

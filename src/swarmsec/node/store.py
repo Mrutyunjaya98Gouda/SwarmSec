@@ -1,6 +1,7 @@
 """Durable node state: accepted messages, when they arrived, and revocations."""
 
 import json
+import logging
 import os
 import sqlite3
 from contextlib import closing
@@ -8,6 +9,8 @@ from contextlib import closing
 from swarmsec.crypto.timeutil import utc_now_iso
 from swarmsec.node.models import SwarmSecMessage
 from swarmsec.registrar.models import CredentialStatusUpdate
+
+logger = logging.getLogger(__name__)
 
 
 def state_db_path() -> str:
@@ -48,7 +51,14 @@ class NodeStore:
     def load_messages(self) -> list[tuple[SwarmSecMessage, str]]:
         with closing(self._connect()) as conn:
             rows = conn.execute("SELECT body, first_seen FROM messages ORDER BY rowid").fetchall()
-        return [(SwarmSecMessage.model_validate_json(body), seen) for body, seen in rows]
+        messages = []
+        for body, seen in rows:
+            try:
+                messages.append((SwarmSecMessage.model_validate_json(body), seen))
+            except ValueError as e:
+                # One bad row must not keep the node from starting.
+                logger.error("Skipped a stored message that is not valid: %s", e)
+        return messages
 
     def add_revocation(self, update: CredentialStatusUpdate) -> None:
         with closing(self._connect()) as conn, conn:

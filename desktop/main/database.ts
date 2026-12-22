@@ -284,12 +284,21 @@ export class SwarmSecDatabase {
     const targetRef = extractTargetRef(message);
     const validUntil = message.payload.type === "indicator" ? message.payload.valid_until ?? null : null;
 
+    // The first valid copy wins. A forged copy that arrived earlier must not block the real one.
     this.db.run(
-      `INSERT OR IGNORE INTO threat_messages (
+      `INSERT INTO threat_messages (
         message_id, stix_type, stix_id, sender_cred_id, target_ref,
         payload_timestamp, valid_until, received_at,
         signature_valid, transport_mode, registrar_status, message_json
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);`,
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT (message_id) DO UPDATE SET
+        stix_type = excluded.stix_type, stix_id = excluded.stix_id,
+        sender_cred_id = excluded.sender_cred_id, target_ref = excluded.target_ref,
+        payload_timestamp = excluded.payload_timestamp, valid_until = excluded.valid_until,
+        received_at = excluded.received_at, signature_valid = excluded.signature_valid,
+        transport_mode = excluded.transport_mode, registrar_status = excluded.registrar_status,
+        message_json = excluded.message_json
+      WHERE threat_messages.signature_valid = 0 AND excluded.signature_valid = 1;`,
       [
         message.envelope.message_id,
         message.payload.type,

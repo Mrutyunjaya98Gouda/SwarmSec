@@ -121,7 +121,7 @@ def compute_corroboration_score(
     score = 0.0
     
     # Sort messages by timestamp to process the "first" reporter first
-    sorted_messages = sorted(messages, key=lambda m: m.envelope.timestamp)
+    sorted_messages = sorted(messages, key=lambda m: parse_iso8601(m.envelope.timestamp))
     
     for msg in sorted_messages:
         cred_id = msg.envelope.credential_id
@@ -189,7 +189,7 @@ def compute_corroboration_score(
             indicator_creators[m.envelope.message_id] = m.envelope.credential_id
             
         # Sort feedbacks chronologically to calculate inter-arrival velocity
-        sorted_feedbacks = sorted(feedbacks, key=lambda f: f.envelope.timestamp)
+        sorted_feedbacks = sorted(feedbacks, key=lambda f: parse_iso8601(f.envelope.timestamp))
         
         # Keep track of previous feedback time to detect bursts
         prev_feedback_dt = None

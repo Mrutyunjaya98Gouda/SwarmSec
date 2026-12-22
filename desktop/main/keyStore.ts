@@ -230,11 +230,13 @@ export function verifyCanonicalSignature(
   signatureB64: string
 ): boolean {
   try {
-    const pubKey = crypto.createPublicKey({
-      key: Buffer.from(publicKeyDerB64, "base64"),
-      format: "der",
-      type: "spki",
-    });
+    const keyDer = Buffer.from(publicKeyDerB64, "base64");
+    // Peer IDs are a hash of this text. Node ignores stray characters in base64, so
+    // without this check one key could be written in many ways and pose as many peers.
+    if (keyDer.toString("base64") !== publicKeyDerB64) {
+      return false;
+    }
+    const pubKey = crypto.createPublicKey({ key: keyDer, format: "der", type: "spki" });
     if (pubKey.asymmetricKeyType !== "ed25519") {
       return false;
     }

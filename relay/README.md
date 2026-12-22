@@ -32,6 +32,8 @@ docker run -p 8443:8443 \
   swarmsec-relay
 ```
 
+Set `TRUST_PROXY=1` only when a proxy in front of the relay sets the client address. Otherwise clients can forge it and avoid the connection limit. `CLIENT_IP_HEADER` names the header: `x-forwarded-for` by default, `fly-client-ip` on Fly.io.
+
 ## Using Your Relay URL in SwarmSec Desktop
 - Paste `wss://<your-relay-host>` into **Privacy & Settings → Internet Relay Server URL**, OR
 - Launch with `SWARMSEC_RELAY_URL=wss://<your-relay-host> npm start`.

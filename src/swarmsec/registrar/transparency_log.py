@@ -16,6 +16,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import os
 from pathlib import Path
 from typing import Any
 
@@ -56,11 +57,19 @@ class TransparencyLog:
                     self._entries.append(TransparencyLogEntry(**entry_dict))
 
     def _persist_entry(self, entry: TransparencyLogEntry) -> None:
-        """Append a single entry to the JSON-lines file."""
+        """Append a single entry to the JSON-lines file, or leave the file as it was."""
         if self._log_path:
             self._log_path.parent.mkdir(parents=True, exist_ok=True)
-            with open(self._log_path, "a") as f:
-                f.write(entry.model_dump_json() + "\n")
+            with open(self._log_path, "ab", buffering=0) as f:
+                size = f.seek(0, os.SEEK_END)
+                line = (entry.model_dump_json() + "\n").encode("utf-8")
+                try:
+                    if f.write(line) != len(line):
+                        raise OSError(f"Incomplete write to {self._log_path}")
+                    os.fsync(f.fileno())
+                except OSError:
+                    f.truncate(size)
+                    raise
 
     @staticmethod
     def _compute_entry_hash(prev_hash: str, payload_canonical: bytes) -> str:
@@ -103,8 +112,9 @@ class TransparencyLog:
             entry_hash=entry_hash,
         )
 
-        self._entries.append(entry)
+        # On disk first: an entry that was not saved must not be handed out or built on.
         self._persist_entry(entry)
+        self._entries.append(entry)
 
         return entry
 

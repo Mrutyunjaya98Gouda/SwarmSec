@@ -38,7 +38,7 @@ from swarmsec.registrar.models import (
 )
 from swarmsec.registrar.org_store import OrgStore
 from swarmsec.registrar.transparency_log import TransparencyLog
-from swarmsec.settings import dev_mode
+from swarmsec.settings import ConfigurationError, dev_mode
 
 logger = logging.getLogger(__name__)
 
@@ -66,6 +66,17 @@ async def lifespan(app: FastAPI):
     if key_dir:
         os.makedirs(key_dir, exist_ok=True)
 
+    # Checked before the keys, because a registrar with history must not get new ones.
+    default_log_file = os.path.join(key_dir, "transparency_log.jsonl") if key_dir else None
+    log_file = os.environ.get("SWARMSEC_LOG_FILE", default_log_file)
+    try:
+        _TRANSPARENCY_LOG = TransparencyLog(log_file)
+        is_valid, reason = _TRANSPARENCY_LOG.verify_chain()
+    except ValueError as e:
+        is_valid, reason = False, str(e)
+    if not is_valid:
+        raise ConfigurationError(f"The transparency log {log_file} is damaged: {reason}")
+
     for i in range(1, 4):
         default_key_file = os.path.join(key_dir, f"registrar_{i}.key") if key_dir else f"registrar_{i}.key"
         key_file = os.environ.get(f"SWARMSEC_REGISTRAR_KEY_FILE_{i}", default_key_file)
@@ -73,6 +84,11 @@ async def lifespan(app: FastAPI):
             priv = load_private_key(key_file)
             _REGISTRAR_PRIVATE_KEYS.append(priv)
             _REGISTRAR_PUBLIC_KEYS.append(priv.public_key())
+        elif len(_TRANSPARENCY_LOG) > 0:
+            raise ConfigurationError(
+                f"{key_file} is missing, but the log already holds credentials signed with it. "
+                "Restore the key from a backup."
+            )
         else:
             priv, pub = generate_keypair()
             _REGISTRAR_PRIVATE_KEYS.append(priv)
@@ -86,10 +102,6 @@ async def lifespan(app: FastAPI):
                 public_name=base_name + ".pub"
             )
 
-    # Initialize the transparency log (in-memory for tests, or file-backed if configured)
-    default_log_file = os.path.join(key_dir, "transparency_log.jsonl") if key_dir else None
-    log_file = os.environ.get("SWARMSEC_LOG_FILE", default_log_file)
-    _TRANSPARENCY_LOG = TransparencyLog(log_file)
     _ORG_STORE = OrgStore(os.path.join(key_dir, "org_credentials.json") if key_dir else None)
 
     if dev_mode():

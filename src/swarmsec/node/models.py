@@ -2,12 +2,15 @@
 
 import hashlib
 from enum import Enum
-from typing import Any
+from typing import Annotated, Any, Literal
 from uuid import uuid4
 
 from pydantic import BaseModel, Field
 
 from swarmsec.crypto.timeutil import utc_now_iso
+
+# Receivers index messages by these IDs and ask the registrar about credential IDs.
+WireId = Annotated[str, Field(pattern=r"^[A-Za-z0-9_-]{1,128}$")]
 
 # -------------------------------------------------------------------------
 # Constrained STIX 2.1 Models
@@ -28,26 +31,30 @@ class StixExternalReference(BaseModel):
 
 class StixIndicator(BaseModel):
     """A minimal STIX 2.1 Indicator object."""
-    type: str = "indicator"
-    id: str = Field(default_factory=lambda: f"indicator--{uuid4()}")
+    type: Literal["indicator"] = "indicator"
+    id: str = Field(
+        default_factory=lambda: f"indicator--{uuid4()}", pattern=r"^indicator--[A-Za-z0-9_-]{1,80}$"
+    )
     created: str = Field(default_factory=utc_now_iso)
     modified: str = Field(default_factory=utc_now_iso)
     name: str | None = None
-    pattern: str  # e.g., "[ipv4-addr:value = '198.51.100.1']"
+    pattern: str = Field(min_length=1, max_length=4096)  # e.g., "[ipv4-addr:value = '198.51.100.1']"
     pattern_type: str = "stix"
     valid_from: str = Field(default_factory=utc_now_iso)
     object_marking_refs: list[TLPMarking]
-    external_references: list[StixExternalReference] = Field(default_factory=list)
+    external_references: list[StixExternalReference] = Field(default_factory=list, max_length=8)
 
 
 class StixOpinion(BaseModel):
     """A minimal STIX 2.1 Opinion object for feedback."""
-    type: str = "opinion"
-    id: str = Field(default_factory=lambda: f"opinion--{uuid4()}")
+    type: Literal["opinion"] = "opinion"
+    id: str = Field(
+        default_factory=lambda: f"opinion--{uuid4()}", pattern=r"^opinion--[A-Za-z0-9_-]{1,80}$"
+    )
     created: str = Field(default_factory=utc_now_iso)
     modified: str = Field(default_factory=utc_now_iso)
-    opinion: str  # "strongly-agree", "agree", "neutral", "disagree", "strongly-disagree"
-    object_refs: list[str]  # IDs of the Indicators being opined on
+    opinion: Literal["strongly-agree", "agree", "neutral", "disagree", "strongly-disagree"]
+    object_refs: list[str] = Field(min_length=1, max_length=8)  # the Indicators being opined on
     object_marking_refs: list[TLPMarking]
 
 
@@ -57,10 +64,10 @@ class StixOpinion(BaseModel):
 
 class SignableEnvelopeFields(BaseModel):
     """The fields of the envelope that are canonicalized and signed."""
-    credential_id: str
+    credential_id: WireId
     sequence_number: int
     timestamp: str = Field(default_factory=utc_now_iso)
-    message_id: str = Field(default_factory=lambda: str(uuid4()))
+    message_id: WireId = Field(default_factory=lambda: str(uuid4()))
     payload_hash: str  # SHA-256 of the canonicalized STIX payload
 
     def model_dump_for_signature(self) -> dict[str, Any]:

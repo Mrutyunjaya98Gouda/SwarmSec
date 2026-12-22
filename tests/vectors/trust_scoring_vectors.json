@@ -686,6 +686,65 @@
         "independent_sources": 2,
         "flags": []
       }
+    },
+    {
+      "name": "burst_is_found_across_time_zones",
+      "target_pattern": "[file:hashes.'SHA-256' = 'ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff']",
+      "messages": [
+        {
+          "kind": "indicator",
+          "credential_id": "peer-000000000001",
+          "message_id": "msg-v13-01",
+          "timestamp": "2026-06-01T00:00:00Z",
+          "payload": {
+            "id": "indicator--10000013-0000-4000-8000-000000000001",
+            "pattern": "[file:hashes.'SHA-256' = 'ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff']",
+            "tlp": "CLEAR",
+            "external_references": [
+              {
+                "source_name": "a",
+                "url": "https://org1.example/1"
+              }
+            ]
+          }
+        },
+        {
+          "kind": "opinion",
+          "credential_id": "peer-000000000002",
+          "message_id": "msg-v13-02",
+          "timestamp": "2026-06-10T10:00:00Z",
+          "payload": {
+            "id": "opinion--10000013-0000-4000-8000-000000000002",
+            "opinion": "agree",
+            "object_refs": [
+              "indicator--10000013-0000-4000-8000-000000000001"
+            ],
+            "tlp": "CLEAR"
+          }
+        },
+        {
+          "kind": "opinion",
+          "credential_id": "peer-000000000003",
+          "message_id": "msg-v13-03",
+          "timestamp": "2026-06-10T15:00:00+05:30",
+          "payload": {
+            "id": "opinion--10000013-0000-4000-8000-000000000003",
+            "opinion": "agree",
+            "object_refs": [
+              "indicator--10000013-0000-4000-8000-000000000001"
+            ],
+            "tlp": "CLEAR"
+          }
+        }
+      ],
+      "expected": {
+        "status": "CONFIRMED — medium corroboration",
+        "local_corroboration_score": 1.7,
+        "independent_sources": 3,
+        "flags": [
+          "velocity_burst_penalty"
+        ]
+      }
     }
   ]
 }

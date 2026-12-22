@@ -141,11 +141,10 @@ export function verifyCanonicalEd25519(
   try {
     const canonical = canonicalize(payload);
     if (typeof canonical !== "string") return false;
-    const pubKey = crypto.createPublicKey({
-      key: Buffer.from(publicKeyDerB64, "base64"),
-      format: "der",
-      type: "spki",
-    });
+    // One key must have one spelling, because peer IDs are a hash of this text.
+    const keyDer = Buffer.from(publicKeyDerB64, "base64");
+    if (keyDer.toString("base64") !== publicKeyDerB64) return false;
+    const pubKey = crypto.createPublicKey({ key: keyDer, format: "der", type: "spki" });
     return crypto.verify(
       null,
       Buffer.from(canonical, "utf8"),
