@@ -40,6 +40,8 @@ from swarmsec.registrar.org_store import OrgStore
 from swarmsec.registrar.transparency_log import TransparencyLog
 from swarmsec.settings import ConfigurationError, dev_mode
 
+# The operator copies the key fingerprints from this log.
+logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
 # Global state for the demo registrar

@@ -25,8 +25,10 @@ fly deploy
 ### Option C: Self-Hosted Docker with Direct TLS
 ```bash
 docker build -t swarmsec-relay ./relay
+# certs/ holds copies of fullchain.pem and privkey.pem that UID 1000 can read.
+# Certbot's live/ directory has only links, which don't work inside the container.
 docker run -p 8443:8443 \
-  -v /etc/letsencrypt/live/relay.example.com:/certs:ro \
+  -v "$PWD/certs:/certs:ro" \
   -e TLS_CERT_PATH=/certs/fullchain.pem \
   -e TLS_KEY_PATH=/certs/privkey.pem \
   swarmsec-relay

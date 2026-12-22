@@ -27,7 +27,7 @@ SwarmSec is a decentralized, pseudonymous threat-intelligence sharing desktop ap
 | npm package `swarmsec-desktop` | **Unclaimed (`E404`); Not Published** | Name availability checked via `npm view swarmsec-desktop` (`E404`). Clean-prefix `npm install -g --allow-scripts=electron` of `swarmsec-desktop-0.3.0.tgz` verified CLI launch; on bleeding-edge Node 26, Electron's `extract-zip` may need manual cache extraction (use Node 20/22 LTS). |
 | Platform Desktop Packages | **Linux verified for 0.2.0 / Windows and macOS not verified** | `SwarmSec-0.2.0.AppImage` and `linux-unpacked` built cleanly and passed headless boot checks (verifying fail-closed default & `--insecure-test-keystore` + SQLite WASM). Windows NSIS & macOS DMG are not built/tested on this Linux machine. |
 | Private key at rest | **Fail-Closed `safeStorage`** | Refuses to store unencrypted keys unless explicitly launched with `--insecure-test-keystore` (renders a persistent red warning banner). |
-| Trust scoring & Constrained STIX 2.1 | **Python and TypeScript agree on shared vectors** | Both scorers must give the same result for 12 scoring cases and 7 entropy cases in [tests/vectors/trust_scoring_vectors.json](tests/vectors/trust_scoring_vectors.json). Two cases cover changed timestamps. |
+| Trust scoring & Constrained STIX 2.1 | **Python and TypeScript agree on shared vectors** | Both scorers must give the same result for 13 scoring cases and 7 entropy cases in [tests/vectors/trust_scoring_vectors.json](tests/vectors/trust_scoring_vectors.json). Three cases cover changed timestamps. |
 
 ---
 
@@ -105,7 +105,7 @@ npm run pack:win     # NSIS Installer (not built/verified on Linux)
 
 ## Python Registrar & Node
 
-The registrar vets organizations and signs credentials. The node is the headless prototype of the same protocol.
+The registrar vets organizations and signs credentials. The node is a headless prototype with the same credentials and scoring. It uses its own message format over HTTP, so it can't exchange messages with the desktop app.
 
 ```bash
 python3 -m venv .venv && .venv/bin/pip install -r requirements.txt && .venv/bin/pip install -e .

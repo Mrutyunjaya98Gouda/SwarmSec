@@ -1,5 +1,7 @@
 # SwarmSec Desktop — Remediation Tracker (`desktop-app`)
 
+> This page records the 0.2.0 state. Test counts and package names below are from that version.
+
 **Current status:** Remediated desktop implementation with local Linux single-host verification (3-process `wss://` integration, paired WebRTC/relay unit verification, shared Python/TS scoring vectors, clean `npm install -g` CLI test, and Linux AppImage/unpacked binary smoke tests). **Not yet signed off on two physical laptops over live Wi-Fi or Windows/macOS installers.**
 
 ---

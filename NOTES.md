@@ -16,6 +16,8 @@ An operator vets an organization once, outside this software, and gives it a ran
 
 Every issued credential and signed revocation update is canonicalized (RFC 8785) and appended to a hash-chained JSON-lines transparency log (`SWARMSEC_LOG_FILE`). The log also supports Merkle roots (`/log/root`) and inclusion proofs (`/log/proof/{index}`).
 
+The registrar checks this chain when it starts. It refuses to run if the log is damaged, or if the log has entries but a signing key is missing. An entry is flushed to disk before anyone receives it, and a failed write leaves the file as it was. The chain does not reveal that the newest entries were cut off, because nothing outside the log records its length.
+
 ### Revocation Verification & Propagation
 
 Revocations (`POST /credential/{id}/revoke`) require an existing credential (returning HTTP 404 otherwise), produce a 2-of-3 signed `CredentialStatusUpdate`, and append the full signed object to the transparency log while keeping the original issuance credential immutable. Peers verify both the 2-of-3 issuance signatures and the 2-of-3 revocation signatures, cache credentials with a 60s TTL, support push propagation via `POST /gossip/revocation`, and read `GET /revocations` from the registrar at start and every minute, so a missed push is recovered.
@@ -55,6 +57,12 @@ Feedback uses STIX 2.1 Opinion objects (`StixOpinion`) with values `strongly-agr
 ### Timestamps
 
 Senders choose their own timestamps, so vesting also uses the receiver's clock. A report counts as no older than the moment this node received it, and an opinion as no later. Messages dated more than five minutes ahead are refused. The trade-off is that a node that joins late gives less vesting weight than one that was there from the start, so two honest nodes can show slightly different scores.
+
+### IDs Are Used Once
+
+Opinions and sightings name a report by its ID. If a second report could use the same ID, it would inherit every endorsement of the first, so one credential could make any indicator look confirmed. A node refuses a message whose message ID or STIX object ID is already in use, and the desktop scorer ignores all but the first that arrived. This also means that STIX updates under the same ID are not supported.
+
+**Known limit:** the sender chooses the ID. A credentialed peer who receives a report first can forward a different one with the same ID to nodes that have not seen it, and those nodes then refuse the original. Deriving the ID from the content would close this, but it changes the message format.
 
 ### Correlated-Evidence Down-Weighting Formula
 

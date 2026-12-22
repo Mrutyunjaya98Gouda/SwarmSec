@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import socket
 import subprocess
 import sys
@@ -45,19 +46,24 @@ class Network:
         })
 
     def start(self, name, app, port, env):
-        clean = {k: v for k, v in os.environ.items() if not k.startswith(("SWARMSEC_", "TLS_"))}
         directory = self.root / name
         directory.mkdir(exist_ok=True)
-        self.processes[name] = subprocess.Popen(
-            [sys.executable, "-m", "uvicorn", app, "--host", "127.0.0.1", "--port", str(port)],
-            cwd=directory, env={**clean, "PYTHONPATH": str(SRC), "SWARMSEC_DEV_MODE": "1", **env},
-            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-        )
+        with open(directory / "output.log", "ab") as output:
+            self.processes[name] = self.run(app, port, directory, env, output)
         url = f"http://127.0.0.1:{port}"
         wait_until(lambda: httpx.get(f"{url}/health").status_code == 200)
         return url
 
-    def node(self, name, org, port, peers=()):
+    @staticmethod
+    def run(app, port, directory, env, output):
+        clean = {k: v for k, v in os.environ.items() if not k.startswith(("SWARMSEC_", "TLS_"))}
+        return subprocess.Popen(
+            [sys.executable, "-m", "uvicorn", app, "--host", "127.0.0.1", "--port", str(port)],
+            cwd=directory, env={**clean, "PYTHONPATH": str(SRC), "SWARMSEC_DEV_MODE": "1", **env},
+            stdout=output, stderr=output,
+        )
+
+    def node(self, name, org, port, peers=(), pins=""):
         directory = self.root / name
         directory.mkdir(exist_ok=True)
         key = directory / "node.key"
@@ -73,6 +79,7 @@ class Network:
             (directory / "credential.json").write_text(json.dumps(reply.json()["credential"]))
         return self.start(name, "swarmsec.node.app:app", port, {
             "REGISTRAR_URL": self.registrar, "PEERS": ",".join(peers),
+            "SWARMSEC_REGISTRAR_FINGERPRINTS": pins,
             "SWARMSEC_NODE_KEY_FILE": str(key),
             "SWARMSEC_NODE_CREDENTIAL_FILE": str(directory / "credential.json"),
         })
@@ -97,6 +104,19 @@ def network(tmp_path):
 def feed(net, url, name):
     items = httpx.get(f"{url}/feed", headers=net.operator(name)).json()["ranked_indicators"]
     return {i["pattern"]: i for i in items}
+
+
+def test_a_node_pins_the_fingerprints_that_the_registrar_prints(network):
+    log = (network.root / "registrar" / "output.log").read_text()
+    printed = re.search(r"Registrar key fingerprints: (\S+)", log).group(1)
+    for pins, expected in ((printed, 200), (",".join(["0" * 64] * 3), 400)):
+        name = f"node-{expected}"
+        url = network.node(name, "org-a", free_port(), pins=pins)
+        author = network.node(f"author-{expected}", "org-b", free_port(), peers=())
+        httpx.post(f"{author}/publish", json={"pattern": PATTERN},
+                   headers=network.operator(f"author-{expected}")).raise_for_status()
+        message = httpx.get(f"{author}/messages").json()[0]
+        assert httpx.post(f"{url}/gossip", json=message).status_code == expected
 
 
 def test_nodes_share_corroborate_restart_and_revoke(network):
