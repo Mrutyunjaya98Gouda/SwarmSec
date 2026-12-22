@@ -17,18 +17,19 @@ import httpx
 
 from swarmsec.crypto.keys import (
     generate_keypair,
-    load_private_key,
     load_public_key,
     save_keypair,
-    serialize_private_key,
     serialize_public_key,
 )
+from swarmsec.node.access import token_path
 from swarmsec.node.scoring import (
     HIGH_CORROBORATION_THRESHOLD,
     MEDIUM_CORROBORATION_THRESHOLD,
 )
+from swarmsec.registrar.allowlist import new_enrolment
 from swarmsec.registrar.credential import verify_credential
 from swarmsec.registrar.models import Credential
+from swarmsec.settings import tls_verify
 
 ADVISORY_DISCLAIMER = (
     "ADVISORY ONLY: SwarmSec computes local corroboration scores and trust rankings. "
@@ -40,12 +41,25 @@ def _resolve_verify(ca_cert: str | None = None, insecure: bool = False) -> str |
     """Resolve TLS verification setting for CLI HTTP requests."""
     if insecure:
         return False
-    if ca_cert:
-        return ca_cert
-    env_ca = os.environ.get("TLS_CA_PATH")
-    if env_ca and os.path.exists(env_ca):
-        return env_ca
-    return True
+    return ca_cert or tls_verify()
+
+
+def _operator_headers() -> dict[str, str]:
+    """Read the node's operator token from the environment or the token file."""
+    token = os.environ.get("SWARMSEC_NODE_TOKEN", "").strip()
+    if not token:
+        try:
+            with open(token_path(), encoding="utf-8") as f:
+                token = f.read().strip()
+        except OSError:
+            click.secho(
+                "No operator token. Set SWARMSEC_NODE_TOKEN, or SWARMSEC_NODE_TOKEN_FILE "
+                "to the file that the node wrote.",
+                fg="yellow",
+                err=True,
+            )
+            return {}
+    return {"Authorization": f"Bearer {token}"}
 
 
 @click.group()
@@ -65,13 +79,32 @@ def keygen(out):
 
 
 @cli.command()
+@click.option("--identity", required=True, help="ID of the organization you have vetted.")
+def enrol(identity):
+    """Create an enrolment secret for an organization (registrar operators)."""
+    try:
+        secret, digest = new_enrolment(identity)
+    except ValueError as e:
+        raise click.BadParameter(str(e), param_hint="--identity") from e
+    click.echo("Give this secret to the organization over a private channel. It is shown once:")
+    click.echo(f"  {secret}")
+    click.echo("Add this entry to SWARMSEC_ORG_SECRETS on the registrar:")
+    click.echo(f"  {identity}:{digest}")
+
+
+@cli.command()
 @click.option("--registrar", required=True, help="URL of the registrar service.")
 @click.option("--identity", required=True, help="Your real-world organization ID.")
 @click.option("--key", required=True, type=click.Path(exists=True), help="Path to your public key (.pub).")
+@click.option(
+    "--secret",
+    envvar="SWARMSEC_ENROLMENT_SECRET",
+    help="Enrolment secret from the registrar operator. Prefer the environment variable.",
+)
 @click.option("--out", type=click.Path(), default="credential.json", help="Path to save issued credential.")
 @click.option("--ca-cert", type=click.Path(exists=True), default=None, help="Path to CA bundle for HTTPS.")
 @click.option("--insecure", is_flag=True, help="Skip TLS certificate verification (local self-signed dev).")
-def register(registrar, identity, key, out, ca_cert, insecure):
+def register(registrar, identity, key, secret, out, ca_cert, insecure):
     """Register with the registrar to receive a credential."""
     pub_key = load_public_key(key)
     raw_pub = serialize_public_key(pub_key)
@@ -80,6 +113,7 @@ def register(registrar, identity, key, out, ca_cert, insecure):
     req_data = {
         "org_id": identity,
         "pseudonym_public_key": b64_pub,
+        "enrolment_secret": secret,
     }
 
     try:
@@ -168,23 +202,12 @@ def log_verify(registrar, ca_cert, insecure):
 
 @cli.command()
 @click.option("--node", default="http://localhost:8001", help="URL of the local SwarmSec node daemon.")
-@click.option("--credential", required=True, type=click.Path(exists=True), help="Path to credential.json.")
-@click.option("--key", required=True, type=click.Path(exists=True), help="Path to private key (.key).")
 @click.option("--pattern", required=True, help="STIX pattern (e.g. [ipv4-addr:value = '198.51.100.1']).")
 @click.option("--ca-cert", type=click.Path(exists=True), default=None, help="Path to CA bundle for HTTPS.")
 @click.option("--insecure", is_flag=True, help="Skip TLS certificate verification.")
-def submit(node, credential, key, pattern, ca_cert, insecure):
+def submit(node, pattern, ca_cert, insecure):
     """Publish a new indicator report to the SwarmSec node."""
-    with open(credential, "r") as f:
-        cred = json.load(f)
-
-    priv = load_private_key(key)
-    raw_priv = serialize_private_key(priv)
-    b64_priv = base64.b64encode(raw_priv).decode("ascii")
-
     req_data = {
-        "credential_id": cred["credential_id"],
-        "private_key_b64": b64_priv,
         "pattern": pattern,
     }
 
@@ -192,6 +215,7 @@ def submit(node, credential, key, pattern, ca_cert, insecure):
         resp = httpx.post(
             f"{node.rstrip('/')}/publish",
             json=req_data,
+            headers=_operator_headers(),
             timeout=10.0,
             verify=_resolve_verify(ca_cert, insecure),
         )
@@ -212,8 +236,6 @@ def submit(node, credential, key, pattern, ca_cert, insecure):
 
 @cli.command()
 @click.option("--node", default="http://localhost:8001", help="URL of the local SwarmSec node daemon.")
-@click.option("--credential", required=True, type=click.Path(exists=True), help="Path to credential.json.")
-@click.option("--key", required=True, type=click.Path(exists=True), help="Path to private key (.key).")
 @click.option("--indicator-id", required=True, help="Target indicator ID (e.g. indicator--...).")
 @click.option(
     "--opinion",
@@ -223,18 +245,9 @@ def submit(node, credential, key, pattern, ca_cert, insecure):
 )
 @click.option("--ca-cert", type=click.Path(exists=True), default=None, help="Path to CA bundle for HTTPS.")
 @click.option("--insecure", is_flag=True, help="Skip TLS certificate verification.")
-def feedback(node, credential, key, indicator_id, opinion, ca_cert, insecure):
+def feedback(node, indicator_id, opinion, ca_cert, insecure):
     """Publish an endorsement or disagreement for an indicator."""
-    with open(credential, "r") as f:
-        cred = json.load(f)
-
-    priv = load_private_key(key)
-    raw_priv = serialize_private_key(priv)
-    b64_priv = base64.b64encode(raw_priv).decode("ascii")
-
     req_data = {
-        "credential_id": cred["credential_id"],
-        "private_key_b64": b64_priv,
         "indicator_id": indicator_id,
         "opinion": opinion,
     }
@@ -243,6 +256,7 @@ def feedback(node, credential, key, indicator_id, opinion, ca_cert, insecure):
         resp = httpx.post(
             f"{node.rstrip('/')}/feedback",
             json=req_data,
+            headers=_operator_headers(),
             timeout=10.0,
             verify=_resolve_verify(ca_cert, insecure),
         )
@@ -273,6 +287,7 @@ def query(node, pattern, ca_cert, insecure):
         resp = httpx.get(
             f"{node.rstrip('/')}/query",
             params={"pattern": pattern},
+            headers=_operator_headers(),
             timeout=10.0,
             verify=_resolve_verify(ca_cert, insecure),
         )
@@ -337,6 +352,7 @@ def feed(node, ca_cert, insecure):
     try:
         resp = httpx.get(
             f"{node.rstrip('/')}/feed",
+            headers=_operator_headers(),
             timeout=10.0,
             verify=_resolve_verify(ca_cert, insecure),
         )

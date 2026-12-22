@@ -8,6 +8,7 @@ from fastapi.testclient import TestClient
 
 from swarmsec.cli.dashboard import generate_dashboard_renderable, render_dashboard_once
 from swarmsec.cli.main import ADVISORY_DISCLAIMER, cli
+from swarmsec.node.access import load_or_create_token
 from swarmsec.node.app import app as node_app
 from swarmsec.node.models import (
     SignableEnvelopeFields,
@@ -15,11 +16,13 @@ from swarmsec.node.models import (
     SwarmSecMessage,
     TLPMarking,
 )
+from tests.conftest import OPERATOR
 
 
 @pytest.fixture
 def client():
-    return TestClient(node_app)
+    load_or_create_token()
+    return TestClient(node_app, headers=OPERATOR)
 
 
 @pytest.fixture
@@ -281,7 +284,12 @@ def test_cli_verify_credential_cmd_2_of_3(runner, tmp_path):
     import json
 
     from swarmsec.crypto.canonicalize import canonicalize
-    from swarmsec.crypto.keys import generate_keypair, save_keypair, serialize_public_key, sign
+    from swarmsec.crypto.keys import (
+        generate_keypair,
+        save_keypair,
+        serialize_public_key,
+        sign,
+    )
     from swarmsec.registrar.credential import issue_credential
 
     reg_keys = [generate_keypair() for _ in range(3)]
@@ -311,3 +319,44 @@ def test_cli_verify_credential_cmd_2_of_3(runner, tmp_path):
     )
     assert res.exit_code == 0, res.output
     assert "VALID" in res.output
+
+
+@pytest.mark.parametrize(
+    ("method", "path"),
+    [
+        ("GET", "/feed"), ("GET", "/query?pattern=x"), ("GET", "/analytics/peers"),
+        ("GET", "/analytics/topology"), ("POST", "/publish"), ("POST", "/feedback"), ("POST", "/webhooks"),
+    ],
+)
+def test_operator_endpoints_refuse_missing_and_wrong_tokens(client, method, path):
+    for headers in ({"Authorization": ""}, {"Authorization": "Bearer wrong"}):
+        assert client.request(method, path, json={}, headers=headers).status_code == 401
+
+
+def test_feed_stream_needs_the_token(client):
+    from starlette.websockets import WebSocketDisconnect
+
+    with pytest.raises(WebSocketDisconnect):
+        with client.websocket_connect("/feed/stream", headers={"Authorization": "Bearer wrong"}):
+            pass
+    with client.websocket_connect("/feed/stream") as ws:
+        assert "ranked_indicators" in ws.receive_json()
+
+
+def test_other_websites_get_no_permission(client):
+    resp = client.get("/health", headers={"Origin": "https://evil.example"})
+    assert "access-control-allow-origin" not in resp.headers
+
+
+def test_peer_announcements_are_off_by_default_and_checked(client, monkeypatch):
+    body = {"peer_url": "https://peer.example"}
+    assert client.post("/peers/register", json=body).status_code == 403
+    monkeypatch.setenv("SWARMSEC_ACCEPT_PEER_ANNOUNCEMENTS", "1")
+    assert client.post("/peers/register", json={"peer_url": "file:///etc/passwd"}).status_code == 400
+    assert client.post("/peers/register", json=body).status_code == 200
+
+
+def test_webhooks_must_be_web_addresses(client, monkeypatch):
+    monkeypatch.delenv("SWARMSEC_DEV_MODE")
+    assert client.post("/webhooks", json={"url": "http://10.0.0.1/x"}).status_code == 400
+    assert client.post("/webhooks", json={"url": "https://soar.example/hook"}).status_code == 200

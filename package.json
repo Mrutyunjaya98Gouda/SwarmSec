@@ -1,9 +1,9 @@
 {
   "name": "swarmsec-desktop",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "SwarmSec — Real-time multi-laptop LAN threat-intelligence sharing desktop application",
   "author": "SwarmSec Contributors",
-  "license": "MIT",
+  "license": "Apache-2.0",
   "main": "desktop/dist-electron/main/index.cjs",
   "bin": {
     "swarmsec": "./bin/swarmsec.cjs"

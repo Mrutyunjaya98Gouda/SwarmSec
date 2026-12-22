@@ -1,13 +1,14 @@
 [build-system]
-requires = ["setuptools>=75.0"]
+requires = ["setuptools>=77.0"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "swarmsec"
-version = "0.1.0"
+version = "0.3.0"
 description = "Permissioned peer-to-peer CTI exchange with local corroboration scoring"
 readme = "README.md"
 requires-python = ">=3.11"
+license = "Apache-2.0"
 dependencies = [
     "cryptography>=43.0",
     "fastapi>=0.115",
@@ -32,6 +33,13 @@ swarmsec-eval = "swarmsec.evaluation.report:main"
 [tool.setuptools.packages.find]
 where = ["src"]
 
+[tool.ruff]
+line-length = 110
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E9", "F", "I"]
+
 [tool.pytest.ini_options]
-pythonpath = ["src"]
+pythonpath = ["src", "."]
 testpaths = ["tests"]

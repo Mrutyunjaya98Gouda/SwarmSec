@@ -76,6 +76,7 @@ export class RegistrarClient {
   public async registerOrganization(params: {
     registrarUrl: string;
     orgId: string;
+    enrolmentSecret?: string;
     localSpkiPublicKeyB64: string;
   }): Promise<LocalRegistrarRecord> {
     const url = normalizeRegistrarUrl(params.registrarUrl);
@@ -93,6 +94,7 @@ export class RegistrarClient {
       body: JSON.stringify({
         org_id: orgId,
         pseudonym_public_key: localRawPubB64,
+        enrolment_secret: params.enrolmentSecret?.trim() || null,
       }),
       signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
     });

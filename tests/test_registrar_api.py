@@ -6,6 +6,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from swarmsec.crypto.keys import generate_keypair, serialize_public_key
+from swarmsec.registrar.allowlist import hash_secret
 from swarmsec.registrar.app import app
 
 client = TestClient(app)
@@ -50,7 +51,7 @@ def test_register_rejected_unknown_org(pseudo_pubkey_b64):
             json={"org_id": "unknown-org", "pseudonym_public_key": pseudo_pubkey_b64}
         )
         assert response.status_code == 403
-        assert "not in allowlist" in response.json()["detail"].lower()
+        assert "unknown organization" in response.json()["detail"].lower()
 
 def test_revoke_credential(pseudo_pubkey_b64):
     from swarmsec.crypto.keys import deserialize_public_key
@@ -65,7 +66,7 @@ def test_revoke_credential(pseudo_pubkey_b64):
         assert reg_resp.status_code == 200
         cred_id = reg_resp.json()["credential"]["credential_id"]
 
-        response = client.post(f"/credential/{cred_id}/revoke")
+        response = client.post(f"/credential/{cred_id}/revoke", headers={"Authorization": "Bearer test-admin-token"})
         assert response.status_code == 200
         data = response.json()
         assert data["credential_id"] == cred_id
@@ -88,7 +89,7 @@ def test_revoke_credential(pseudo_pubkey_b64):
 
 def test_revoke_unknown_credential_returns_404():
     with client:
-        response = client.post("/credential/non-existent-id/revoke")
+        response = client.post("/credential/non-existent-id/revoke", headers={"Authorization": "Bearer test-admin-token"})
         assert response.status_code == 404
 
 
@@ -102,8 +103,7 @@ def test_org_mapping_recorded_internally(pseudo_pubkey_b64):
         )
         assert resp.status_code == 200
         cred_id = resp.json()["credential"]["credential_id"]
-        assert "org-c" in reg_app._ORG_MAPPINGS
-        assert any(m["credential_id"] == cred_id for m in reg_app._ORG_MAPPINGS["org-c"])
+        assert reg_app._ORG_STORE.current("org-c") == cred_id
         # Also verify lifespan did not duplicate registrar keys across multiple TestClient entries
         assert len(client.get("/pubkeys").json()["public_keys_b64"]) == 3
 
@@ -190,7 +190,7 @@ def test_custom_allowed_orgs_and_admin_revoke_token(tmp_path, monkeypatch, pseud
     import swarmsec.registrar.app as app_module
 
     monkeypatch.setenv("SWARMSEC_REGISTRAR_KEY_DIR", str(tmp_path / "reg-data"))
-    monkeypatch.setenv("SWARMSEC_ALLOWED_ORGS", "my-custom-soc,partner-cert")
+    monkeypatch.setenv("SWARMSEC_ORG_SECRETS", f"my-custom-soc:{hash_secret('s3cret')}")
     monkeypatch.setenv("SWARMSEC_ADMIN_TOKEN", "super-secret-admin-token")
 
     importlib.reload(app_module)
@@ -203,10 +203,10 @@ def test_custom_allowed_orgs_and_admin_revoke_token(tmp_path, monkeypatch, pseud
             )
             assert denied.status_code == 403
 
-            # Custom org from SWARMSEC_ALLOWED_ORGS accepted
+            # An enrolled org with its secret is accepted
             allowed = custom_client.post(
                 "/register",
-                json={"org_id": "my-custom-soc", "pseudonym_public_key": pseudo_pubkey_b64},
+                json={"org_id": "my-custom-soc", "pseudonym_public_key": pseudo_pubkey_b64, "enrolment_secret": "s3cret"},
             )
             assert allowed.status_code == 200
             cred_id = allowed.json()["credential"]["credential_id"]
@@ -230,6 +230,6 @@ def test_custom_allowed_orgs_and_admin_revoke_token(tmp_path, monkeypatch, pseud
             assert ok.json()["new_status"] == "revoked"
     finally:
         monkeypatch.delenv("SWARMSEC_REGISTRAR_KEY_DIR", raising=False)
-        monkeypatch.delenv("SWARMSEC_ALLOWED_ORGS", raising=False)
+        monkeypatch.delenv("SWARMSEC_ORG_SECRETS", raising=False)
         monkeypatch.delenv("SWARMSEC_ADMIN_TOKEN", raising=False)
         importlib.reload(app_module)

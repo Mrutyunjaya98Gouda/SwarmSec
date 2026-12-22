@@ -5,21 +5,28 @@ and transparency log verification.
 """
 
 import base64
+import hashlib
 import hmac
+import json
+import logging
 import os
+import threading
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Header, HTTPException
 from pydantic import BaseModel
 
+from swarmsec.crypto.canonicalize import canonicalize
 from swarmsec.crypto.keys import (
     generate_keypair,
     serialize_public_key,
+    sign,
 )
-from swarmsec.registrar.allowlist import is_allowed
+from swarmsec.registrar.allowlist import is_enrolled, load_enrolments
 from swarmsec.registrar.credential import (
     issue_credential,
     update_status,
+    verify_status_update,
 )
 from swarmsec.registrar.models import (
     Credential,
@@ -29,26 +36,31 @@ from swarmsec.registrar.models import (
     RegistrationResponse,
     TransparencyLogEntry,
 )
+from swarmsec.registrar.org_store import OrgStore
 from swarmsec.registrar.transparency_log import TransparencyLog
+from swarmsec.settings import dev_mode
+
+logger = logging.getLogger(__name__)
 
 # Global state for the demo registrar
 _REGISTRAR_PRIVATE_KEYS = []
 _REGISTRAR_PUBLIC_KEYS = []
 _TRANSPARENCY_LOG = None
 # Internal org-to-pseudonym mapping (deliberate per AGENTS.md; never published to gossip)
-_ORG_MAPPINGS: dict[str, list[dict[str, str]]] = {}
+_ORG_STORE = OrgStore(None)
+# Replacing a credential is two log entries. Requests run in parallel threads.
+_ISSUE_LOCK = threading.Lock()
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """Startup and shutdown events."""
-    global _REGISTRAR_PRIVATE_KEYS, _REGISTRAR_PUBLIC_KEYS, _TRANSPARENCY_LOG
+    global _REGISTRAR_PRIVATE_KEYS, _REGISTRAR_PUBLIC_KEYS, _TRANSPARENCY_LOG, _ORG_STORE
 
     from swarmsec.crypto.keys import load_private_key, save_keypair
 
     _REGISTRAR_PRIVATE_KEYS.clear()
     _REGISTRAR_PUBLIC_KEYS.clear()
-    _ORG_MAPPINGS.clear()
 
     key_dir = os.environ.get("SWARMSEC_REGISTRAR_KEY_DIR", "").strip()
     if key_dir:
@@ -78,6 +90,18 @@ async def lifespan(app: FastAPI):
     default_log_file = os.path.join(key_dir, "transparency_log.jsonl") if key_dir else None
     log_file = os.environ.get("SWARMSEC_LOG_FILE", default_log_file)
     _TRANSPARENCY_LOG = TransparencyLog(log_file)
+    _ORG_STORE = OrgStore(os.path.join(key_dir, "org_credentials.json") if key_dir else None)
+
+    if dev_mode():
+        logger.warning("SWARMSEC_DEV_MODE is on: demo organizations register without a secret.")
+    elif not load_enrolments():
+        logger.warning("No organizations are enrolled, so every registration will be refused.")
+    if _ORG_STORE.is_empty and len(_TRANSPARENCY_LOG) > 0:
+        logger.warning(
+            "The log holds credentials that are not linked to an organization. "
+            "Revoke the ones you no longer trust."
+        )
+    logger.info("Registrar key fingerprints: %s", ",".join(key_fingerprints()))
 
     yield
 
@@ -85,6 +109,23 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="SwarmSec Registrar", lifespan=lifespan)
+
+
+def key_fingerprints() -> list[str]:
+    """SHA-256 of each public key. Nodes pin these with SWARMSEC_REGISTRAR_FINGERPRINTS."""
+    return [hashlib.sha256(serialize_public_key(pub)).hexdigest() for pub in _REGISTRAR_PUBLIC_KEYS]
+
+
+def _add_second_signature(document: Credential | CredentialStatusUpdate) -> None:
+    signature = sign(_REGISTRAR_PRIVATE_KEYS[1], canonicalize(document.signable_fields()))
+    document.registrar_signatures.append(base64.b64encode(signature).decode("ascii"))
+
+
+def _revoke(credential_id: str) -> CredentialStatusUpdate:
+    update = update_status(credential_id, "revoked", _REGISTRAR_PRIVATE_KEYS[0])
+    _add_second_signature(update)
+    _TRANSPARENCY_LOG.append(update.model_dump(mode="json"))
+    return update
 
 
 class VerificationResult(BaseModel):
@@ -108,48 +149,52 @@ def get_public_keys():
 
 @app.post("/register", response_model=RegistrationResponse)
 def register(request: RegistrationRequest):
-    """Register a pseudonym and receive a credential."""
-    if not is_allowed(request.org_id):
-        raise HTTPException(status_code=403, detail="Organization not in allowlist.")
+    """Register a pseudonym and receive a credential.
+
+    An organization has one active credential. Registering again replaces it,
+    which is also how an organization rotates its key.
+    """
+    if not is_enrolled(request.org_id, request.enrolment_secret):
+        # The same answer for an unknown organization and a wrong secret.
+        raise HTTPException(status_code=403, detail="Unknown organization or wrong enrolment secret.")
 
     try:
         # Validate that the provided key is valid base64 and exactly 32 bytes (raw Ed25519)
         pub_bytes = base64.b64decode(request.pseudonym_public_key, validate=True)
         if len(pub_bytes) != 32:
             raise ValueError("Pseudonym public key must be exactly 32 bytes.")
-    except Exception:
-        raise HTTPException(status_code=400, detail="Invalid Ed25519 pseudonym public key (must be valid base64 of 32 bytes).")
+    except Exception as e:
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid Ed25519 pseudonym public key (must be valid base64 of 32 bytes).",
+        ) from e
 
-    # Issue credential (registrar signs it with 2 keys to satisfy threshold)
-    # Using keys 0 and 1 for the 2-of-3 threshold
-    cred = issue_credential(request.pseudonym_public_key, _REGISTRAR_PRIVATE_KEYS[0])
-    # The issue_credential creates it with 1 signature, we add the second
-    from swarmsec.crypto.canonicalize import canonicalize
-    from swarmsec.crypto.keys import sign
-    
-    signable_bytes = canonicalize(cred.signable_fields())
-    sig2 = sign(_REGISTRAR_PRIVATE_KEYS[1], signable_bytes)
-    cred.registrar_signatures.append(base64.b64encode(sig2).decode("ascii"))
-    
-    # Record internal org-to-pseudonym mapping (per AGENTS.md; kept private to registrar)
-    _ORG_MAPPINGS.setdefault(request.org_id, []).append({
-        "credential_id": cred.credential_id,
-        "pseudonym_public_key": request.pseudonym_public_key,
-        "issued_at": cred.issued_at,
-    })
+    with _ISSUE_LOCK:
+        if not _ORG_STORE.may_issue(request.org_id):
+            raise HTTPException(status_code=429, detail="Too many credentials issued today.")
 
-    # Append to transparency log
-    log_entry = _TRANSPARENCY_LOG.append(cred.model_dump(mode="json"))
-    
+        previous = _ORG_STORE.current(request.org_id)
+        if previous is not None:
+            _, status, _ = _lookup_credential_in_log(previous)
+            if status != "revoked":
+                _revoke(previous)
+
+        # Two of the three registrar keys sign, to satisfy the 2-of-3 threshold.
+        cred = issue_credential(request.pseudonym_public_key, _REGISTRAR_PRIVATE_KEYS[0])
+        _add_second_signature(cred)
+
+        # Recorded first. If the log write then fails, the organization has no
+        # usable credential, and it never has two.
+        _ORG_STORE.record(
+            request.org_id, cred.credential_id, request.pseudonym_public_key, cred.issued_at
+        )
+        log_entry = _TRANSPARENCY_LOG.append(cred.model_dump(mode="json"))
+
     return RegistrationResponse(credential=cred, log_entry=log_entry)
 
 
 def _lookup_credential_in_log(credential_id: str) -> tuple[dict | None, str, CredentialStatusUpdate | None]:
     """Resolve an issued credential and its latest signed status update from the log."""
-    import json
-
-    from swarmsec.registrar.credential import verify_status_update
-
     cred_data: dict | None = None
     resolved_status = "active"
     latest_update: CredentialStatusUpdate | None = None
@@ -198,8 +243,12 @@ def revoke_credential(
 ):
     """Revoke a known credential and append the signed status update to the log."""
     expected_token = os.environ.get("SWARMSEC_ADMIN_TOKEN", "").strip()
-    if expected_token and not hmac.compare_digest(
-        authorization or "", f"Bearer {expected_token}"
+    if not expected_token:
+        raise HTTPException(
+            status_code=503, detail="Revocation is off until SWARMSEC_ADMIN_TOKEN is set."
+        )
+    if not hmac.compare_digest(
+        (authorization or "").encode(), f"Bearer {expected_token}".encode()
     ):
         raise HTTPException(
             status_code=401,
@@ -210,14 +259,19 @@ def revoke_credential(
     if cred_data is None:
         raise HTTPException(status_code=404, detail="Credential not found")
 
-    update = update_status(credential_id, "revoked", _REGISTRAR_PRIVATE_KEYS[0])
-    from swarmsec.crypto.canonicalize import canonicalize
-    from swarmsec.crypto.keys import sign
-    signable_bytes = canonicalize(update.signable_fields())
-    sig2 = sign(_REGISTRAR_PRIVATE_KEYS[1], signable_bytes)
-    update.registrar_signatures.append(base64.b64encode(sig2).decode("ascii"))
-    _TRANSPARENCY_LOG.append(update.model_dump(mode="json"))
-    return update
+    with _ISSUE_LOCK:
+        return _revoke(credential_id)
+
+
+@app.get("/revocations", response_model=list[CredentialStatusUpdate])
+def get_revocations():
+    """Return every signed revocation, so that a node can catch up on what it missed."""
+    updates = []
+    for entry in _TRANSPARENCY_LOG.get_all_entries():
+        payload = json.loads(base64.b64decode(entry.payload_canonical).decode("utf-8"))
+        if payload.get("new_status") == "revoked":
+            updates.append(CredentialStatusUpdate(**payload))
+    return updates
 
 
 @app.get("/log", response_model=list[TransparencyLogEntry])

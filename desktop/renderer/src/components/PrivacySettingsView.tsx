@@ -35,7 +35,11 @@ interface PrivacySettingsViewProps {
   onUpdateSettings: (patch: Partial<AppSettings>) => Promise<void>;
   onRotateIdentity: () => Promise<void>;
   onWipeLocalData: (rotateKeys: boolean) => Promise<void>;
-  onRegisterWithRegistrar?: (params: { registrarUrl: string; orgId: string }) => Promise<void>;
+  onRegisterWithRegistrar?: (params: {
+    registrarUrl: string;
+    orgId: string;
+    enrolmentSecret?: string;
+  }) => Promise<void>;
   onRefreshRegistrarStatus?: () => Promise<void>;
   onClearRegistrarCredential?: () => Promise<void>;
 }

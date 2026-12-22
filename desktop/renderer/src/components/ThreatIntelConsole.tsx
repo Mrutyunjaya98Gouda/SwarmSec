@@ -78,7 +78,12 @@ export function ThreatIntelConsole({
   const summaries = useMemo(
     () =>
       computeAllIndicatorTrust(
-        storedMessages.map((m) => ({ message: m.message, signatureValid: m.signatureValid })),
+        storedMessages.map((m) => ({
+          message: m.message,
+          signatureValid: m.signatureValid,
+          // Simulated reports are created with past dates on purpose.
+          ...(m.transportMode === "simulation" ? {} : { receivedAt: m.receivedAt }),
+        })),
         { thresholds }
       ),
     [storedMessages, thresholds]

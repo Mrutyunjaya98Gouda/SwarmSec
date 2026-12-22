@@ -6,7 +6,6 @@ flags for correlated-evidence down-weighting.
 
 from __future__ import annotations
 
-import os
 import time
 from datetime import UTC, datetime
 from typing import Any
@@ -22,6 +21,7 @@ from swarmsec.node.scoring import (
     HIGH_CORROBORATION_THRESHOLD,
     MEDIUM_CORROBORATION_THRESHOLD,
 )
+from swarmsec.settings import tls_verify
 
 MANDATORY_ADVISORY_DISCLAIMER = (
     "ADVISORY ONLY: SwarmSec computes local corroboration scores and trust rankings. "
@@ -34,9 +34,9 @@ def fetch_node_feed(node_url: str, timeout: float = 3.0) -> dict[str, Any] | Non
     """Fetch current ranked feed from the node."""
     try:
         url = node_url.rstrip("/") + "/feed"
-        ca_path = os.environ.get("TLS_CA_PATH")
-        verify: str | bool = ca_path if (ca_path and os.path.exists(ca_path)) else (False if url.startswith("https://") else True)
-        resp = httpx.get(url, timeout=timeout, verify=verify)
+        from swarmsec.cli.main import _operator_headers
+
+        resp = httpx.get(url, timeout=timeout, verify=tls_verify(), headers=_operator_headers())
         if resp.status_code == 200:
             return resp.json()
     except Exception:

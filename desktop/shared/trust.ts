@@ -38,6 +38,16 @@ export type TrustRankingTier =
 export interface VerifiedThreatRecord {
   message: SignedThreatMessage;
   signatureValid: boolean;
+  /** When this computer received the message. Senders choose their own timestamps. */
+  receivedAt?: string;
+}
+
+/** Senders whose clock runs further ahead than this are refused. Matches verify.py. */
+export const MAX_CLOCK_SKEW_MS = 5 * 60_000;
+
+export function isFromTheFuture(timestamp: string, nowMs = Date.now()): boolean {
+  const sentAt = Date.parse(timestamp);
+  return Number.isNaN(sentAt) || sentAt > nowMs + MAX_CLOCK_SKEW_MS;
 }
 
 export interface CorroborationSummary {
@@ -453,7 +463,18 @@ export function computePatternCorroboration(
       (a, b) => Date.parse(a.message.envelope.timestamp) - Date.parse(b.message.envelope.timestamp)
     );
 
-    const publishMs = Date.parse(sortedObservations[0].message.envelope.timestamp);
+    // A report is not older than the moment we got it, and an opinion was not given
+    // after we got it, whatever the sender claims. Otherwise a changed date skips vesting.
+    const receivedAt = new Map(
+      allRecords.flatMap((r) =>
+        r.receivedAt ? [[r.message.envelope.message_id, Date.parse(r.receivedAt)]] : []
+      )
+    );
+    const publishMs = Math.min(
+      ...sortedObservations.map(({ message: { envelope } }) =>
+        Math.max(Date.parse(envelope.timestamp), receivedAt.get(envelope.message_id) ?? -Infinity)
+      )
+    );
     let prevOpinionMs: number | null = null;
 
     for (const op of relevantOpinions) {
@@ -487,7 +508,10 @@ export function computePatternCorroboration(
         flags.add("feedback_downweighted");
       }
 
-      const opMs = Date.parse(op.message.envelope.timestamp);
+      const opMs = Math.min(
+        Date.parse(op.message.envelope.timestamp),
+        receivedAt.get(op.message.envelope.message_id) ?? Infinity
+      );
       let timeDecay = 0.5;
       let burstPenalty = 1.0;
       if (!Number.isNaN(publishMs) && !Number.isNaN(opMs)) {

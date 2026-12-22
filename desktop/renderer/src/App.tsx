@@ -321,7 +321,11 @@ export default function App() {
     }
   };
 
-  const handleRegisterWithRegistrar = async (params: { registrarUrl: string; orgId: string }) => {
+  const handleRegisterWithRegistrar = async (params: {
+    registrarUrl: string;
+    orgId: string;
+    enrolmentSecret?: string;
+  }) => {
     const bridge = window.swarmsec;
     if (!bridge) return;
     const rec = await bridge.registerWithRegistrar(params);

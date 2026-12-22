@@ -89,5 +89,6 @@ def test_shared_scoring_vectors():
             target_inds,
             feedbacks=feedbacks,
             all_messages=all_msgs,
+            first_seen={m["message_id"]: m["first_seen"] for m in vec["messages"] if "first_seen" in m},
         )
         assert result == vec["expected"], f"Vector {vec['name']} mismatched Python oracle"

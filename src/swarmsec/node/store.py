@@ -1,0 +1,62 @@
+"""Durable node state: accepted messages, when they arrived, and revocations."""
+
+import json
+import os
+import sqlite3
+from contextlib import closing
+
+from swarmsec.crypto.timeutil import utc_now_iso
+from swarmsec.node.models import SwarmSecMessage
+from swarmsec.registrar.models import CredentialStatusUpdate
+
+
+def state_db_path() -> str:
+    """Each node on a machine needs its own file. Set SWARMSEC_NODE_STATE_DB."""
+    return os.environ.get("SWARMSEC_NODE_STATE_DB", "swarmsec_node_state.db")
+
+
+class NodeStore:
+    def __init__(self, path: str | None = None):
+        self._path = path or state_db_path()
+        with closing(self._connect()) as conn, conn:
+            conn.execute("PRAGMA journal_mode=WAL")
+            conn.execute(
+                "CREATE TABLE IF NOT EXISTS messages ("
+                "message_id TEXT PRIMARY KEY, first_seen TEXT NOT NULL, body TEXT NOT NULL)"
+            )
+            conn.execute(
+                "CREATE TABLE IF NOT EXISTS revocations ("
+                "credential_id TEXT PRIMARY KEY, body TEXT NOT NULL)"
+            )
+
+    def _connect(self) -> sqlite3.Connection:
+        return sqlite3.connect(self._path, timeout=10)
+
+    def add_message(self, message: SwarmSecMessage) -> str:
+        """Save a message and return when this node first saw it."""
+        with closing(self._connect()) as conn, conn:
+            conn.execute(
+                "INSERT OR IGNORE INTO messages VALUES (?, ?, ?)",
+                (message.envelope.message_id, utc_now_iso(), message.model_dump_json()),
+            )
+            row = conn.execute(
+                "SELECT first_seen FROM messages WHERE message_id = ?",
+                (message.envelope.message_id,),
+            ).fetchone()
+        return row[0]
+
+    def load_messages(self) -> list[tuple[SwarmSecMessage, str]]:
+        with closing(self._connect()) as conn:
+            rows = conn.execute("SELECT body, first_seen FROM messages ORDER BY rowid").fetchall()
+        return [(SwarmSecMessage.model_validate_json(body), seen) for body, seen in rows]
+
+    def add_revocation(self, update: CredentialStatusUpdate) -> None:
+        with closing(self._connect()) as conn, conn:
+            conn.execute(
+                "INSERT OR IGNORE INTO revocations VALUES (?, ?)",
+                (update.credential_id, json.dumps(update.model_dump(mode="json"))),
+            )
+
+    def load_revocations(self) -> list[str]:
+        with closing(self._connect()) as conn:
+            return [r[0] for r in conn.execute("SELECT credential_id FROM revocations")]

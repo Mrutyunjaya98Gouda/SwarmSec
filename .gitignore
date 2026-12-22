@@ -14,7 +14,7 @@ build/
 *.egg
 
 # Virtual environment
-.venv/
+.venv
 venv/
 
 # Testing
@@ -38,6 +38,9 @@ docker-compose.override.yml
 Thumbs.db
 
 # Data / logs (generated at runtime)
+*.token
+org_credentials.json
+swarmsec_node_state.db*
 data/
 *.jsonl
 *.db

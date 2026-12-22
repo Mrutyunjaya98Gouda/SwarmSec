@@ -6,6 +6,7 @@ and "trust ranking" (never "confidence").
 """
 
 import urllib.parse
+from datetime import datetime
 
 from swarmsec.crypto.timeutil import parse_iso8601
 from swarmsec.node.models import SwarmSecMessage
@@ -68,11 +69,26 @@ def get_pattern_entropy_weight(pattern: str) -> float:
     return round(base_weight * multiplier, 2)
 
 
+def _no_earlier_than_seen(message: SwarmSecMessage, first_seen: dict[str, str] | None) -> datetime:
+    """An indicator is not older than the moment we got it, whatever it claims."""
+    claimed = parse_iso8601(message.envelope.timestamp)
+    seen = (first_seen or {}).get(message.envelope.message_id)
+    return max(claimed, parse_iso8601(seen)) if seen else claimed
+
+
+def _no_later_than_seen(message: SwarmSecMessage, first_seen: dict[str, str] | None) -> datetime:
+    """Feedback was not given after the moment we got it, whatever it claims."""
+    claimed = parse_iso8601(message.envelope.timestamp)
+    seen = (first_seen or {}).get(message.envelope.message_id)
+    return min(claimed, parse_iso8601(seen)) if seen else claimed
+
+
 def compute_corroboration_score(
     messages: list[SwarmSecMessage], 
     feedbacks: list[SwarmSecMessage] = None,
     all_messages: dict = None,
-    revoked_credentials: set[str] = None
+    revoked_credentials: set[str] = None,
+    first_seen: dict[str, str] | None = None,
 ) -> dict:
     """
     Compute the local corroboration score for a set of messages reporting the same indicator.
@@ -81,6 +97,9 @@ def compute_corroboration_score(
     1. Base score for a single source = 0.
     2. Additional sources (independent) add weight based on pattern entropy.
     3. Overlapping external_references flag as not independent (weight = 0).
+
+    ``first_seen`` maps message IDs to when this node received them. Senders
+    choose their own timestamps, so vesting must not rely on those alone.
     """
     if not messages:
         return {
@@ -210,8 +229,10 @@ def compute_corroboration_score(
                 flags.add("feedback_downweighted")
 
             try:
-                indicator_dt = parse_iso8601(sorted_messages[0].envelope.timestamp)
-                feedback_dt = parse_iso8601(fb.envelope.timestamp)
+                indicator_dt = min(
+                    _no_earlier_than_seen(m, first_seen) for m in sorted_messages
+                )
+                feedback_dt = _no_later_than_seen(fb, first_seen)
 
                 # 1. Vesting: Time since indicator published
                 delta_since_publish = (feedback_dt - indicator_dt).total_seconds()

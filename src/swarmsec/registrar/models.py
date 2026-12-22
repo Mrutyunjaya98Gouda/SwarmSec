@@ -35,6 +35,7 @@ class RegistrationRequest(BaseModel):
     """
     org_id: str
     pseudonym_public_key: str  # base64-encoded raw 32-byte Ed25519 public key
+    enrolment_secret: str | None = None  # given to the org when it was vetted
 
 
 class Credential(BaseModel):

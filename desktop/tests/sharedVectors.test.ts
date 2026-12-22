@@ -21,6 +21,7 @@ interface RawVectorMessage {
   credential_id: string;
   message_id: string;
   timestamp: string;
+  first_seen?: string;
   payload: Record<string, unknown>;
 }
 
@@ -93,7 +94,7 @@ function hydrateRecord(raw: RawVectorMessage): VerifiedThreatRecord {
     signature: "B".repeat(88),
     payload,
   };
-  return { message, signatureValid: true };
+  return { message, signatureValid: true, receivedAt: raw.first_seen };
 }
 
 describe("Cross-language parity with Python trust-scoring oracle", () => {
@@ -105,7 +106,7 @@ describe("Cross-language parity with Python trust-scoring oracle", () => {
     }
   });
 
-  it("matches Python compute_corroboration_score on all 10 shared vectors", () => {
+  it("matches Python compute_corroboration_score on every shared vector", () => {
     for (const vec of vectors.scoring_vectors) {
       const records = vec.messages.map(hydrateRecord);
       const summary = computePatternCorroboration(vec.target_pattern, records, {

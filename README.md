@@ -23,11 +23,11 @@ SwarmSec is a decentralized, pseudonymous threat-intelligence sharing desktop ap
 | Direct WebRTC mesh | **Implemented & Mock-Verified** | Verified state transitions (`DIRECT` only on `open`) via a paired `RTCPeerConnection` harness over real `wss://` (`webrtcAndRelay.test.ts`). Cap: **8 total participants including the host** (max 28 pairwise channels). Live two-laptop Chromium WebRTC ICE over Wi-Fi awaits physical laptop test. |
 | Encrypted Host `wss://` relay fallback | **Implemented & Verified** | Triggered automatically on UDP/WebRTC failure or **9–32 total participants including the host** (`MAX_SESSION_PEERS = 32`). Renders honestly as **dashed cyan `RELAYED`** through Host. |
 | Offline Simulation Mode | **Implemented** | Explicitly labeled `OFFLINE SIMULATION` mode for solo practice; never mixed with real sessions. |
-| Internet / cross-NAT | **Not Implemented** | Needs external public CA-signed `wss://` signaling + STUN/TURN. |
-| npm package `swarmsec-desktop` | **Unclaimed (`E404`); Not Published** | Name availability checked via `npm view swarmsec-desktop` (`E404`). Clean-prefix `npm install -g --allow-scripts=electron` of `swarmsec-desktop-0.2.0.tgz` verified CLI launch; on bleeding-edge Node 26, Electron's `extract-zip` may need manual cache extraction (use Node 20/22 LTS). |
-| Platform Desktop Packages | **Linux Verified / Win & Mac Unverified** | `SwarmSec-0.2.0.AppImage` and `linux-unpacked` built cleanly and passed headless boot checks (verifying fail-closed default & `--insecure-test-keystore` + SQLite WASM). Windows NSIS & macOS DMG are not built/tested on this Linux machine. |
+| Internet / cross-NAT | **Implemented, not tested between real networks** | A self-hosted relay ([relay/](relay/)) forwards end-to-end encrypted messages, and STUN/TURN servers can be configured. Covered by automated tests on one machine. |
+| npm package `swarmsec-desktop` | **Unclaimed (`E404`); Not Published** | Name availability checked via `npm view swarmsec-desktop` (`E404`). Clean-prefix `npm install -g --allow-scripts=electron` of `swarmsec-desktop-0.3.0.tgz` verified CLI launch; on bleeding-edge Node 26, Electron's `extract-zip` may need manual cache extraction (use Node 20/22 LTS). |
+| Platform Desktop Packages | **Linux verified for 0.2.0 / Windows and macOS not verified** | `SwarmSec-0.2.0.AppImage` and `linux-unpacked` built cleanly and passed headless boot checks (verifying fail-closed default & `--insecure-test-keystore` + SQLite WASM). Windows NSIS & macOS DMG are not built/tested on this Linux machine. |
 | Private key at rest | **Fail-Closed `safeStorage`** | Refuses to store unencrypted keys unless explicitly launched with `--insecure-test-keystore` (renders a persistent red warning banner). |
-| Trust scoring & Constrained STIX 2.1 | **100% Python Parity Proven** | STIX 2.1 `Indicator`, `Sighting`, `Opinion`, `Observed-Data-lite`, `Identity`, `TLP:CLEAR`/`TLP:GREEN` marking definitions + RFC 8785 separate envelope. Verified across 10 shared vectors & 7 entropy cases in [tests/vectors/trust_scoring_vectors.json](tests/vectors/trust_scoring_vectors.json) (130 pytest + 34 Vitest passing). |
+| Trust scoring & Constrained STIX 2.1 | **Python and TypeScript agree on shared vectors** | Both scorers must give the same result for 12 scoring cases and 7 entropy cases in [tests/vectors/trust_scoring_vectors.json](tests/vectors/trust_scoring_vectors.json). Two cases cover changed timestamps. |
 
 ---
 
@@ -51,7 +51,7 @@ Until `swarmsec-desktop` is published to npm, install the local tarball cleanly 
 ```bash
 npm run build
 npm pack
-npm install -g --allow-scripts=electron ./swarmsec-desktop-0.2.0.tgz
+npm install -g --allow-scripts=electron ./swarmsec-desktop-0.3.0.tgz
 swarmsec --version
 swarmsec
 ```
@@ -103,6 +103,29 @@ npm run pack:win     # NSIS Installer (not built/verified on Linux)
 
 ---
 
+## Python Registrar & Node
+
+The registrar vets organizations and signs credentials. The node is the headless prototype of the same protocol.
+
+```bash
+python3 -m venv .venv && .venv/bin/pip install -r requirements.txt && .venv/bin/pip install -e .
+.venv/bin/swarmsec enrol --identity my-soc      # prints a secret for the org and an entry for the registrar
+```
+
+See [registrar/README.md](registrar/README.md) to run the registrar. A node needs these settings:
+
+| Variable | Meaning |
+|---|---|
+| `REGISTRAR_URL`, `PEERS` | Must be `https`, except on this machine |
+| `TLS_CA_PATH` | Private CA. Without it the system CAs are used. Certificates are always checked |
+| `SWARMSEC_REGISTRAR_FINGERPRINTS` | SHA-256 of the three registrar keys, as printed in its log. Refuses swapped keys |
+| `SWARMSEC_NODE_KEY_FILE`, `SWARMSEC_NODE_CREDENTIAL_FILE` | The node's identity. Keys are never sent in requests |
+| `SWARMSEC_NODE_TOKEN` | Operator token. Without it the node creates `swarmsec_node.token` |
+| `SWARMSEC_ACCEPT_PEER_ANNOUNCEMENTS=1` | Lets other nodes add themselves as peers. Off by default |
+| `SWARMSEC_DEV_MODE=1` | Local testing only: skips certificate checks and lets demo organizations register without a secret |
+
+---
+
 ## Scaling & Security Limitations
 
 - **Host-Inclusive Participant Caps:** Pairwise WebRTC full mesh scales as $N(N-1)/2$ channels. SwarmSec caps direct WebRTC full mesh at **8 total participants including the host** (1 host + up to 7 peers; max 28 pairwise channels); sessions of **9–32 total participants including the host** (`MAX_SESSION_PEERS = 32`) use the encrypted Host `wss://` Relay.
@@ -147,3 +170,7 @@ npm run build
 - [NOTES.md](NOTES.md) — Stated simplifications, fixed-parameter trust formula, and evaluation numbers
 - [docs/DESIGN.md](docs/DESIGN.md) — Architectural history & alignment notice
 - [AGENTS.md](AGENTS.md) — Hard architectural & terminology constraints
+
+## License
+
+Apache-2.0. See [LICENSE](LICENSE).

@@ -8,7 +8,11 @@ interface RegistrarCardProps {
   registrarUrl: string;
   requireRegistrarCredential: boolean;
   registrarRecord: LocalRegistrarRecord | null;
-  onRegisterWithRegistrar: (params: { registrarUrl: string; orgId: string }) => Promise<void>;
+  onRegisterWithRegistrar: (params: {
+    registrarUrl: string;
+    orgId: string;
+    enrolmentSecret?: string;
+  }) => Promise<void>;
   onRefreshRegistrarStatus: () => Promise<void>;
   onClearRegistrarCredential: () => Promise<void>;
   onToggleRequireCredential: (required: boolean) => Promise<void>;
@@ -27,6 +31,7 @@ export function RegistrarCard({
     registrarRecord?.registrarUrl || registrarUrl || "http://127.0.0.1:8000"
   );
   const [orgId, setOrgId] = useState("org-a");
+  const [enrolmentSecret, setEnrolmentSecret] = useState("");
   const [busy, setBusy] = useState<"register" | "refresh" | "clear" | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [noticeMsg, setNoticeMsg] = useState<string | null>(null);
@@ -56,7 +61,9 @@ export function RegistrarCard({
       await onRegisterWithRegistrar({
         registrarUrl: urlInput.trim(),
         orgId: orgId.trim(),
+        enrolmentSecret: enrolmentSecret.trim() || undefined,
       });
+      setEnrolmentSecret("");
       setNoticeMsg(
         "Organization verified. 2-of-3 Ed25519 credential & Merkle proof verified and saved locally."
       );
@@ -231,6 +238,20 @@ export function RegistrarCard({
               onChange={(e) => setOrgId(e.target.value)}
               autoComplete="off"
             />
+          </div>
+          <div className="space-y-1.5 md:col-span-3">
+            <Label htmlFor="registrar-enrolment-secret">Enrolment secret</Label>
+            <Input
+              id="registrar-enrolment-secret"
+              type="password"
+              placeholder="From your registrar operator. Not needed for a local demo registrar."
+              value={enrolmentSecret}
+              onChange={(e) => setEnrolmentSecret(e.target.value)}
+              autoComplete="off"
+            />
+            <p className="text-xs text-muted-foreground">
+              Registering again replaces and revokes your organization&apos;s earlier credential.
+            </p>
           </div>
         </div>
 

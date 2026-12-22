@@ -40,6 +40,7 @@ import {
   type StixOpinion,
   type StixSighting,
 } from "../shared/reports";
+import { isFromTheFuture } from "../shared/trust";
 import type { SwarmSecDatabase } from "./database";
 import { verifyCanonicalSignature, type IdentityKeyStore } from "./keyStore";
 import { LanSignalingClient } from "./lanClient";
@@ -162,6 +163,7 @@ const SettingsPatchSchema = z.object({
 const RegisterOrgSchema = z.object({
   registrarUrl: z.string().min(4).max(256),
   orgId: z.string().min(1).max(128),
+  enrolmentSecret: z.string().max(256).optional(),
 });
 
 const WipeSchema = z.object({
@@ -355,6 +357,7 @@ export function registerIpcHandlers(deps: {
     const record = await registrarClient.registerOrganization({
       registrarUrl: params.registrarUrl,
       orgId: params.orgId,
+      enrolmentSecret: params.enrolmentSecret,
       localSpkiPublicKeyB64: ks.getSummary().publicKeyB64,
     });
     database.saveRegistrarRecord(record);
@@ -637,6 +640,10 @@ export function registerIpcHandlers(deps: {
       }
     } else {
       logger.warn("Rejected malformed STIX threat message", { reason: structureCheck.reason });
+    }
+    if (signatureValid && isFromTheFuture(message.envelope.timestamp)) {
+      logger.warn("Rejected threat message dated in the future");
+      signatureValid = false;
     }
 
     const settings = database.getSettings();

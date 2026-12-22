@@ -10,16 +10,16 @@
 |---|---|---|
 | TypeScript (`main` + `renderer`) | **Verified** | `npm run typecheck` — 0 errors |
 | ESLint (`--max-warnings=0`) | **Verified** | `npm run lint` — 0 errors, 0 warnings |
-| Fail-closed `safeStorage` keystore & `--insecure-test-keystore` | **Verified** | [keyStore.test.ts](file:///home/cyberghost9813/ClassStuffs/Projects/SwarmSec/desktop/tests/keyStore.test.ts) + packaged `linux-unpacked` fail-closed/opt-in binary smoke tests |
-| Encrypted `wss://` TLS 1.3 + invite-pinned cert + MITM `TLS_PIN_MISMATCH` + `ws://` rejection | **Verified** | [tlsAndNetworkErrors.test.ts](file:///home/cyberghost9813/ClassStuffs/Projects/SwarmSec/desktop/tests/tlsAndNetworkErrors.test.ts) |
-| LAN IPv4 discovery mock, `EADDRINUSE` port conflict, TCP blackhole timeout, 32-peer host-inclusive cap (`SESSION_FULL`) | **Verified** | [tlsAndNetworkErrors.test.ts](file:///home/cyberghost9813/ClassStuffs/Projects/SwarmSec/desktop/tests/tlsAndNetworkErrors.test.ts) |
-| Paired `RTCPeerConnection` direct mesh & UDP-blocked / >8-participant relay fallback | **Verified (Mocked RTC)** | [webrtcAndRelay.test.ts](file:///home/cyberghost9813/ClassStuffs/Projects/SwarmSec/desktop/tests/webrtcAndRelay.test.ts) (paired `RTCPeerConnection` double over real `wss://` signaling) |
-| 3-process encrypted `wss://` session + STIX 2.1 Indicator/Sighting + SQLite persistence | **Verified (Loopback)** | [multiProcessLan.test.ts](file:///home/cyberghost9813/ClassStuffs/Projects/SwarmSec/desktop/tests/multiProcessLan.test.ts) across 3 isolated OS processes on `127.0.0.1` |
-| Python ↔ TypeScript deterministic trust-scoring parity | **Verified** | [trust_scoring_vectors.json](file:///home/cyberghost9813/ClassStuffs/Projects/SwarmSec/tests/vectors/trust_scoring_vectors.json) verified by both [test_shared_vectors.py](file:///home/cyberghost9813/ClassStuffs/Projects/SwarmSec/tests/test_shared_vectors.py) (`pytest`: 130/130) & [sharedVectors.test.ts](file:///home/cyberghost9813/ClassStuffs/Projects/SwarmSec/desktop/tests/sharedVectors.test.ts) (Vitest: 34/34) |
+| Fail-closed `safeStorage` keystore & `--insecure-test-keystore` | **Verified** | [keyStore.test.ts](../desktop/tests/keyStore.test.ts) + packaged `linux-unpacked` fail-closed/opt-in binary smoke tests |
+| Encrypted `wss://` TLS 1.3 + invite-pinned cert + MITM `TLS_PIN_MISMATCH` + `ws://` rejection | **Verified** | [tlsAndNetworkErrors.test.ts](../desktop/tests/tlsAndNetworkErrors.test.ts) |
+| LAN IPv4 discovery mock, `EADDRINUSE` port conflict, TCP blackhole timeout, 32-peer host-inclusive cap (`SESSION_FULL`) | **Verified** | [tlsAndNetworkErrors.test.ts](../desktop/tests/tlsAndNetworkErrors.test.ts) |
+| Paired `RTCPeerConnection` direct mesh & UDP-blocked / >8-participant relay fallback | **Verified (Mocked RTC)** | [webrtcAndRelay.test.ts](../desktop/tests/webrtcAndRelay.test.ts) (paired `RTCPeerConnection` double over real `wss://` signaling) |
+| 3-process encrypted `wss://` session + STIX 2.1 Indicator/Sighting + SQLite persistence | **Verified (Loopback)** | [multiProcessLan.test.ts](../desktop/tests/multiProcessLan.test.ts) across 3 isolated OS processes on `127.0.0.1` |
+| Python ↔ TypeScript deterministic trust-scoring parity | **Verified** | [trust_scoring_vectors.json](../tests/vectors/trust_scoring_vectors.json) verified by both [test_shared_vectors.py](../tests/test_shared_vectors.py) (`pytest`: 130/130) & [sharedVectors.test.ts](../desktop/tests/sharedVectors.test.ts) (Vitest: 34/34) |
 | npm registry check (`swarmsec-desktop`) | **Checked** | `npm view swarmsec-desktop version` -> `E404` (name available/unclaimed, not published to npmjs.org) |
 | Clean tarball `npm install -g` | **Verified with Node 26 note** | `npm install -g --allow-scripts=electron` in `/tmp/swarmsec-global-test`: `swarmsec --version` & `--help` succeeded; Node v26.14.0 hit an `extract-zip` partial extraction issue inside Electron's `install.js` unless unpacked or run on Node 22 LTS |
 | Linux desktop bundle (`linux-unpacked` & `AppImage`) | **Verified (Headless)** | `SwarmSec-0.2.0.AppImage` (122 MB) & `linux-unpacked/swarmsec-desktop` booted headless, initialized SQLite WASM & keystore policy cleanly |
-| **Physical two-laptop Wi-Fi routing, firewalls & live Chromium WebRTC ICE** | **Unverified** | Pending human run via [TWO_LAPTOP_LAN_TEST.md](file:///home/cyberghost9813/ClassStuffs/Projects/SwarmSec/docs/TWO_LAPTOP_LAN_TEST.md) |
+| **Physical two-laptop Wi-Fi routing, firewalls & live Chromium WebRTC ICE** | **Unverified** | Pending human run via [TWO_LAPTOP_LAN_TEST.md](../docs/TWO_LAPTOP_LAN_TEST.md) |
 | **Windows NSIS / macOS DMG installers & UI** | **Unverified** | Not built or tested on this single Linux machine |
 
 ---

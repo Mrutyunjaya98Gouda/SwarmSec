@@ -8,9 +8,9 @@ This file documents deliberate simplifications, exact parameter formulas, and ho
 
 The registrar maintains 3 persistent Ed25519 keypairs (`registrar_1.key` through `registrar_3.key`) and attaches 2 distinct signatures to every issued credential and status update. Peers verify that at least 2 distinct registrar keys signed the canonical RFC 8785 payload (tracking matched key indices so a duplicated signature cannot satisfy the 2-of-3 threshold). In production, each key would live in an isolated HSM or officer enclave rather than on a single host.
 
-### Pre-Seeded Allowlist & Internal Org Mapping
+### Enrolment Secrets & Internal Org Mapping
 
-Registration is gated by a pre-seeded allowlist of org identifiers (`org-a`..`org-d`, `colluder*`, or `SWARMSEC_ALLOW_ALL_ORGS=true` for local tests) rather than a real KYC workflow. Per `AGENTS.md`, the registrar intentionally knows and records the internal `org_id -> pseudonym_public_key` mapping without blind signatures; this mapping is never broadcast onto the gossip plane.
+An operator vets an organization once, outside this software, and gives it a random enrolment secret. The registrar stores only its SHA-256. Each organization has one active credential: registering again revokes the earlier one, with at most five credentials a day. The demo organizations `org-a`..`org-d` need no secret, but only with `SWARMSEC_DEV_MODE=1`. Per `AGENTS.md`, the registrar intentionally knows and records the internal `org_id -> pseudonym_public_key` mapping without blind signatures; this mapping is never broadcast onto the gossip plane.
 
 ### JSON-Lines Transparency Log with Merkle Audit Proofs
 
@@ -18,13 +18,13 @@ Every issued credential and signed revocation update is canonicalized (RFC 8785)
 
 ### Revocation Verification & Propagation
 
-Revocations (`POST /credential/{id}/revoke`) require an existing credential (returning HTTP 404 otherwise), produce a 2-of-3 signed `CredentialStatusUpdate`, and append the full signed object to the transparency log while keeping the original issuance credential immutable. Peers verify both the 2-of-3 issuance signatures and the 2-of-3 revocation signatures, cache credentials with a 60s TTL, and also support push propagation via `POST /gossip/revocation`.
+Revocations (`POST /credential/{id}/revoke`) require an existing credential (returning HTTP 404 otherwise), produce a 2-of-3 signed `CredentialStatusUpdate`, and append the full signed object to the transparency log while keeping the original issuance credential immutable. Peers verify both the 2-of-3 issuance signatures and the 2-of-3 revocation signatures, cache credentials with a 60s TTL, support push propagation via `POST /gossip/revocation`, and read `GET /revocations` from the registrar at start and every minute, so a missed push is recovered.
 
 ## Sprint 2
 
 ### HTTP/mTLS Push-Gossip (Stated Simplification vs. py-libp2p)
 
-While `docs/DESIGN.md` references `py-libp2p` + GossipSub as the conceptual transport, this Python capstone build uses **FastAPI + httpx push-gossip over Mutual TLS (mTLS)** with dynamic peer registration (`/peers/register`) and startup history sync (`/messages`). This avoids `py-libp2p` ecosystem instability on modern Python 3.11–3.14 while preserving identical first-hop cryptographic verification, envelope/payload separation, RFC 8785 canonicalization, SQLite replay prevention, and per-epoch rate limiting.
+While `docs/DESIGN.md` references `py-libp2p` + GossipSub as the conceptual transport, this Python capstone build uses **FastAPI + httpx push-gossip over Mutual TLS (mTLS)** with optional peer announcements (`/peers/register`, off by default) and startup history sync (`/messages`). This avoids `py-libp2p` ecosystem instability on modern Python 3.11–3.14 while preserving identical first-hop cryptographic verification, envelope/payload separation, RFC 8785 canonicalization, SQLite replay prevention, and per-epoch rate limiting.
 
 ## Sprint 3
 
@@ -51,6 +51,10 @@ Trust ranking is computed locally by each node using one published, deterministi
 ### Feedback Pipeline
 
 Feedback uses STIX 2.1 Opinion objects (`StixOpinion`) with values `strongly-agree | agree | neutral | disagree | strongly-disagree`, traversing the same signed, rate-limited gossip pipeline as indicator reports.
+
+### Timestamps
+
+Senders choose their own timestamps, so vesting also uses the receiver's clock. A report counts as no older than the moment this node received it, and an opinion as no later. Messages dated more than five minutes ahead are refused. The trade-off is that a node that joins late gives less vesting weight than one that was there from the start, so two honest nodes can show slightly different scores.
 
 ### Correlated-Evidence Down-Weighting Formula
 
@@ -113,6 +117,6 @@ Run via `python -m swarmsec.evaluation.report` (or `swarmsec-eval`), comparing *
 ### Security Hardening & Multi-Host Demo
 
 1. **Full Registrar 2-of-3 Signature Verification**: Peers verify both 2-of-3 issuance signatures (with duplicate-signature threshold-bypass protection) and 2-of-3 signed revocation updates.
-2. **Replay Prevention & Per-Node Isolation**: Persistent SQLite `seen_messages` + `seq_nums` databases with per-node environment paths (`SWARMSEC_NODE_STATE_DB`, `SWARMSEC_REPLAY_DB`).
+2. **Replay Prevention & Per-Node Isolation**: Persistent SQLite message store and replay database with per-node environment paths (`SWARMSEC_NODE_STATE_DB`, `SWARMSEC_REPLAY_DB`).
 3. **Valid RFC 3339 Timestamps**: Centralized UTC formatting/parsing (`swarmsec.crypto.timeutil`) fixing malformed `+00:00Z` timestamps so vesting and burst-velocity scoring execute reliably.
 4. **Multi-Host LAN Support**: Replaced the legacy Python shell demo scripts (`join_swarm.sh`, `run_everything.sh`, `dashboard/`) with the unified installable Electron desktop application in [desktop/](desktop/) and physical two-laptop runbook in [docs/TWO_LAPTOP_LAN_TEST.md](docs/TWO_LAPTOP_LAN_TEST.md).

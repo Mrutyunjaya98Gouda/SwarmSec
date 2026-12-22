@@ -61,6 +61,8 @@ describe.skipIf(!fs.existsSync(venvPython))(
             ...process.env,
             SWARMSEC_REGISTRAR_KEY_DIR: path.join(tempRoot, "reg-data"),
             SWARMSEC_ADMIN_TOKEN: adminToken,
+            SWARMSEC_DEV_MODE: "1",
+            PYTHONPATH: path.join(repoRoot, "src"),
           },
           stdio: "pipe",
         }

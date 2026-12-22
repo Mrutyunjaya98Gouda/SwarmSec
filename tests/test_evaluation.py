@@ -386,7 +386,7 @@ class TestSwarmSecVsBaselines:
         )
 
         # Quorum accepts (only cares about reporter count, not endorsement clusters)
-        q_result = QuorumScorer(quorum=1).score(indicator_msgs)
+        QuorumScorer(quorum=1).score(indicator_msgs)
         # Single real indicator reporter, so quorum > 1 would reject it
         # but with quorum=3 it stays rejected too
         # The key finding is that quorum has NO defense against endorsement boost at all

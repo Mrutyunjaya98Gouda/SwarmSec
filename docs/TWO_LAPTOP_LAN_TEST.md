@@ -14,14 +14,13 @@
   ```bash
   git clone https://github.com/Mrutyunjaya98Gouda/SwarmSec.git
   cd SwarmSec
-  git checkout desktop-app
   npm ci --allow-scripts=electron
   npm run build
   ```
   Or install via local tarball in a clean prefix / global environment:
   ```bash
   npm pack
-  npm install -g --allow-scripts=electron ./swarmsec-desktop-0.2.0.tgz
+  npm install -g --allow-scripts=electron ./swarmsec-desktop-0.3.0.tgz
   swarmsec --version
   ```
 

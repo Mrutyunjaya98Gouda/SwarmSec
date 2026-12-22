@@ -177,7 +177,11 @@ export interface SwarmSecBridgeAPI {
 
   // Centralized Python Registrar integration (2-of-3 Ed25519 credentials & revocation checks)
   getRegistrarStatus(): Promise<LocalRegistrarRecord | null>;
-  registerWithRegistrar(params: { registrarUrl: string; orgId: string }): Promise<LocalRegistrarRecord>;
+  registerWithRegistrar(params: {
+    registrarUrl: string;
+    orgId: string;
+    enrolmentSecret?: string;
+  }): Promise<LocalRegistrarRecord>;
   refreshRegistrarStatus(): Promise<LocalRegistrarRecord | null>;
   clearRegistrarCredential(): Promise<void>;
 }
