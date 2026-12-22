@@ -1,0 +1,93 @@
+"""Shared cross-language trust-scoring vector verification (Python oracle)."""
+
+import json
+from pathlib import Path
+
+from swarmsec.node.models import (
+    SignableEnvelopeFields,
+    StixExternalReference,
+    StixIndicator,
+    StixOpinion,
+    SwarmSecMessage,
+    TLPMarking,
+)
+from swarmsec.node.scoring import (
+    compute_corroboration_score,
+    get_pattern_entropy_weight,
+)
+
+VECTORS_PATH = Path(__file__).resolve().parent / "vectors" / "trust_scoring_vectors.json"
+
+
+def _load_vectors() -> dict:
+    return json.loads(VECTORS_PATH.read_text(encoding="utf-8"))
+
+
+def _build_message(raw: dict) -> SwarmSecMessage:
+    p = raw["payload"]
+    tlp = TLPMarking.CLEAR if p["tlp"] == "CLEAR" else TLPMarking.GREEN
+    if raw["kind"] == "indicator":
+        refs = [StixExternalReference(**r) for r in p.get("external_references", [])]
+        payload = StixIndicator(
+            id=p["id"],
+            created=raw["timestamp"],
+            modified=raw["timestamp"],
+            name=p.get("name"),
+            pattern=p["pattern"],
+            pattern_type="stix",
+            valid_from=raw["timestamp"],
+            object_marking_refs=[tlp],
+            external_references=refs,
+        )
+    else:
+        payload = StixOpinion(
+            id=p["id"],
+            created=raw["timestamp"],
+            modified=raw["timestamp"],
+            opinion=p["opinion"],
+            object_refs=p["object_refs"],
+            object_marking_refs=[tlp],
+        )
+
+    envelope = SignableEnvelopeFields(
+        credential_id=raw["credential_id"],
+        sequence_number=1,
+        timestamp=raw["timestamp"],
+        message_id=raw["message_id"],
+        payload_hash="0" * 64,
+    )
+    return SwarmSecMessage(envelope=envelope, signature="0" * 64, payload=payload)
+
+
+def test_shared_entropy_weights():
+    data = _load_vectors()
+    for case in data["entropy_cases"]:
+        assert get_pattern_entropy_weight(case["pattern"]) == case["expected"]
+
+
+def test_shared_scoring_vectors():
+    data = _load_vectors()
+    for vec in data["scoring_vectors"]:
+        all_msgs_list = [_build_message(m) for m in vec["messages"]]
+        all_msgs = {m.envelope.message_id: m for m in all_msgs_list}
+        target_inds = [
+            m
+            for m in all_msgs_list
+            if m.payload.type == "indicator" and m.payload.pattern == vec["target_pattern"]
+        ]
+        target_ids = {m.payload.id for m in target_inds} | {
+            m.envelope.message_id for m in target_inds
+        }
+        feedbacks = [
+            m
+            for m in all_msgs_list
+            if m.payload.type == "opinion"
+            and any(ref in target_ids for ref in m.payload.object_refs)
+        ]
+
+        result = compute_corroboration_score(
+            target_inds,
+            feedbacks=feedbacks,
+            all_messages=all_msgs,
+        )
+        assert result == vec["expected"], f"Vector {vec['name']} mismatched Python oracle"

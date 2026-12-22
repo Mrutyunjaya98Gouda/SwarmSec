@@ -1,0 +1,472 @@
+{
+  "description": "Shared deterministic trust-scoring test vectors verified identically by Python (pytest) and TypeScript (Vitest).",
+  "entropy_cases": [
+    { "pattern": "[ipv4-addr:value = '203.0.113.1']", "expected": 0.5 },
+    { "pattern": "[ipv6-addr:value = '2001:db8::1']", "expected": 0.5 },
+    { "pattern": "[domain-name:value = 'evil.example']", "expected": 0.7 },
+    { "pattern": "[url:value = 'https://evil.example/']", "expected": 0.8 },
+    { "pattern": "[url:value = 'https://evil.example/stage2/payload.bin']", "expected": 1.2 },
+    { "pattern": "[file:hashes.'SHA-256' = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa']", "expected": 1.0 },
+    { "pattern": "[ipv4-addr:value = '203.0.113.1' AND network-traffic:dst_port = 4444]", "expected": 0.72 }
+  ],
+  "scoring_vectors": [
+    {
+      "name": "single_source_unconfirmed",
+      "target_pattern": "[ipv4-addr:value = '203.0.113.10']",
+      "messages": [
+        {
+          "kind": "indicator",
+          "credential_id": "peer-000000000001",
+          "message_id": "msg-v1-01",
+          "timestamp": "2026-06-01T00:00:00Z",
+          "payload": {
+            "id": "indicator--10000001-0000-4000-8000-000000000001",
+            "pattern": "[ipv4-addr:value = '203.0.113.10']",
+            "tlp": "CLEAR",
+            "external_references": []
+          }
+        }
+      ],
+      "expected": {
+        "status": "UNCONFIRMED — single source, awaiting corroboration",
+        "local_corroboration_score": 0.0,
+        "independent_sources": 1,
+        "flags": []
+      }
+    },
+    {
+      "name": "two_independent_ipv4_missing_refs",
+      "target_pattern": "[ipv4-addr:value = '203.0.113.11']",
+      "messages": [
+        {
+          "kind": "indicator",
+          "credential_id": "peer-000000000001",
+          "message_id": "msg-v2-01",
+          "timestamp": "2026-06-01T00:00:00Z",
+          "payload": {
+            "id": "indicator--10000002-0000-4000-8000-000000000001",
+            "pattern": "[ipv4-addr:value = '203.0.113.11']",
+            "tlp": "GREEN",
+            "external_references": []
+          }
+        },
+        {
+          "kind": "indicator",
+          "credential_id": "peer-000000000002",
+          "message_id": "msg-v2-02",
+          "timestamp": "2026-06-01T00:05:00Z",
+          "payload": {
+            "id": "indicator--10000002-0000-4000-8000-000000000002",
+            "pattern": "[ipv4-addr:value = '203.0.113.11']",
+            "tlp": "GREEN",
+            "external_references": []
+          }
+        }
+      ],
+      "expected": {
+        "status": "UNCONFIRMED — insufficient corroboration score",
+        "local_corroboration_score": 0.5,
+        "independent_sources": 2,
+        "flags": ["missing_external_references"]
+      }
+    },
+    {
+      "name": "three_independent_sha256_high_corroboration",
+      "target_pattern": "[file:hashes.'SHA-256' = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb']",
+      "messages": [
+        {
+          "kind": "indicator",
+          "credential_id": "peer-000000000001",
+          "message_id": "msg-v3-01",
+          "timestamp": "2026-06-01T00:00:00Z",
+          "payload": {
+            "id": "indicator--10000003-0000-4000-8000-000000000001",
+            "pattern": "[file:hashes.'SHA-256' = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb']",
+            "tlp": "GREEN",
+            "external_references": [{ "source_name": "soc-a", "url": "https://soc-a.example/rep/1" }]
+          }
+        },
+        {
+          "kind": "indicator",
+          "credential_id": "peer-000000000002",
+          "message_id": "msg-v3-02",
+          "timestamp": "2026-06-01T00:10:00Z",
+          "payload": {
+            "id": "indicator--10000003-0000-4000-8000-000000000002",
+            "pattern": "[file:hashes.'SHA-256' = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb']",
+            "tlp": "GREEN",
+            "external_references": [{ "source_name": "soc-b", "url": "https://soc-b.example/rep/2" }]
+          }
+        },
+        {
+          "kind": "indicator",
+          "credential_id": "peer-000000000003",
+          "message_id": "msg-v3-03",
+          "timestamp": "2026-06-01T00:20:00Z",
+          "payload": {
+            "id": "indicator--10000003-0000-4000-8000-000000000003",
+            "pattern": "[file:hashes.'SHA-256' = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb']",
+            "tlp": "CLEAR",
+            "external_references": [{ "source_name": "soc-c", "url": "https://soc-c.example/rep/3" }]
+          }
+        }
+      ],
+      "expected": {
+        "status": "CONFIRMED — high corroboration",
+        "local_corroboration_score": 2.0,
+        "independent_sources": 3,
+        "flags": []
+      }
+    },
+    {
+      "name": "same_credential_deduplicated",
+      "target_pattern": "[domain-name:value = 'dup.example']",
+      "messages": [
+        {
+          "kind": "indicator",
+          "credential_id": "peer-000000000001",
+          "message_id": "msg-v4-01",
+          "timestamp": "2026-06-01T00:00:00Z",
+          "payload": {
+            "id": "indicator--10000004-0000-4000-8000-000000000001",
+            "pattern": "[domain-name:value = 'dup.example']",
+            "tlp": "CLEAR",
+            "external_references": [{ "source_name": "a", "url": "https://feed1.example/1" }]
+          }
+        },
+        {
+          "kind": "indicator",
+          "credential_id": "peer-000000000001",
+          "message_id": "msg-v4-02",
+          "timestamp": "2026-06-01T00:02:00Z",
+          "payload": {
+            "id": "indicator--10000004-0000-4000-8000-000000000002",
+            "pattern": "[domain-name:value = 'dup.example']",
+            "tlp": "CLEAR",
+            "external_references": [{ "source_name": "b", "url": "https://feed2.example/2" }]
+          }
+        }
+      ],
+      "expected": {
+        "status": "UNCONFIRMED — single source, awaiting corroboration",
+        "local_corroboration_score": 0.0,
+        "independent_sources": 1,
+        "flags": []
+      }
+    },
+    {
+      "name": "feed_overlap_flagged_and_zeroed",
+      "target_pattern": "[domain-name:value = 'overlap.example']",
+      "messages": [
+        {
+          "kind": "indicator",
+          "credential_id": "peer-000000000001",
+          "message_id": "msg-v5-01",
+          "timestamp": "2026-06-01T00:00:00Z",
+          "payload": {
+            "id": "indicator--10000005-0000-4000-8000-000000000001",
+            "pattern": "[domain-name:value = 'overlap.example']",
+            "tlp": "GREEN",
+            "external_references": [{ "source_name": "shared", "url": "https://sharedfeed.example/list/1" }]
+          }
+        },
+        {
+          "kind": "indicator",
+          "credential_id": "peer-000000000002",
+          "message_id": "msg-v5-02",
+          "timestamp": "2026-06-01T00:03:00Z",
+          "payload": {
+            "id": "indicator--10000005-0000-4000-8000-000000000002",
+            "pattern": "[domain-name:value = 'overlap.example']",
+            "tlp": "GREEN",
+            "external_references": [{ "source_name": "shared", "url": "https://sharedfeed.example/list/2" }]
+          }
+        }
+      ],
+      "expected": {
+        "status": "UNCONFIRMED — single source, awaiting corroboration",
+        "local_corroboration_score": 0.0,
+        "independent_sources": 1,
+        "flags": ["feed_overlap"]
+      }
+    },
+    {
+      "name": "semantic_overlap_flagged_and_zeroed",
+      "target_pattern": "[domain-name:value = 'copycat.example']",
+      "messages": [
+        {
+          "kind": "indicator",
+          "credential_id": "peer-000000000001",
+          "message_id": "msg-v6-01",
+          "timestamp": "2026-06-01T00:00:00Z",
+          "payload": {
+            "id": "indicator--10000006-0000-4000-8000-000000000001",
+            "name": "Observed Cobalt Strike C2 beacon beaconing over HTTPS port 443",
+            "pattern": "[domain-name:value = 'copycat.example']",
+            "tlp": "GREEN",
+            "external_references": [{ "source_name": "s1", "url": "https://org1.example/a" }]
+          }
+        },
+        {
+          "kind": "indicator",
+          "credential_id": "peer-000000000002",
+          "message_id": "msg-v6-02",
+          "timestamp": "2026-06-01T00:04:00Z",
+          "payload": {
+            "id": "indicator--10000006-0000-4000-8000-000000000002",
+            "name": "Observed Cobalt Strike C2 beacon beaconing over HTTPS port 443",
+            "pattern": "[domain-name:value = 'copycat.example']",
+            "tlp": "GREEN",
+            "external_references": [{ "source_name": "s2", "url": "https://org2.example/b" }]
+          }
+        }
+      ],
+      "expected": {
+        "status": "UNCONFIRMED — single source, awaiting corroboration",
+        "local_corroboration_score": 0.0,
+        "independent_sources": 1,
+        "flags": ["semantic_overlap"]
+      }
+    },
+    {
+      "name": "deep_url_medium_corroboration",
+      "target_pattern": "[url:value = 'https://drop.example/api/v2/stage.exe']",
+      "messages": [
+        {
+          "kind": "indicator",
+          "credential_id": "peer-000000000001",
+          "message_id": "msg-v7-01",
+          "timestamp": "2026-06-01T00:00:00Z",
+          "payload": {
+            "id": "indicator--10000007-0000-4000-8000-000000000001",
+            "pattern": "[url:value = 'https://drop.example/api/v2/stage.exe']",
+            "tlp": "GREEN",
+            "external_references": [{ "source_name": "a", "url": "https://ir1.example/1" }]
+          }
+        },
+        {
+          "kind": "indicator",
+          "credential_id": "peer-000000000002",
+          "message_id": "msg-v7-02",
+          "timestamp": "2026-06-01T00:05:00Z",
+          "payload": {
+            "id": "indicator--10000007-0000-4000-8000-000000000002",
+            "pattern": "[url:value = 'https://drop.example/api/v2/stage.exe']",
+            "tlp": "GREEN",
+            "external_references": [{ "source_name": "b", "url": "https://ir2.example/2" }]
+          }
+        }
+      ],
+      "expected": {
+        "status": "CONFIRMED — medium corroboration",
+        "local_corroboration_score": 1.2,
+        "independent_sources": 2,
+        "flags": []
+      }
+    },
+    {
+      "name": "vested_opinion_vs_prompt_opinion",
+      "target_pattern": "[file:hashes.'SHA-256' = 'cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc']",
+      "messages": [
+        {
+          "kind": "indicator",
+          "credential_id": "peer-000000000001",
+          "message_id": "msg-v8-01",
+          "timestamp": "2026-06-01T00:00:00Z",
+          "payload": {
+            "id": "indicator--10000008-0000-4000-8000-000000000001",
+            "pattern": "[file:hashes.'SHA-256' = 'cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc']",
+            "tlp": "CLEAR",
+            "external_references": [{ "source_name": "a", "url": "https://org1.example/1" }]
+          }
+        },
+        {
+          "kind": "opinion",
+          "credential_id": "peer-000000000002",
+          "message_id": "msg-v8-02",
+          "timestamp": "2026-06-09T01:00:00Z",
+          "payload": {
+            "id": "opinion--10000008-0000-4000-8000-000000000002",
+            "opinion": "agree",
+            "object_refs": ["indicator--10000008-0000-4000-8000-000000000001"],
+            "tlp": "CLEAR"
+          }
+        }
+      ],
+      "expected": {
+        "status": "CONFIRMED — medium corroboration",
+        "local_corroboration_score": 1.0,
+        "independent_sources": 2,
+        "flags": []
+      }
+    },
+    {
+      "name": "velocity_burst_penalty_prompt_opinions",
+      "target_pattern": "[file:hashes.'SHA-256' = 'dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd']",
+      "messages": [
+        {
+          "kind": "indicator",
+          "credential_id": "peer-000000000001",
+          "message_id": "msg-v9-01",
+          "timestamp": "2026-06-01T00:00:00Z",
+          "payload": {
+            "id": "indicator--10000009-0000-4000-8000-000000000001",
+            "pattern": "[file:hashes.'SHA-256' = 'dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd']",
+            "tlp": "CLEAR",
+            "external_references": [{ "source_name": "a", "url": "https://org1.example/1" }]
+          }
+        },
+        {
+          "kind": "opinion",
+          "credential_id": "peer-000000000002",
+          "message_id": "msg-v9-02",
+          "timestamp": "2026-06-01T00:01:00Z",
+          "payload": {
+            "id": "opinion--10000009-0000-4000-8000-000000000002",
+            "opinion": "agree",
+            "object_refs": ["indicator--10000009-0000-4000-8000-000000000001"],
+            "tlp": "CLEAR"
+          }
+        },
+        {
+          "kind": "opinion",
+          "credential_id": "peer-000000000003",
+          "message_id": "msg-v9-03",
+          "timestamp": "2026-06-01T00:04:00Z",
+          "payload": {
+            "id": "opinion--10000009-0000-4000-8000-000000000003",
+            "opinion": "agree",
+            "object_refs": ["indicator--10000009-0000-4000-8000-000000000001"],
+            "tlp": "CLEAR"
+          }
+        }
+      ],
+      "expected": {
+        "status": "UNCONFIRMED — insufficient corroboration score",
+        "local_corroboration_score": 0.85,
+        "independent_sources": 3,
+        "flags": ["velocity_burst_penalty"]
+      }
+    },
+    {
+      "name": "dense_cluster_feedback_downweighted",
+      "target_pattern": "[ipv4-addr:value = '198.51.100.10']",
+      "messages": [
+        {
+          "kind": "indicator",
+          "credential_id": "peer-cccc00000001",
+          "message_id": "msg-c-01",
+          "timestamp": "2026-06-01T00:00:00Z",
+          "payload": {
+            "id": "indicator--10000010-0000-4000-8000-000000000001",
+            "pattern": "[ipv4-addr:value = '198.51.100.10']",
+            "tlp": "GREEN",
+            "external_references": [{ "source_name": "c1", "url": "https://c1.example/1" }]
+          }
+        },
+        {
+          "kind": "indicator",
+          "credential_id": "peer-cccc00000002",
+          "message_id": "msg-c-02",
+          "timestamp": "2026-06-01T00:00:10Z",
+          "payload": {
+            "id": "indicator--10000010-0000-4000-8000-000000000002",
+            "pattern": "[ipv4-addr:value = '198.51.100.11']",
+            "tlp": "GREEN",
+            "external_references": [{ "source_name": "c2", "url": "https://c2.example/1" }]
+          }
+        },
+        {
+          "kind": "indicator",
+          "credential_id": "peer-cccc00000003",
+          "message_id": "msg-c-03",
+          "timestamp": "2026-06-01T00:00:20Z",
+          "payload": {
+            "id": "indicator--10000010-0000-4000-8000-000000000003",
+            "pattern": "[ipv4-addr:value = '198.51.100.12']",
+            "tlp": "GREEN",
+            "external_references": [{ "source_name": "c3", "url": "https://c3.example/1" }]
+          }
+        },
+        {
+          "kind": "opinion",
+          "credential_id": "peer-cccc00000001",
+          "message_id": "msg-op-12",
+          "timestamp": "2026-06-01T02:00:00Z",
+          "payload": {
+            "id": "opinion--10000010-0000-4000-8000-000000000012",
+            "opinion": "agree",
+            "object_refs": ["indicator--10000010-0000-4000-8000-000000000002"],
+            "tlp": "GREEN"
+          }
+        },
+        {
+          "kind": "opinion",
+          "credential_id": "peer-cccc00000001",
+          "message_id": "msg-op-13",
+          "timestamp": "2026-06-01T04:00:00Z",
+          "payload": {
+            "id": "opinion--10000010-0000-4000-8000-000000000013",
+            "opinion": "agree",
+            "object_refs": ["indicator--10000010-0000-4000-8000-000000000003"],
+            "tlp": "GREEN"
+          }
+        },
+        {
+          "kind": "opinion",
+          "credential_id": "peer-cccc00000002",
+          "message_id": "msg-op-21",
+          "timestamp": "2026-06-01T06:00:00Z",
+          "payload": {
+            "id": "opinion--10000010-0000-4000-8000-000000000021",
+            "opinion": "agree",
+            "object_refs": ["indicator--10000010-0000-4000-8000-000000000001"],
+            "tlp": "GREEN"
+          }
+        },
+        {
+          "kind": "opinion",
+          "credential_id": "peer-cccc00000002",
+          "message_id": "msg-op-23",
+          "timestamp": "2026-06-01T08:00:00Z",
+          "payload": {
+            "id": "opinion--10000010-0000-4000-8000-000000000023",
+            "opinion": "agree",
+            "object_refs": ["indicator--10000010-0000-4000-8000-000000000003"],
+            "tlp": "GREEN"
+          }
+        },
+        {
+          "kind": "opinion",
+          "credential_id": "peer-cccc00000003",
+          "message_id": "msg-op-31",
+          "timestamp": "2026-06-01T10:00:00Z",
+          "payload": {
+            "id": "opinion--10000010-0000-4000-8000-000000000031",
+            "opinion": "agree",
+            "object_refs": ["indicator--10000010-0000-4000-8000-000000000001"],
+            "tlp": "GREEN"
+          }
+        },
+        {
+          "kind": "opinion",
+          "credential_id": "peer-cccc00000003",
+          "message_id": "msg-op-32",
+          "timestamp": "2026-06-01T12:00:00Z",
+          "payload": {
+            "id": "opinion--10000010-0000-4000-8000-000000000032",
+            "opinion": "agree",
+            "object_refs": ["indicator--10000010-0000-4000-8000-000000000002"],
+            "tlp": "GREEN"
+          }
+        }
+      ],
+      "expected": {
+        "status": "UNCONFIRMED — single source, awaiting corroboration",
+        "local_corroboration_score": 0.0,
+        "independent_sources": 1,
+        "flags": ["feedback_downweighted"]
+      }
+    }
+  ]
+}

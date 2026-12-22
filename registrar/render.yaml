@@ -1,0 +1,18 @@
+# Render Blueprint for SwarmSec Python FastAPI Registrar
+# Note: Build context MUST be repository root (`./registrar/Dockerfile`).
+services:
+  - type: web
+    name: swarmsec-registrar
+    runtime: docker
+    dockerfilePath: ./registrar/Dockerfile
+    dockerContext: .
+    healthCheckPath: /health
+    envVars:
+      - key: PORT
+        value: "8000"
+      - key: SWARMSEC_REGISTRAR_KEY_DIR
+        value: /app/registrar-data
+      - key: SWARMSEC_ALLOWED_ORGS
+        value: org-a,org-b,org-c,org-d
+      - key: SWARMSEC_ADMIN_TOKEN
+        sync: false
