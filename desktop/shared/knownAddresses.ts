@@ -4,7 +4,7 @@
  * reports them. The score stays as it is. The same as src/swarmsec/node/known_addresses.py.
  */
 
-import known from "../../src/swarmsec/data/known_addresses.json";
+import known from "../../src/swarmsec/node/known_addresses.json";
 import { hostAndPath } from "./trust";
 
 interface Network {

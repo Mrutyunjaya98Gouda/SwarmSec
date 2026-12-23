@@ -13,7 +13,7 @@ from swarmsec.node.scoring import host_and_path
 
 _VALUE = re.compile(r"(ipv4-addr|ipv6-addr|domain-name|url):value\s*=\s*'((?:[^'\\]|\\.)+)'", re.I)
 _KNOWN: list[tuple[str, str]] = json.loads(
-    files("swarmsec").joinpath("data/known_addresses.json").read_text(encoding="utf-8")
+    files("swarmsec.node").joinpath("known_addresses.json").read_text(encoding="utf-8")
 )
 OWN = "one of your own addresses"
 

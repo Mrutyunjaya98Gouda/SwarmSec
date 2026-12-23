@@ -35,7 +35,7 @@ swarmsec = "swarmsec.cli.main:cli"
 swarmsec-eval = "swarmsec.evaluation.report:main"
 
 [tool.setuptools.package-data]
-swarmsec = ["data/*.json"]
+"swarmsec.node" = ["*.json"]
 
 [tool.setuptools.packages.find]
 where = ["src"]

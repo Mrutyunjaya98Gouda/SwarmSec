@@ -4,6 +4,7 @@ import json
 import logging
 import os
 import subprocess
+from pathlib import Path
 
 import httpx
 import pytest
@@ -423,3 +424,16 @@ def test_killed_services_keep_everything_that_they_confirmed(tmp_path):
     finally:
         for name in network.processes:
             network.stop(name)
+
+
+def test_a_node_keeps_the_reports_and_revocations_of_the_first_version_with_a_store(tmp_path, monkeypatch):
+    path = tmp_path / "node.db"
+    path.write_bytes((Path(__file__).parent / "fixtures/upgrade/node-0.3.0-early.db").read_bytes())
+    monkeypatch.setenv("SWARMSEC_NODE_STATE_DB", str(path))
+    monkeypatch.setenv("REGISTRAR_URL", "http://127.0.0.1:9")
+    for _ in range(2):  # the second start reads what the first one left
+        with TestClient(node.app, headers=OPERATOR) as client:
+            items = {i["pattern"]: i for i in client.get("/feed").json()["ranked_indicators"]}
+            assert items["[domain-name:value = 'c2.evil.net']"]["reports_count"] == 2
+            assert items["[domain-name:value = 'c3.evil.net']"]["local_corroboration_score"] == 0
+            assert client.get("/messages/ids").json() == []  # others do not accept version 1
