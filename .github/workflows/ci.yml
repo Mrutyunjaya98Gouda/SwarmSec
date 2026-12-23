@@ -53,9 +53,10 @@ jobs:
           cache: pip
           cache-dependency-path: requirements-dev.txt
       - run: pip install --require-hashes -r requirements-dev.txt
-      - run: pip install --no-deps -e .
       - run: ruff check src tests
       - run: pytest -v
+        env:
+          PYTHONPATH: src
 
   dependencies:
     name: Known vulnerabilities
@@ -75,7 +76,7 @@ jobs:
       - run: npm audit --audit-level=high
       - run: npm audit --audit-level=high
         working-directory: relay
-      - run: pip install pip-audit==2.10.1
+      - run: pip install --require-hashes -r requirements-dev.txt
       - run: pip-audit --strict --require-hashes --disable-pip -r requirements-dev.txt
 
   containers:
