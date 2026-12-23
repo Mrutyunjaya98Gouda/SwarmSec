@@ -6,7 +6,7 @@ SwarmSec lets organizations that trust each other to some degree exchange report
 
 ![Three members have reported the same domain, and the app shows what they wrote and how the score came about](docs/images/reports.png)
 
-**State: beta.** The open gates are in [docs/READINESS.md](docs/READINESS.md): the packages are not signed, there is no release yet, and nobody has tested the app on two real laptops. There has been no independent security review.
+**State: beta.** What is open is in [docs/READINESS.md](docs/READINESS.md): the packages are not signed, and nobody has tested the app on two real laptops. There has been no independent security review.
 
 > SwarmSec only advises. The score says how many members agree, not that they are right. It never blocks anything by itself.
 
@@ -60,7 +60,7 @@ To look around alone, start the offline simulation on the same page. It is marke
 
 **Between networks**, the apps meet at a relay. None is configured, because its operator sees who connects when. [relay/README.md](relay/README.md) shows how to run one. Then enter its `wss://` address under **Privacy & Data**.
 
-**Packages:** `npm run pack:linux`, `pack:win` or `pack:mac` makes an AppImage, an installer or a disk image in `release/`. They are not signed, so Windows and macOS warn about them.
+**Packages:** the [releases](https://github.com/Mrutyunjaya98Gouda/SwarmSec/releases) have an AppImage for Linux, an installer for Windows, a disk image for Macs with Apple silicon, and the Python package. `gh attestation verify <file> --repo Mrutyunjaya98Gouda/SwarmSec` shows whether a file was built from this repository. `npm run pack:linux`, `pack:win` or `pack:mac` makes an AppImage, an installer or a disk image in `release/`. The packages are not signed, so Windows and macOS warn about them.
 
 ## Quick start: registrar and node
 
