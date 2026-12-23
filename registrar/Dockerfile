@@ -5,7 +5,7 @@ WORKDIR /app
 COPY pyproject.toml requirements.txt README.md ./
 COPY src ./src
 
-RUN pip install --no-cache-dir -r requirements.txt \
+RUN pip install --no-cache-dir --require-hashes -r requirements.txt \
     && pip install --no-cache-dir --no-deps . \
     && useradd --create-home --shell /bin/sh swarmsec \
     && mkdir -p /app/registrar-data \

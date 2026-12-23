@@ -24,7 +24,7 @@ SwarmSec is a decentralized, pseudonymous threat-intelligence sharing desktop ap
 | Encrypted Host `wss://` relay fallback | **Implemented & Verified** | Triggered automatically on UDP/WebRTC failure or **9–32 total participants including the host** (`MAX_SESSION_PEERS = 32`). Renders honestly as **dashed cyan `RELAYED`** through Host. |
 | Offline Simulation Mode | **Implemented** | Explicitly labeled `OFFLINE SIMULATION` mode for solo practice; never mixed with real sessions. |
 | Internet / cross-NAT | **Implemented, not tested between real networks** | A self-hosted relay ([relay/](relay/)) forwards end-to-end encrypted messages, and STUN/TURN servers can be configured. Covered by automated tests on one machine. |
-| npm package `swarmsec-desktop` | **Unclaimed (`E404`); Not Published** | Name availability checked via `npm view swarmsec-desktop` (`E404`). Clean-prefix `npm install -g --allow-scripts=electron` of `swarmsec-desktop-0.3.0.tgz` verified CLI launch; on bleeding-edge Node 26, Electron's `extract-zip` may need manual cache extraction (use Node 20/22 LTS). |
+| npm package `swarmsec-desktop` | **Unclaimed (`E404`); Not Published** | Name availability checked via `npm view swarmsec-desktop` (`E404`). Clean-prefix `npm install -g --allow-scripts=electron` of `swarmsec-desktop-0.3.0.tgz` verified CLI launch. |
 | Platform Desktop Packages | **Linux verified for 0.2.0 / Windows and macOS not verified** | `SwarmSec-0.2.0.AppImage` and `linux-unpacked` built cleanly and passed headless boot checks (verifying fail-closed default & `--insecure-test-keystore` + SQLite WASM). Windows NSIS & macOS DMG are not built/tested on this Linux machine. |
 | Private key at rest | **Fail-Closed `safeStorage`** | Refuses to store unencrypted keys unless explicitly launched with `--insecure-test-keystore` (renders a persistent red warning banner). |
 | Trust scoring & Constrained STIX 2.1 | **Python and TypeScript agree on shared vectors** | Both scorers must give the same result for 13 scoring cases and 7 entropy cases in [tests/vectors/trust_scoring_vectors.json](tests/vectors/trust_scoring_vectors.json). Three cases cover changed timestamps. |
@@ -34,19 +34,18 @@ SwarmSec is a decentralized, pseudonymous threat-intelligence sharing desktop ap
 ## Installation & Launch
 
 ### Prerequisites
-- **Node.js 20+** and **npm 10+**
+- **Node.js 22.12+** and **npm 10+**
 
 ### Option 1 — Local Development & Launch
 ```bash
 git clone https://github.com/Mrutyunjaya98Gouda/SwarmSec.git
 cd SwarmSec
-npm install
-npm run build
-npm start
+./setup.sh
+npm run start:built
 ```
 
 ### Option 2 — Local Global CLI Installation (`swarmsec` command)
-Until `swarmsec-desktop` is published to npm, install the local tarball cleanly (npm 12+ requires `--allow-scripts=electron` so Electron's binary installer runs; Node 20/22 LTS recommended):
+Until `swarmsec-desktop` is published to npm, install the local tarball cleanly (npm 12+ requires `--allow-scripts=electron` so Electron's binary installer runs):
 
 ```bash
 npm run build
@@ -108,7 +107,7 @@ npm run pack:win     # NSIS Installer (not built/verified on Linux)
 The registrar vets organizations and signs credentials. The node is a headless prototype with the same credentials and scoring. It uses its own message format over HTTP, so it can't exchange messages with the desktop app.
 
 ```bash
-python3 -m venv .venv && .venv/bin/pip install -r requirements.txt && .venv/bin/pip install -e .
+python3 -m venv .venv && .venv/bin/pip install --require-hashes -r requirements.txt && .venv/bin/pip install --no-deps -e .
 .venv/bin/swarmsec enrol --identity my-soc      # prints a secret for the org and an entry for the registrar
 ```
 
@@ -158,7 +157,8 @@ npm run typecheck
 npm test
 npm run build
 
-# Existing Python FastAPI / STIX / Evaluation prototype & shared parity vectors
+# Python registrar, node and evaluation
+.venv/bin/pip install --require-hashes -r requirements-dev.txt && .venv/bin/pip install --no-deps -e .
 .venv/bin/pytest -v
 .venv/bin/python -m swarmsec.evaluation.report
 ```

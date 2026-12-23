@@ -9,13 +9,12 @@
 ## Prerequisites
 
 - Two physical laptops (**Laptop A** and **Laptop B**) connected to the **same Wi-Fi / LAN subnet** (disable AP/client isolation on mobile hotspots or guest networks if enabled).
-- Node.js **20+ or 22 LTS** and npm installed on both laptops (or a packaged installer built for each OS).
+- Node.js **22.12+** and npm installed on both laptops (or a packaged installer built for each OS).
 - Clean build / local CLI installation on each laptop:
   ```bash
   git clone https://github.com/Mrutyunjaya98Gouda/SwarmSec.git
   cd SwarmSec
-  npm ci --allow-scripts=electron
-  npm run build
+  ./setup.sh
   ```
   Or install via local tarball in a clean prefix / global environment:
   ```bash
