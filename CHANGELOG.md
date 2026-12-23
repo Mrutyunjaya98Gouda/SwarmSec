@@ -2,6 +2,11 @@
 
 Versions follow [Semantic Versioning](https://semver.org/). Before 1.0, a new minor version may break compatibility. This list begins with 0.4.0. Earlier versions were never released.
 
+## Unreleased
+
+### Fixed
+- The terminal dashboard still named the "cluster density" when an opinion counted less. It now names what 0.4.1 checks: repeated, mutual or same-group endorsements.
+
 ## 0.4.1 (23 Dec 2026)
 
 A beta with the same limits as 0.4.0: the packages are not signed, so Windows and macOS warn about them, and there has been no independent security review.

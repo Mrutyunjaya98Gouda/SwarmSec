@@ -150,7 +150,7 @@ def generate_dashboard_renderable(
                 style="yellow",
             )
             alert_text.append(
-                "   Notice: Mutual endorsement / cluster density penalty triggered by fixed-parameter formula.\n",
+                "   Notice: repeated, mutual or same-group endorsements count less under the fixed formula.\n",
                 style="dim",
             )
         alert_panel = Panel(
