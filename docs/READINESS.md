@@ -1,6 +1,6 @@
 # Readiness
 
-State: **beta**. All twelve gates pass for version 0.4.0. It stays a beta: the packages are not signed, and few people have used it. There has been no independent security review.
+State: **beta**. All twelve gates were passed for version 0.4.0. The final check then found that one hostile member could remove the confirmations of others ([changes](../CHANGELOG.md)). 0.4.1 corrects it, so do not use 0.4.0 any more. It stays a beta: the packages are not signed, and few people have used it. There has been no independent security review.
 
 "CI" means [the runs on `main`](https://github.com/Mrutyunjaya98Gouda/SwarmSec/actions/workflows/ci.yml?query=branch%3Amain). Everything named here runs on each pull request, unless the table says otherwise.
 

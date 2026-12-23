@@ -1,6 +1,6 @@
 {
   "name": "swarmsec-relay",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "description": "SwarmSec Host-Blind E2EE WebSocket Relay Server (zero-knowledge room router)",
   "license": "Apache-2.0",
   "type": "commonjs",
