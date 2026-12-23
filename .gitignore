@@ -43,6 +43,7 @@ org_credentials.json
 swarmsec_node_state.db*
 data/
 *.jsonl
+!tests/fixtures/**/*.jsonl
 *.db
 *.sqlite
 *.sqlite.*

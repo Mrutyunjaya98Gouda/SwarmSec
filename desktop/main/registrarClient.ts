@@ -38,7 +38,9 @@ const inMemoryStore = (): RegistrarLogStore => {
   const logs = new Map<string, TransparencyLogEntry[]>();
   return {
     load: (url) => logs.get(url) ?? [],
-    add: (url, entries) => void logs.set(url, [...(logs.get(url) ?? []), ...entries]),
+    add: (url, entries) => {
+      logs.set(url, [...(logs.get(url) ?? []), ...entries]);
+    },
   };
 };
 

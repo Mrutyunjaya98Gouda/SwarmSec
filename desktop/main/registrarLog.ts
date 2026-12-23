@@ -29,10 +29,8 @@ import {
 export class LogError extends Error {}
 
 export function fingerprintSet(keys: string[]): string {
-  return keys
-    .map((key) => registrarFingerprint(key).toLowerCase())
-    .sort()
-    .join();
+  const prints = keys.map((key) => registrarFingerprint(key).toLowerCase());
+  return prints.sort((a, b) => (a < b ? -1 : 1)).join();
 }
 
 function readPayload(entry: TransparencyLogEntry): { payload: Record<string, unknown>; bytes: Buffer } {

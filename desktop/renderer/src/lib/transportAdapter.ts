@@ -81,7 +81,9 @@ export class HybridLanTransportAdapter implements TransportAdapter {
           .filter((message) => message.envelope.schema_version === REPORT_SCHEMA_VERSION);
       },
       onError: logHistoryError,
-      send: async (peerId, message) => void (await this.sendTo(peerId, message)),
+      send: async (peerId, message) => {
+        await this.sendTo(peerId, message);
+      },
     });
 
     this.unsubSignaling = this.bridge.onSignalingMessage((msg) => {

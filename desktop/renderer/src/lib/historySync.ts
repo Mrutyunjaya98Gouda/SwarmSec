@@ -78,7 +78,9 @@ export class HistorySync {
     this.running = true;
     try {
       for (let peerId = this.waiting.shift(); peerId; peerId = this.waiting.shift()) {
-        const ids = (await this.options.load()).map((m) => m.envelope.message_id).sort();
+        const ids = (await this.options.load()).map((m) => m.envelope.message_id);
+        // By code units, like the comparisons with the ends of a range. A locale may differ.
+        ids.sort((a, b) => (a < b ? -1 : 1));
         for (const range of splitIntoRanges(ids)) {
           if (!this.peers.has(peerId) || !(await this.ask(peerId, range))) break;
         }
