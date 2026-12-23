@@ -119,7 +119,7 @@ jobs:
         env:
           PYTHONPATH: src
       - name: At least 85 % of the branches in every critical file
-        run: python scripts/check_coverage.py coverage.json
+        run: python scripts/check_coverage.py
       - name: Repeat the collusion study and compare it with the published numbers
         env:
           PYTHONPATH: src
