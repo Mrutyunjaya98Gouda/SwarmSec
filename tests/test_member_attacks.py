@@ -3,6 +3,7 @@ outsiders who can reach a node. Every message is correctly signed."""
 
 import asyncio
 import json
+import threading
 import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -235,7 +236,7 @@ def stix(client, **params):
 
 
 def test_the_stix_feed_has_only_what_others_confirm(swarm):  # noqa: F811
-    good, single = "[file:hashes.'SHA-256' = 'aa']", "[file:hashes.'SHA-256' = 'bb']"
+    good, single = (f"[file:hashes.'SHA-256' = '{digit * 64}']" for digit in "ab")
     with TestClient(node.app, headers=OPERATOR) as client:
         send(client, swarm[0].message(indicator(good)), swarm[1].message(indicator(good)),
              swarm[2].message(indicator(single)))
@@ -249,13 +250,48 @@ def test_the_stix_feed_has_only_what_others_confirm(swarm):  # noqa: F811
     {"pattern": "not a pattern"}, {"pattern": "[file:name = 'a'"}, {"pattern": "[file:name = 'a']]"},
     {"created": "yesterday"}, {"modified": ""}, {"valid_from": "2026-13-01T00:00:00Z"}, {"pattern_type": "magic"},
     {"modified": "2025-01-01T00:00:00Z"},
+    {"pattern": "[file:hashes.'SHA-256' = 'aa']"}, {"pattern": f"[file:hashes.'SHA-256' > '{'a' * 64}']"},
+    {"pattern": "[file:hashes.TLSH = 'aa']"}, {"pattern": "[file:size > true]"},
+    {"created": "2026-01-01T00:00:00.123456789Z"},
 ])
 def test_one_member_can_not_break_the_stix_feed(swarm, changes):  # noqa: F811
-    good = "[file:hashes.'SHA-256' = 'aa']"
+    good = "[url:value = 'http://attacker.net/a']"
     with TestClient(node.app, headers=OPERATOR) as client:
         send(client, swarm[0].message(indicator(good)),
              swarm[1].message(indicator(**{"pattern": good, **changes})))
         assert len(stix(client, min_score=0)) == 1
+
+
+def test_changes_during_the_ranking_are_in_the_next_one(swarm, monkeypatch):  # noqa: F811
+    """One run is for all who asked before it, and nobody gets a ranking older than their question."""
+    runs, go_on = [], threading.Event()
+
+    def slow(snapshot):
+        runs.append(len(snapshot.messages))
+        assert go_on.wait(10)
+        return [{"messages": len(snapshot.messages)}]
+
+    def add(org):
+        raw = org.message(indicator("[url:value = 'http://attacker.net/a']"))
+        node._index(node.SwarmSecMessage(**raw), "2026-10-01T00:00:00Z")
+
+    async def ask():
+        monkeypatch.setattr(node.Snapshot, "rank", slow)
+        monkeypatch.setattr(node, "_RANKING", asyncio.Lock())
+        add(swarm[0])
+        first = [asyncio.create_task(node._ranked_feed()) for _ in range(3)]
+        while not runs:
+            await asyncio.sleep(0.01)  # the ranking runs beside this
+        add(swarm[1])
+        later = [asyncio.create_task(node._ranked_feed()) for _ in range(3)]
+        await asyncio.sleep(0)
+        go_on.set()
+        return [feed[0]["messages"] for feed in await asyncio.gather(*first, *later)]
+
+    with TestClient(node.app):  # leaves an empty node behind
+        pass
+    assert asyncio.run(ask()) == [1, 1, 1, 2, 2, 2]
+    assert runs == [1, 2]
 
 
 # ---- Outsiders ----
