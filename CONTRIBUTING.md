@@ -25,4 +25,4 @@ uv pip compile --universal --python-version 3.11 --generate-hashes pyproject.tom
 uv pip compile --universal --python-version 3.11 --generate-hashes --extra dev pyproject.toml -o requirements-dev.txt
 ```
 
-**Release:** set the version in `pyproject.toml`, `package.json` and `relay/package.json`, describe it in `CHANGELOG.md`, merge, and push the tag `v` and the version. CI tests everything again and makes a draft with packages, SBOMs, checksums and provenance. A person publishes it.
+**Release:** set the version in `pyproject.toml`, `package.json` and `relay/package.json`, describe it in `CHANGELOG.md`, and merge. Then start the workflow "Release" by hand on `main`. It tests everything again and makes a draft with packages, SBOMs, checksums and provenance. A person publishes it, and GitHub makes the tag.

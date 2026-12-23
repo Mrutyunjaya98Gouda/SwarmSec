@@ -1,41 +1,18 @@
 # SwarmSec
 
 [![CI](https://github.com/Mrutyunjaya98Gouda/SwarmSec/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Mrutyunjaya98Gouda/SwarmSec/actions/workflows/ci.yml?query=branch%3Amain)
+[![Release](https://img.shields.io/github/v/release/Mrutyunjaya98Gouda/SwarmSec?include_prereleases)](https://github.com/Mrutyunjaya98Gouda/SwarmSec/releases)
+[![Licence: Apache-2.0](https://img.shields.io/badge/licence-Apache--2.0-blue)](LICENSE)
 
 SwarmSec lets organizations that trust each other to some degree exchange reports about threats: addresses, domains, web addresses and file hashes. Every report is signed. Each participant ranks the reports on their own computer by how many independent members confirm them, and can see why. There is no central database and no blockchain.
 
 ![Three members have reported the same domain, and the app shows what they wrote and how the score came about](docs/images/reports.png)
 
+*Version 0.4.0 with three copies on one computer, in the test mode without a keyring.*
+
 **State: beta.** What was checked and what was not is in [docs/READINESS.md](docs/READINESS.md). The packages are not signed. There has been no independent security review.
 
 > SwarmSec only advises. The score says how many members agree, not that they are right. It never blocks anything by itself.
-
-## What is in this repository
-
-| Part | What it does | Language |
-|---|---|---|
-| Desktop app (`desktop/`) | Hosts or joins a session, shares and ranks reports. For Linux, Windows and macOS | TypeScript, Electron |
-| Relay (`relay/`) | Connects apps in different networks. It can't read what they send | TypeScript |
-| Registrar (`src/swarmsec/registrar/`) | Checks organizations and signs their credentials. Optional for the app | Python |
-| Node (`src/swarmsec/node/`) | Shares and ranks reports without a window, over HTTP. It has the same credentials and scores as the app, but another message format, so **a node and an app can't exchange reports** | Python |
-
-```mermaid
-flowchart LR
-  subgraph session [Desktop session, up to 32 members]
-    A[App: host] <-->|WebRTC or TLS| B[App]
-    A <-->|WebRTC or TLS| C[App]
-    B <-->|WebRTC| C
-  end
-  A <-.->|encrypted for the members| R[Relay, only between networks]
-  R <-.-> D[App in another network]
-  G[Registrar] -->|signed log of credentials| A
-  G -->|signed log of credentials| N1
-  subgraph nodes [Python nodes]
-    N1[Node] <-->|HTTPS| N2[Node]
-  end
-```
-
-Each app and node checks every signature itself and keeps its own store. [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md) says who is trusted with what.
 
 ## Quick start: the desktop app
 
@@ -89,11 +66,50 @@ swarmsec feed
 
 The feed shows both reports, and a warning not to block the second one. Stop both programs with `kill %1 %2`. For real use, see [registrar/README.md](registrar/README.md) and [docs/CONFIGURATION.md](docs/CONFIGURATION.md).
 
+## Architecture
+
+| Part | What it does | Language |
+|---|---|---|
+| Desktop app (`desktop/`) | Hosts or joins a session, shares and ranks reports. For Linux, Windows and macOS | TypeScript, Electron |
+| Relay (`relay/`) | Connects apps in different networks. It can't read what they send | TypeScript |
+| Registrar (`src/swarmsec/registrar/`) | Checks organizations and signs their credentials. Optional for the app | Python |
+| Node (`src/swarmsec/node/`) | Shares and ranks reports without a window, over HTTP. It has the same credentials and scores as the app, but another message format, so **a node and an app can't exchange reports** | Python |
+
+```mermaid
+flowchart LR
+  subgraph session [Desktop session, up to 32 members]
+    A[App: host] <-->|WebRTC or TLS| B[App]
+    A <-->|WebRTC or TLS| C[App]
+    B <-->|WebRTC| C
+  end
+  A <-.->|encrypted for the members| R[Relay, only between networks]
+  R <-.-> D[App in another network]
+  G[Registrar] -->|signed log of credentials| A
+  G -->|signed log of credentials| N1
+  subgraph nodes [Python nodes]
+    N1[Node] <-->|HTTPS| N2[Node]
+  end
+```
+
+Each app and node checks every signature itself and keeps its own store. [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md) says who is trusted with what.
+
 ## The score
 
 The first report of an indicator counts 0. Each further independent member adds the weight of its type, from 0.5 for an address to 1.0 for a file hash and more for exact patterns. Members who share a source or a text, or who mostly endorse each other, add less or nothing. The weight depends on the structure of a pattern, not on the words in it, and is at most 1.4. Members who disagree lower the score by as much as others raise it. From 1.0 the ranking says "medium corroboration", from 2.0 "high". The full formula is in [NOTES.md](NOTES.md). The app and the node calculate the same score, which 55 shared test cases check.
 
 Reports about private or reserved addresses, public DNS servers and the addresses that you enter as your own get a warning, whatever their score.
+
+## Evidence
+
+| Claim | Where it is tested |
+|---|---|
+| The packages work on Linux, Windows and macOS | CI installs each one, starts two copies and lets them exchange signed reports: [smoke-packaged.cjs](scripts/smoke-packaged.cjs) |
+| Ten members who copy one source count as one, and two members never reach "high corroboration" | [test_member_attacks.py](tests/test_member_attacks.py) |
+| App and node calculate the same score | 55 shared cases: [vectors](tests/vectors/trust_scoring_vectors.json) |
+| A relay can't read reports | [internetRelay.test.ts](desktop/tests/internetRelay.test.ts) |
+| Three members who lie together succeed, and two defences against it were not good enough | [Collusion study](docs/collusion-study/README.md), which CI repeats |
+
+The [threat model](docs/THREAT_MODEL.md) names the test for each promise, and [READINESS.md](docs/READINESS.md) what was not tested.
 
 ## What it does not do
 
