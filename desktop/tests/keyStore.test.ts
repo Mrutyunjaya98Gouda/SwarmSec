@@ -102,4 +102,14 @@ describe("IdentityKeyStore fail-closed & encrypted storage policy", () => {
     expect(reloaded.getSummary().peerId).toBe(summary.peerId);
     expect(reloaded.rotate().peerId).not.toBe(summary.peerId);
   });
+
+  it("keeps an identity file that it can't read, instead of replacing the key", () => {
+    for (const content of ["{ damaged", JSON.stringify({ version: 9, publicKeyDerB64: "x" })]) {
+      const dir = mkDir();
+      fs.writeFileSync(path.join(dir, "swarmsec-identity.json"), content);
+      new IdentityKeyStore(dir, { allowInsecurePlaintext: true });
+      const kept = fs.readdirSync(dir).filter((name) => name.includes(".corrupt."));
+      expect(kept.map((name) => fs.readFileSync(path.join(dir, name), "utf8"))).toEqual([content]);
+    }
+  });
 });

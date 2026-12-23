@@ -1,4 +1,5 @@
 import { shortPeerId } from "@shared/identity";
+import { DEFAULT_APP_SETTINGS } from "@shared/settings";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AlertTriangle, KeyRound, ShieldOff } from "lucide-react";
 import type {
@@ -18,7 +19,6 @@ import type {
   CreateReportInput,
   CreateSightingInput,
 } from "@shared/reports";
-import { DEFAULT_TRUST_THRESHOLDS } from "@shared/trust";
 import { Header, type ActiveTab } from "./components/layout/Header";
 import { NetworkConsole } from "./components/NetworkConsole";
 import { PrivacySettingsView } from "./components/PrivacySettingsView";
@@ -34,27 +34,11 @@ import {
 import { OfflineSimulationAdapter } from "./lib/simulationAdapter";
 import { HybridLanTransportAdapter } from "./lib/transportAdapter";
 
-const FALLBACK_SETTINGS: AppSettings = {
-  defaultPort: 9443,
-  inviteTtlMinutes: 30,
-  retentionDays: 30,
-  thresholds: { ...DEFAULT_TRUST_THRESHOLDS },
-  defaultTransport: "internet",
-  internetRelayUrl: "wss://swarmsec.onrender.com",
-  enableStun: true,
-  iceServers: [
-    { urls: "stun:stun.cloudflare.com:3478" },
-    { urls: "stun:stun.l.google.com:19302" },
-  ],
-  registrarUrl: "",
-  requireRegistrarCredential: false,
-};
-
 export default function App() {
   const [activeTab, setActiveTab] = useState<ActiveTab>("start");
   const [keystoreStatus, setKeystoreStatus] = useState<KeystoreStatus | null>(null);
   const [identity, setIdentity] = useState<LocalIdentitySummary | null>(null);
-  const [settings, setSettings] = useState<AppSettings>(FALLBACK_SETTINGS);
+  const [settings, setSettings] = useState<AppSettings>(DEFAULT_APP_SETTINGS);
   const [dbStatus, setDbStatus] = useState<DatabaseStatus | null>(null);
   const [registrarRecord, setRegistrarRecord] = useState<LocalRegistrarRecord | null>(null);
   const [hostInfo, setHostInfo] = useState<HostSessionInfo | null>(null);
@@ -64,7 +48,7 @@ export default function App() {
 
   const adapterRef = useRef<TransportAdapter | null>(null);
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const settingsRef = useRef<AppSettings>(FALLBACK_SETTINGS);
+  const settingsRef = useRef<AppSettings>(DEFAULT_APP_SETTINGS);
   const activeTransportRef = useRef<ConnectionTransport>("lan");
 
   const getActiveIceServers = useCallback((): RTCIceServer[] => {
@@ -151,10 +135,10 @@ export default function App() {
       if (cancelled) return;
       setIdentity(id);
       const mergedCfg: AppSettings = {
-        ...FALLBACK_SETTINGS,
+        ...DEFAULT_APP_SETTINGS,
         ...cfg,
-        thresholds: { ...FALLBACK_SETTINGS.thresholds, ...(cfg.thresholds ?? {}) },
-        iceServers: Array.isArray(cfg.iceServers) ? cfg.iceServers : FALLBACK_SETTINGS.iceServers,
+        thresholds: { ...DEFAULT_APP_SETTINGS.thresholds, ...cfg.thresholds },
+        iceServers: Array.isArray(cfg.iceServers) ? cfg.iceServers : DEFAULT_APP_SETTINGS.iceServers,
       };
       settingsRef.current = mergedCfg;
       setSettings(mergedCfg);

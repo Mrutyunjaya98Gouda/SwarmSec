@@ -2,7 +2,7 @@
  * Durable embedded SQLite persistence via sql.js (WASM SQLite 3).
  *
  * Features:
- * - Versioned schema migrations (`schema_migrations` table, currently v2 for STIX 2.1).
+ * - Versioned schema migrations (`schema_migrations` table).
  * - Separates durable STIX 2.1 Indicators/Sightings/Opinions/settings from transient peers.
  * - Atomic disk persistence (write tmp + rename).
  * - Safe recovery from corrupted local database files (quarantines & re-initializes).
@@ -15,34 +15,14 @@ import initSqlJs, { type Database, type SqlJsStatic } from "sql.js";
 import type {
   AppSettings,
   DatabaseStatus,
-  IceServerConfig,
   LinkMode,
   StoredThreatRecord,
 } from "../shared/events";
 import { derivePeerId } from "../shared/identity";
 import type { LocalRegistrarRecord, PeerRegistrarStatus } from "../shared/registrar";
 import type { SignedThreatMessage } from "../shared/reports";
-import { DEFAULT_TRUST_THRESHOLDS } from "../shared/trust";
+import { DEFAULT_APP_SETTINGS } from "../shared/settings";
 
-const CURRENT_SCHEMA_VERSION = 3;
-
-export const DEFAULT_STUN_SERVERS: IceServerConfig[] = [
-  { urls: "stun:stun.cloudflare.com:3478" },
-  { urls: "stun:stun.l.google.com:19302" },
-];
-
-export const DEFAULT_APP_SETTINGS: AppSettings = {
-  defaultPort: 9443,
-  inviteTtlMinutes: 30,
-  retentionDays: 30,
-  thresholds: { ...DEFAULT_TRUST_THRESHOLDS },
-  defaultTransport: "internet",
-  internetRelayUrl: process.env.SWARMSEC_RELAY_URL ?? "wss://swarmsec.onrender.com",
-  enableStun: true,
-  iceServers: DEFAULT_STUN_SERVERS.map((s) => ({ ...s })),
-  registrarUrl: process.env.SWARMSEC_REGISTRAR_URL ?? "",
-  requireRegistrarCredential: false,
-};
 
 let sqlPromise: Promise<SqlJsStatic> | null = null;
 
@@ -167,7 +147,20 @@ const MIGRATIONS: { version: number; sql: string }[] = [
       );
     `,
   },
+  {
+    // Up to 0.3 the app came with a relay whose operator nobody has confirmed. Saving any setting
+    // stored it as if the user had chosen it.
+    version: 4,
+    sql: `
+      UPDATE app_settings SET value_json = json_set(value_json,
+        '$.internetRelayUrl', '', '$.defaultTransport', 'lan', '$.enableStun', json('false'))
+      WHERE key = 'app'
+        AND json_extract(value_json, '$.internetRelayUrl') = 'wss://swarmsec.onrender.com';
+    `,
+  },
 ];
+
+const NEWEST_VERSION = Math.max(...MIGRATIONS.map((m) => m.version));
 
 function extractTargetRef(message: SignedThreatMessage): string {
   const p = message.payload;
@@ -208,12 +201,8 @@ export class SwarmSecDatabase {
         this.db = loaded;
       } catch {
         this.recoveredFromCorruption = true;
-        const backupPath = `${this.dbPath}.corrupt.${Date.now()}`;
-        try {
-          fs.renameSync(this.dbPath, backupPath);
-        } catch {
-          // ignore
-        }
+        // If this fails, the app must stop: the next save would overwrite what may be recoverable.
+        fs.renameSync(this.dbPath, `${this.dbPath}.corrupt.${Date.now()}`);
         this.db = new SQL.Database();
       }
     } else {
@@ -231,6 +220,15 @@ export class SwarmSecDatabase {
     );
     const res = this.db.exec("SELECT MAX(version) FROM schema_migrations;");
     const current = Number(res[0]?.values?.[0]?.[0] ?? 0);
+    if (current > NEWEST_VERSION) {
+      throw new Error(
+        `A newer version of SwarmSec wrote ${this.dbPath}. Install that version again, or put back the copy that it made of the old file.`
+      );
+    }
+    if (current > 0 && current < NEWEST_VERSION) {
+      // The way back: an older app can use this copy, but not the file after the update.
+      fs.copyFileSync(this.dbPath, `${this.dbPath}.v${current}.bak`);
+    }
 
     for (const mig of MIGRATIONS) {
       if (mig.version > current) {
@@ -396,9 +394,9 @@ export class SwarmSecDatabase {
   public getSettings(): AppSettings {
     const stmt = this.db.prepare("SELECT value_json FROM app_settings WHERE key = 'app';");
     let merged: AppSettings = {
-      ...DEFAULT_APP_SETTINGS,
-      thresholds: { ...DEFAULT_TRUST_THRESHOLDS },
-      iceServers: DEFAULT_STUN_SERVERS.map((s) => ({ ...s })),
+      ...structuredClone(DEFAULT_APP_SETTINGS),
+      internetRelayUrl: process.env.SWARMSEC_RELAY_URL ?? DEFAULT_APP_SETTINGS.internetRelayUrl,
+      registrarUrl: process.env.SWARMSEC_REGISTRAR_URL ?? DEFAULT_APP_SETTINGS.registrarUrl,
     };
     if (stmt.step()) {
       try {
@@ -483,7 +481,7 @@ export class SwarmSecDatabase {
     }
     return {
       dbPath: this.dbPath,
-      schemaVersion: CURRENT_SCHEMA_VERSION,
+      schemaVersion: NEWEST_VERSION,
       reportCount,
       sightingCount,
       opinionCount,

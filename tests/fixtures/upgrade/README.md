@@ -1,0 +1,8 @@
+Files that older versions wrote, for the upgrade tests.
+
+| File | Written by the code of commit |
+|---|---|
+| `desktop-0.2.0.sqlite` | `9f3c408` |
+| `desktop-0.3.0.sqlite` | `c8bfb6f` |
+
+Both hold the reports of two organizations about one file, an opinion, and one changed setting. The keys were made for this and thrown away.
