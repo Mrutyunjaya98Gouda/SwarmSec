@@ -2,7 +2,12 @@
 
 Versions follow [Semantic Versioning](https://semver.org/). Before 1.0, a new minor version may break compatibility. This list begins with 0.4.0. Earlier versions were never released.
 
-## 0.4.0 (not released)
+## Unreleased
+
+### Fixed
+- The Windows installer has a name without spaces. In 0.4.0 the checksum list had another name for it than GitHub. That list was replaced on 23 December 2026. The programs did not change.
+
+## 0.4.0 (23 Dec 2026)
 
 A beta. The packages are not signed, so Windows and macOS warn about them. There has been no independent security review.
 

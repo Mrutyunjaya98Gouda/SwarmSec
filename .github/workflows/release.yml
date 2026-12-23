@@ -84,6 +84,8 @@ jobs:
         run: |
           cd release
           ls ./*.AppImage ./*.exe ./*.dmg ./*.whl swarmsec-{desktop,relay,python}.cdx.json
+          # GitHub changes other characters in the names, and then the list would not match.
+          for file in *; do [[ $file =~ ^[A-Za-z0-9._-]+$ ]] || { echo "::error::$file"; exit 1; }; done
           sha256sum -- * > SHA256SUMS
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:

@@ -1,6 +1,6 @@
 # Readiness
 
-State: **beta**. Ten of twelve gates pass. Gates 8 and 11 stay open until the first release. There has been no independent security review.
+State: **beta**. All twelve gates pass for version 0.4.0. It stays a beta: the packages are not signed, and few people have used it. There has been no independent security review.
 
 "CI" means [the runs on `main`](https://github.com/Mrutyunjaya98Gouda/SwarmSec/actions/workflows/ci.yml?query=branch%3Amain). Everything named here runs on each pull request, unless the table says otherwise.
 
@@ -13,15 +13,15 @@ State: **beta**. Ten of twelve gates pass. Gates 8 and 11 stay open until the fi
 | 5. Failure | Pass | Killed processes, a full disk, damaged files and interrupted key changes: [services](../tests/test_operation.py), [registrar](../tests/test_registrar_failures.py), [app](../desktop/tests/database.test.ts). CI interrupts and slows the network between two copies of the packaged app |
 | 6. Build | Pass | Python packages are locked with hashes, npm packages with lock files. The [commands of the README](../README.md#development) run on the clean machines of CI |
 | 7. CI | Pass | Linux, Windows and macOS for the app, Python 3.11 and 3.13 on Linux for the services. The README promises no other platform |
-| 8. Supply chain | **Open** | No known vulnerability in what is shipped (`npm audit` and `pip-audit` in CI), actions pinned to commits, CodeQL. The [release workflow](../.github/workflows/release.yml) is started by hand on `main` and makes a draft with SBOMs, checksums and provenance, but no release has used it yet |
+| 8. Supply chain | Pass | No known vulnerability in what is shipped (`npm audit` and `pip-audit` in CI), actions pinned to commits, CodeQL. The [release workflow](../.github/workflows/release.yml) is started by hand on `main` and makes a draft with SBOMs, checksums and provenance. For [0.4.0](https://github.com/Mrutyunjaya98Gouda/SwarmSec/releases/tag/v0.4.0) the provenance and the checksums of all seven files were checked after the download. Its `SHA256SUMS` was replaced by hand after the release, because it had another name for the Windows installer than GitHub |
 | 9. Operation | Pass | Structured logs and health checks ([tests](../tests/test_operation.py)), [backup and restore](../registrar/README.md), upgrades with data files that older versions wrote ([files](../tests/fixtures/upgrade/README.md)). The [way back](CONFIGURATION.md) is tested for the app's store. For the services, restore the backup |
 | 10. Performance | Pass | [Benchmarks](BENCHMARKS.md) with the commands, the machine and the behaviour under load |
-| 11. Release | **Open** | Version 0.4.0 and its [changes](../CHANGELOG.md) are prepared. A separate review attacked it first ([changes](../CHANGELOG.md), [tests](../tests/test_member_attacks.py)). Nothing is released |
+| 11. Release | Pass | [Version 0.4.0](https://github.com/Mrutyunjaya98Gouda/SwarmSec/releases/tag/v0.4.0) with its [changes](../CHANGELOG.md) is a pre-release. After the download, two copies of the Linux app exchanged reports, and registrar and node ran from the Python package in an empty environment. The Windows and macOS packages were tested in the run that made them. A separate review attacked it first ([changes](../CHANGELOG.md), [tests](../tests/test_member_attacks.py)). |
 | 12. Documentation | Pass | README with tested quick starts, architecture, troubleshooting and "What it does not do", [configuration](CONFIGURATION.md), [security policy](../SECURITY.md), [contributing](../CONTRIBUTING.md), [licence](../LICENSE) |
 
 ## Not tested
 
-- Two real laptops in a real network. The [steps](TWO_LAPTOP_LAN_TEST.md) are ready. CI uses two copies on one machine, on Linux in separate network namespaces.
+- More than one pair of real laptops. The maintainer tried the app on two on 23 December 2026 and reported that everything worked. The operating systems, the network and the single [steps](TWO_LAPTOP_LAN_TEST.md) were not recorded. CI uses two copies on one machine, on Linux in separate network namespaces.
 - Direct connections between two networks (through NAT), and a relay behind the proxy of a hosting company.
 - A power cut. The tests kill the process, which does not lose what the operating system has not written yet.
 - On Windows and macOS, more than the installation and one session. The full test suite of the app runs on Linux.

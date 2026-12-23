@@ -1,8 +1,8 @@
 # SwarmSec Desktop — Physical Two-Laptop LAN Test Runbook & Sign-Off Checklist
 
 > [!IMPORTANT]
-> **Current Status: PENDING HUMAN EXECUTION ON TWO PHYSICAL LAPTOPS.**
-> Automated tests in this repository verify encrypted `wss://` signaling, invite-pinned TLS 1.3 certificates, Ed25519 challenge-response, STIX 2.1 validation, SQLite persistence, and hybrid WebRTC/relay state logic across multiple OS processes on `127.0.0.1` (and a headless Linux packaged-binary boot check). Real Wi-Fi router routing, OS firewall prompts, and Chromium-to-Chromium WebRTC ICE negotiation across two separate machines must be signed off below before claiming physical multi-laptop verification.
+> **Status: the maintainer tried the app on two laptops on 23 December 2026 and reported that everything worked. The table below has not been filled in.**
+> Automated tests in this repository verify encrypted `wss://` signaling, invite-pinned TLS 1.3 certificates, Ed25519 challenge-response, STIX 2.1 validation, SQLite persistence, and hybrid WebRTC/relay state logic across multiple OS processes on `127.0.0.1` (and a headless Linux packaged-binary boot check). Real Wi-Fi router routing, OS firewall prompts, and Chromium-to-Chromium WebRTC ICE negotiation across two separate machines depend on the machines and the network, so fill in the table for each pair that you test.
 
 ---
 

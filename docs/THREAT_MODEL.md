@@ -63,8 +63,8 @@ Each test fails without the protection. Names of Python tests begin with `test_`
 - **The first contact with a registrar** relies on HTTPS, unless you enter its three fingerprints.
 - **Anonymity.** Host, relay and network see IP addresses. The registrar knows who has which key. All reports of one key belong together.
 - **A computer that is taken over.** Whoever controls your account can use the keyring too.
-- **The packages.** They are not signed. From the first release on, checksums and provenance show that a file was built from this repository.
+- **The packages.** They are not signed. The provenance of a release shows that a file was built from this repository.
 
 ## Not tested
 
-Two real laptops in a real Wi-Fi with their firewalls ([how to](TWO_LAPTOP_LAN_TEST.md)), a relay behind the proxy of a hosting company, a real power cut, and Windows and macOS beyond one exchange between two copies of the app in CI.
+More than one pair of real laptops ([how to](TWO_LAPTOP_LAN_TEST.md)), a relay behind the proxy of a hosting company, a real power cut, and Windows and macOS beyond one exchange between two copies of the app in CI.

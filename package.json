@@ -131,7 +131,8 @@
       "target": [
         "nsis",
         "dir"
-      ]
+      ],
+      "artifactName": "${productName}-Setup-${version}.${ext}"
     },
     "electronFuses": {
       "runAsNode": false,
