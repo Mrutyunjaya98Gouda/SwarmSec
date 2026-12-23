@@ -10,7 +10,7 @@
     "start": "node dist/index.js"
   },
   "dependencies": {
-    "canonicalize": "^2.0.0",
+    "canonicalize": "^5.1.0",
     "ws": "^8.18.0",
     "zod": "^4.6.7"
   },
