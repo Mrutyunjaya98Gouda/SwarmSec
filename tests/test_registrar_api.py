@@ -18,11 +18,6 @@ def pseudo_pubkey_b64():
     _, pub = generate_keypair()
     return base64.b64encode(serialize_public_key(pub)).decode("ascii")
 
-def test_health_check():
-    response = client.get("/health")
-    assert response.status_code == 200
-    assert response.json() == {"status": "ok"}
-
 def test_get_pubkeys():
     with client:
         response = client.get("/pubkeys")

@@ -8,11 +8,12 @@ import asyncio
 import base64
 import logging
 import os
+from collections.abc import Iterable
 from contextlib import asynccontextmanager
 from uuid import uuid4
 
 import httpx
-from fastapi import Depends, FastAPI, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi import Depends, FastAPI, HTTPException, Response, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel, Field
 
 from swarmsec.crypto.keys import load_private_key, serialize_public_key
@@ -23,6 +24,7 @@ from swarmsec.node.access import (
     token_path,
 )
 from swarmsec.node.feedback_graph import build_endorsement_graph, get_feedback_weight
+from swarmsec.node.history import MAX_FETCH, HistorySync
 from swarmsec.node.models import (
     MESSAGE_VERSION,
     SignableEnvelopeFields,
@@ -38,14 +40,18 @@ from swarmsec.registrar.credential import is_credential_expired, verify_status_u
 from swarmsec.registrar.log_follower import LogFollower
 from swarmsec.registrar.models import Credential, CredentialStatusUpdate
 from swarmsec.registrar.verified_log import LogError
+from swarmsec.service import DiskCheck, LimitRequestSize, configure_logging
 from swarmsec.settings import ConfigurationError, require_safe_url, tls_client_kwargs
 
-logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
 MAX_PEERS = 64
 MAX_WEBHOOKS = 16
-REGISTRAR_POLL_SECONDS = 60
+DEFAULT_POLL_SECONDS = 60
+MAX_REQUEST_BYTES = 64 * 1024
+# So that no member can fill the disk or the memory. Messages of this node are always stored.
+MAX_MESSAGES = 100_000
+MAX_MESSAGES_PER_SENDER = 10_000
 
 # State. The store holds the durable copy.
 _PEERS: list[str] = []
@@ -55,11 +61,15 @@ _INDICATORS: dict[str, list[str]] = {}  # indicator pattern -> message_ids
 _FEEDBACKS: dict[str, list[str]] = {}  # indicator_id -> message_ids
 _REVOKED_CREDENTIALS: set[str] = set()
 _SEQ_NUMS: dict[str, int] = {}  # credential_id -> highest sequence number seen
+_SENDER_COUNTS: dict[str, int] = {}
+_FEED: list[dict] | None = None  # the ranking, until something changes
 _WS_CONNECTIONS: set[WebSocket] = set()
 _WEBHOOKS: set[str] = set()
 _VERIFIER: MessageVerifier | None = None
 _STORE: NodeStore | None = None
+_DISK: DiskCheck | None = None
 _TASKS: set[asyncio.Task] = set()
+_REGISTRAR_PROBLEM: str | None = None
 
 
 def _in_background(coroutine) -> None:
@@ -73,6 +83,9 @@ def _index(message: SwarmSecMessage, first_seen: str) -> set[str]:
     """Add a message to the in-memory state. Returns the patterns whose score may change."""
     mid = message.envelope.message_id
     cred = message.envelope.credential_id
+    global _FEED
+    _FEED = None
+    _SENDER_COUNTS[cred] = _SENDER_COUNTS.get(cred, 0) + 1
     _MESSAGES[mid] = message
     _FIRST_SEEN[mid] = first_seen
     _SEQ_NUMS[cred] = max(_SEQ_NUMS.get(cred, 0), message.envelope.sequence_number)
@@ -91,6 +104,11 @@ def _index(message: SwarmSecMessage, first_seen: str) -> set[str]:
     }
 
 
+def _has_room_for(message: SwarmSecMessage) -> bool:
+    sender = _SENDER_COUNTS.get(message.envelope.credential_id, 0)
+    return len(_MESSAGES) < MAX_MESSAGES and sender < MAX_MESSAGES_PER_SENDER
+
+
 def _accept(message: SwarmSecMessage) -> set[str]:
     # Saved before it is used, so a crash cannot lose a message that was scored.
     return _index(message, _STORE.add_message(message))
@@ -103,63 +121,94 @@ def _announce(message: SwarmSecMessage, patterns: set[str]) -> None:
     _in_background(_broadcast_feed_update())
 
 
+def _revoked(credentials: Iterable[str]) -> None:
+    global _FEED
+    if not _REVOKED_CREDENTIALS.issuperset(credentials):
+        _REVOKED_CREDENTIALS.update(credentials)
+        _FEED = None
+
+
 def _apply_revocation(update: CredentialStatusUpdate) -> bool:
     """Record a signed revocation. Returns False if it is not valid."""
     view = _VERIFIER.registrar.view
     if update.new_status != "revoked" or not verify_status_update(update, view.public_keys):
         return False
     _STORE.add_revocation(update)
-    _REVOKED_CREDENTIALS.add(update.credential_id)
+    _revoked({update.credential_id})
     return True
 
 
 async def _sync_registrar() -> None:
     """Read what is new in the registrar's log: credentials, revocations and key changes."""
+    global _REGISTRAR_PROBLEM
     try:
         await asyncio.to_thread(_VERIFIER.registrar.sync)
+        _REGISTRAR_PROBLEM = None
     except LogError as e:
+        _REGISTRAR_PROBLEM = "registrar-log-not-trustworthy"
         logger.error(f"The registrar's log is not trustworthy: {e} Keeping the last good state.")
     except httpx.HTTPError as e:
+        _REGISTRAR_PROBLEM = _REGISTRAR_PROBLEM or "registrar-not-reachable"
         logger.warning(f"Could not read the registrar's log: {e}")
     if _VERIFIER.registrar.view:
-        _REVOKED_CREDENTIALS.update(_VERIFIER.registrar.view.revocations)
+        _revoked(_VERIFIER.registrar.view.revocations)
 
 
-async def _poll_registrar() -> None:
+async def _offer_from_history(message: SwarmSecMessage) -> bool:
+    # Old messages arrive together, so the live rate limit does not apply.
+    valid, _ = await _VERIFIER.verify(message, live=False)
+    if not valid or not _has_room_for(message):
+        return False
+    if message.envelope.message_id not in _MESSAGES:
+        _accept(message)
+    return True
+
+
+async def _sync_history(history: HistorySync) -> None:
+    """Get what this node missed: while it was off, or because of a lost or limited message."""
+    async with httpx.AsyncClient(**tls_client_kwargs(), timeout=10.0) as client:
+        for peer in list(_PEERS):
+            try:
+                added = await history.fetch_from(client, peer)
+            except (httpx.HTTPError, ValueError, TypeError) as e:
+                logger.warning(f"Could not get the history of {peer}: {e}")
+                continue
+            if added:
+                logger.info("Got missed messages", extra={"peer": peer, "count": added})
+                _in_background(_broadcast_feed_update())
+
+
+def _poll_seconds() -> float:
+    raw = os.environ.get("SWARMSEC_POLL_SECONDS", "").strip()
+    try:
+        seconds = float(raw or DEFAULT_POLL_SECONDS)
+    except ValueError:
+        seconds = 0
+    if not 1 <= seconds <= 3600:
+        raise ConfigurationError(f"SWARMSEC_POLL_SECONDS must be from 1 to 3600, not {raw!r}.")
+    return seconds
+
+
+async def _poll(history: HistorySync, seconds: float) -> None:
     while True:
-        await asyncio.sleep(REGISTRAR_POLL_SECONDS)
-        await _sync_registrar()
-
-
-async def _sync_history(client: httpx.AsyncClient, peer: str) -> None:
-    resp = await client.get(f"{peer}/messages")
-    resp.raise_for_status()
-    refused = 0
-    for raw in resp.json():
+        await asyncio.sleep(seconds)
         try:
-            message = SwarmSecMessage(**raw)
-        except ValueError:
-            refused += 1
-            continue
-        if message.envelope.message_id in _MESSAGES:
-            continue
-        # Old messages arrive together, so the live rate limit does not apply.
-        valid, _ = await _VERIFIER.verify(message, live=False)
-        if valid:
-            _accept(message)
-        else:
-            refused += 1
-    if refused:
-        logger.warning(f"Refused {refused} messages from the history of {peer}")
+            await _sync_registrar()
+            await _sync_history(history)
+        except Exception:
+            logger.exception("The regular update failed. It runs again.")
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    global _VERIFIER, _STORE
+    global _VERIFIER, _STORE, _DISK, _FEED
+    configure_logging()
+    poll_seconds = _poll_seconds()
 
     configured = [p.strip() for p in os.environ.get("PEERS", "").split(",") if p.strip()]
     _PEERS[:] = [require_safe_url(p, "PEERS") for p in configured]
     _STORE = NodeStore()
+    _DISK = DiskCheck(_STORE.directory)
     _VERIFIER = MessageVerifier(
         LogFollower(
             require_safe_url(os.environ.get("REGISTRAR_URL", "https://registrar:8000"), "REGISTRAR_URL"),
@@ -172,32 +221,30 @@ async def lifespan(app: FastAPI):
     if not os.environ.get("SWARMSEC_NODE_TOKEN"):
         logger.info(f"Operator token: {os.path.abspath(token_path())}")
 
-    for state in (_MESSAGES, _FIRST_SEEN, _INDICATORS, _FEEDBACKS, _SEQ_NUMS):
+    for state in (_MESSAGES, _FIRST_SEEN, _INDICATORS, _FEEDBACKS, _SEQ_NUMS, _SENDER_COUNTS):
         state.clear()
     for message, first_seen in _STORE.load_messages():
         _index(message, first_seen)
+    _FEED = None
     _REVOKED_CREDENTIALS.clear()
     _REVOKED_CREDENTIALS.update(_STORE.load_revocations())
     logger.info(f"Node started with {len(_MESSAGES)} messages. Peers: {_PEERS}")
 
     await _sync_registrar()
     announce_url = os.environ.get("ANNOUNCE_URL", "").strip()
-    async with httpx.AsyncClient(**tls_client_kwargs(), timeout=5.0) as client:
-        for peer in list(_PEERS):
-            try:
-                if announce_url:
-                    await client.post(f"{peer}/peers/register", json={"peer_url": announce_url})
-                await _sync_history(client, peer)
-            except Exception as e:
-                logger.warning(f"Could not sync with {peer}: {e}")
+    if announce_url:
+        await _send_to_peers("/peers/register", {"peer_url": announce_url})
+    history = HistorySync(_MESSAGES, _offer_from_history)
+    await _sync_history(history)
 
-    poll = asyncio.create_task(_poll_registrar())
+    poll = asyncio.create_task(_poll(history, poll_seconds))
     yield
     poll.cancel()
 
 
 # No CORS headers: browsers must not reach a node from another site.
 app = FastAPI(title="SwarmSec Node", lifespan=lifespan)
+app.add_middleware(LimitRequestSize, limit=MAX_REQUEST_BYTES)
 operator = [Depends(require_operator)]
 
 
@@ -222,15 +269,21 @@ def register_peer(req: PeerRegisterRequest):
     return {"status": "ok"}
 
 
-@app.get("/messages")
-def get_all_messages():
-    """Return the messages held by this node for full history sync."""
+class FetchRequest(BaseModel):
+    ids: list[str] = Field(max_length=MAX_FETCH)
+
+
+@app.get("/messages/ids")
+def get_message_ids() -> list[str]:
+    """What this node can give to its peers."""
     # Peers refuse messages of version 1, which stay here only as this node's own history.
-    return [
-        m.model_dump(mode="json")
-        for m in list(_MESSAGES.values())
-        if m.envelope.schema_version == MESSAGE_VERSION
-    ]
+    return [i for i, m in list(_MESSAGES.items()) if m.envelope.schema_version == MESSAGE_VERSION]
+
+
+@app.post("/messages/fetch")
+def fetch_messages(req: FetchRequest):
+    """Give a peer the messages that it misses."""
+    return [_MESSAGES[i].model_dump(mode="json") for i in req.ids if i in _MESSAGES]
 
 
 async def _send_to_peers(path: str, body: dict) -> None:
@@ -259,6 +312,8 @@ async def receive_gossip(message: SwarmSecMessage):
     if message.envelope.credential_id in _REVOKED_CREDENTIALS:
         raise HTTPException(status_code=400, detail="Rejected: Credential revoked")
 
+    if not _has_room_for(message):
+        raise HTTPException(status_code=507, detail="Rejected: no room for more messages")
     is_valid, reason = await _VERIFIER.verify(message)
     if not is_valid:
         logger.warning(f"Message rejected: {reason}")
@@ -364,9 +419,32 @@ async def publish_feedback(req: PublishFeedbackRequest):
 
 
 @app.get("/health")
-def health():
-    """Health check endpoint."""
-    return {"status": "ok"}
+def health(response: Response):
+    """200 if the node can do its work, 503 if somebody has to look at it.
+
+    It works without the registrar for a while, so this alone is only a warning.
+    """
+    problems = [_REGISTRAR_PROBLEM] if _REGISTRAR_PROBLEM else []
+    failed = _REGISTRAR_PROBLEM == "registrar-log-not-trustworthy"
+    if _VERIFIER is None or _VERIFIER.registrar.view is None:
+        problems.append("registrar-log-never-read")
+        failed = True
+    if _DISK is None or not _DISK.ok():
+        problems.append("storage-not-writable")
+        failed = True
+    if failed:
+        response.status_code = 503
+    return {"status": "failed" if failed else "ok", "problems": problems}
+
+
+def _feedback_on(messages: list[SwarmSecMessage]) -> list[SwarmSecMessage]:
+    ids = dict.fromkeys(
+        feedback
+        for message in messages
+        for target in (message.payload.id, message.envelope.message_id)
+        for feedback in _FEEDBACKS.get(target, ())
+    )
+    return [_MESSAGES[i] for i in ids if i in _MESSAGES]
 
 
 @app.get("/query", dependencies=operator)
@@ -379,15 +457,7 @@ def query_indicator(pattern: str):
     message_ids = _INDICATORS[pattern]
     messages = [_MESSAGES[mid] for mid in message_ids if mid in _MESSAGES]
     
-    # Collect feedback (Opinion messages) targeting any indicator in these messages
-    feedback_messages = []
-    for msg in messages:
-        for tid in (msg.payload.id, msg.envelope.message_id):
-            if tid in _FEEDBACKS:
-                for fb_mid in _FEEDBACKS[tid]:
-                    if fb_mid in _MESSAGES and _MESSAGES[fb_mid] not in feedback_messages:
-                        feedback_messages.append(_MESSAGES[fb_mid])
-    
+    feedback_messages = _feedback_on(messages)
     result = compute_corroboration_score(
         messages,
         feedbacks=feedback_messages if feedback_messages else None,
@@ -415,21 +485,30 @@ def get_feed(format: str = "json"):
             "id": f"bundle--{uuid4()}",
             "objects": [msg.payload.model_dump() for msg in _MESSAGES.values()]
         }
-        
 
+    global _FEED
+    if _FEED is None:
+        _FEED = _rank_indicators()
+    return {
+        "ranked_indicators": _FEED,
+        "total_indicators": len(_FEED),
+        "total_messages": len(_MESSAGES),
+        "advisory_disclaimer": (
+            "ADVISORY ONLY: SwarmSec computes local corroboration scores and trust rankings. "
+            "This is NOT an automated block/allow decision; a human analyst must make that call."
+        ),
+    }
+
+
+def _rank_indicators() -> list[dict]:
+    endorsements = build_endorsement_graph(_MESSAGES)
     items = []
     for pattern, message_ids in _INDICATORS.items():
         messages = [_MESSAGES[mid] for mid in message_ids if mid in _MESSAGES]
         if not messages:
             continue
 
-        feedback_messages = []
-        for msg in messages:
-            for tid in (msg.payload.id, msg.envelope.message_id):
-                if tid in _FEEDBACKS:
-                    for fb_mid in _FEEDBACKS[tid]:
-                        if fb_mid in _MESSAGES and _MESSAGES[fb_mid] not in feedback_messages:
-                            feedback_messages.append(_MESSAGES[fb_mid])
+        feedback_messages = _feedback_on(messages)
 
         score_data = compute_corroboration_score(
             messages,
@@ -437,6 +516,7 @@ def get_feed(format: str = "json"):
             all_messages=_MESSAGES if feedback_messages else None,
             revoked_credentials=_REVOKED_CREDENTIALS,
             first_seen=_FIRST_SEEN,
+            endorsements=endorsements,
         )
 
         first_msg = min(messages, key=lambda m: m.envelope.timestamp)
@@ -466,6 +546,7 @@ def get_feed(format: str = "json"):
                     all_messages=_MESSAGES if seen_feedbacks else None,
                     revoked_credentials=_REVOKED_CREDENTIALS,
                     first_seen=_FIRST_SEEN,
+                    endorsements=endorsements,
                 )["local_corroboration_score"]
                 if seen_reports
                 else 0.0
@@ -498,15 +579,8 @@ def get_feed(format: str = "json"):
     # Sort descending by score, then latest_seen
     items.sort(key=lambda x: (x["local_corroboration_score"], x["last_seen"]), reverse=True)
 
-    return {
-        "ranked_indicators": items,
-        "total_indicators": len(items),
-        "total_messages": len(_MESSAGES),
-        "advisory_disclaimer": (
-            "ADVISORY ONLY: SwarmSec computes local corroboration scores and trust rankings. "
-            "This is NOT an automated block/allow decision; a human analyst must make that call."
-        ),
-    }
+    return items
+
 
 async def _broadcast_feed_update():
     if not _WS_CONNECTIONS:

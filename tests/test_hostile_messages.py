@@ -93,7 +93,7 @@ def test_a_mislabelled_object_cannot_stop_the_node_from_starting(swarm, changes)
         assert client.post("/gossip", json=message).status_code == 422
     with TestClient(node.app) as client:  # restart
         assert client.get("/health").status_code == 200
-        assert client.get("/messages").json() == []
+        assert client.get("/messages/ids").json() == []
 
 
 def test_a_bad_stored_row_does_not_stop_the_node(swarm):
@@ -102,7 +102,7 @@ def test_a_bad_stored_row_does_not_stop_the_node(swarm):
     with sqlite3.connect("swarmsec_node_state.db") as conn:
         conn.execute("INSERT INTO messages VALUES ('bad', '2026-10-01T00:00:00Z', '{}')")
     with TestClient(node.app) as client:
-        assert len(client.get("/messages").json()) == 1
+        assert len(client.get("/messages/ids").json()) == 1
 
 
 def test_an_unknown_opinion_does_not_count_as_agreement(swarm):
@@ -163,7 +163,7 @@ def test_messages_with_free_ids_are_refused_but_the_node_keeps_its_old_ones(swar
         conn.execute("INSERT INTO messages VALUES ('m-1', '2026-10-01T00:00:00Z', ?)", [json.dumps(old)])
     with TestClient(node.app) as client:
         assert score(client, "[url:value = 'x']").status_code == 200
-        assert client.get("/messages").json() == []  # peers would refuse it
+        assert client.get("/messages/ids").json() == []  # peers would refuse it
 
 
 def test_a_timestamp_outside_the_calendar_is_refused(swarm):

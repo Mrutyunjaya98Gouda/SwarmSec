@@ -9,6 +9,7 @@ from fastapi.testclient import TestClient
 from swarmsec.cli.dashboard import generate_dashboard_renderable, render_dashboard_once
 from swarmsec.cli.main import ADVISORY_DISCLAIMER, cli
 from swarmsec.node.access import load_or_create_token
+from swarmsec.node.app import _FEEDBACKS, _INDICATORS, _MESSAGES, _index
 from swarmsec.node.app import app as node_app
 from swarmsec.node.models import (
     SignableEnvelopeFields,
@@ -21,6 +22,8 @@ from tests.conftest import OPERATOR
 
 @pytest.fixture
 def client():
+    for state in (_MESSAGES, _INDICATORS, _FEEDBACKS):
+        state.clear()
     load_or_create_token()
     return TestClient(node_app, headers=OPERATOR)
 
@@ -45,12 +48,6 @@ def make_test_indicator(pattern: str, cred_id: str, message_id: str, timestamp: 
     return SwarmSecMessage(envelope=envelope, payload=payload, signature="dummy-sig")
 
 
-def test_node_health(client):
-    resp = client.get("/health")
-    assert resp.status_code == 200
-    assert resp.json() == {"status": "ok"}
-
-
 def test_feed_empty(client):
     resp = client.get("/feed")
     assert resp.status_code == 200
@@ -61,12 +58,6 @@ def test_feed_empty(client):
 
 
 def test_feed_and_query_with_indicators(client):
-    from swarmsec.node.app import _INDICATORS, _MESSAGES
-
-    # Reset state
-    _INDICATORS.clear()
-    _MESSAGES.clear()
-
     # Org A reports SHA-256 hash (high entropy = 1.0)
     msg1 = make_test_indicator(
         pattern="[file:hashes.'SHA-256' = 'aaaabbbbccccdddd']",
@@ -91,11 +82,7 @@ def test_feed_and_query_with_indicators(client):
     )
 
     for msg in (msg1, msg2, msg3):
-        _MESSAGES[msg.envelope.message_id] = msg
-        pat = msg.payload.pattern
-        if pat not in _INDICATORS:
-            _INDICATORS[pat] = []
-        _INDICATORS[pat].append(msg.envelope.message_id)
+        _index(msg, msg.envelope.timestamp)
 
     # Query feed
     resp = client.get("/feed")
@@ -240,12 +227,7 @@ def test_dashboard_renderable():
 
 
 def test_topology_analytics_endpoint(client):
-    from swarmsec.node.app import _FEEDBACKS, _INDICATORS, _MESSAGES
     from swarmsec.node.models import StixOpinion
-
-    _INDICATORS.clear()
-    _MESSAGES.clear()
-    _FEEDBACKS.clear()
 
     msg1 = make_test_indicator("[ipv4-addr:value = '198.51.100.7']", "cred-a", "m-1")
     op1 = SwarmSecMessage(
@@ -263,10 +245,8 @@ def test_topology_analytics_endpoint(client):
         ),
         signature="dummy-sig",
     )
-    _MESSAGES[msg1.envelope.message_id] = msg1
-    _MESSAGES[op1.envelope.message_id] = op1
-    _INDICATORS[msg1.payload.pattern] = [msg1.envelope.message_id]
-    _FEEDBACKS[msg1.payload.id] = [op1.envelope.message_id]
+    for msg in (msg1, op1):
+        _index(msg, msg.envelope.timestamp)
 
     resp = client.get("/analytics/topology")
     assert resp.status_code == 200
