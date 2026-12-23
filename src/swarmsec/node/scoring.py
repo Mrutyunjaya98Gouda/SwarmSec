@@ -20,13 +20,22 @@ HIGH_PRIORITY_THRESHOLD = 3.0
 
 # The desktop app has the same three functions in shared/trust.ts. Both sides must split addresses,
 # split words and round alike, or two members see different scores for the same reports.
-_ADDRESS = re.compile(r"(?:[a-z][a-z0-9+.-]*://)?(?:[^/?#]*@)?([^/?#]*)(/[^?#]*)?", re.ASCII)
+_SCHEME = re.compile(r"[a-z][a-z0-9+.-]*", re.ASCII)
 
 
 def host_and_path(url: str) -> tuple[str, str]:
     """Return the host with a port that is not the usual one, and the path."""
-    host, path = _ADDRESS.match(url.strip().lower()).groups()
-    return re.sub(r":(80|443)?$", "", host), path or ""
+    address = url.strip().lower()
+    scheme, separator, rest = address.partition("://")
+    if separator and _SCHEME.fullmatch(scheme):
+        address = rest
+    address = address.partition("?")[0].partition("#")[0]
+    host, slash, path = address.partition("/")
+    host = host.rpartition("@")[2]
+    for usual in (":", ":80", ":443"):
+        if host.endswith(usual):
+            return host.removesuffix(usual), slash + path
+    return host, slash + path
 
 
 def _words(text: str) -> set[str]:
