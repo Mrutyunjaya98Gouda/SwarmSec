@@ -6,6 +6,7 @@
  */
 
 import { z } from "zod";
+import { sha256Hex } from "./hash";
 
 export const RegistrarCredentialSchema = z.object({
   credential_id: z.string().min(4).max(128),
@@ -64,14 +65,32 @@ export const RegistrarPubkeysResponseSchema = z.object({
 });
 export type RegistrarPubkeysResponse = z.infer<typeof RegistrarPubkeysResponseSchema>;
 
+/** SHA-256 of a registrar key, as the registrar prints it in its log. */
+export function registrarFingerprint(rawKeyB64: string): string {
+  return sha256Hex(Uint8Array.from(atob(rawKeyB64), (c) => c.charCodeAt(0)));
+}
+
+export const RevocationsResponseSchema = z.array(CredentialStatusUpdateSchema).max(100_000);
+
 export const PeerRegistrarStatusSchema = z.enum([
   "verified",
   "revoked",
   "expired",
   "invalid",
   "unregistered",
+  // The registrar could not be asked. The app asks again later.
+  "unchecked",
 ]);
 export type PeerRegistrarStatus = z.infer<typeof PeerRegistrarStatusSchema>;
+
+/**
+ * Whether the reports of a sender with this status take part in the ranking. A revoked sender never
+ * does, and neither does one that claims a credential it does not hold.
+ */
+export function countsInRanking(status: PeerRegistrarStatus, credentialRequired: boolean): boolean {
+  if (credentialRequired) return status === "verified";
+  return status !== "revoked" && status !== "invalid";
+}
 
 export interface LocalRegistrarRecord {
   registrarUrl: string;

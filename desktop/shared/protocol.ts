@@ -8,7 +8,7 @@
 import { z } from "zod";
 import { PEER_ID_REGEX } from "./identity";
 import { PeerRegistrarStatusSchema, RegistrarCredentialSchema } from "./registrar";
-import { SignedThreatMessageSchema } from "./reports";
+import { MessageIdSchema, SignedThreatMessageSchema } from "./reports";
 
 /** 2: message IDs are derived from their content, peer IDs have 128 bits, joining signs the channel. */
 export const PROTOCOL_VERSION = 2 as const;
@@ -287,6 +287,25 @@ export const SessionPeerSchema = z.object({
 });
 export type SessionPeer = z.infer<typeof SessionPeerSchema>;
 
+/** One message must fit into MAX_SIGNALING_MESSAGE_BYTES after the relay encryption. */
+export const MAX_HISTORY_IDS = 300;
+export const MAX_HISTORY_BATCH_BYTES = 24_000;
+
+/**
+ * "These are all the IDs that I have after `after` and up to `upTo`." The other peer answers with
+ * what is missing there. An open end is null.
+ */
+const HistoryIdsFields = {
+  after: MessageIdSchema.nullable(),
+  upTo: MessageIdSchema.nullable(),
+  ids: z.array(MessageIdSchema).max(MAX_HISTORY_IDS),
+};
+/** The answer comes in one or more batches. The last one has done = true. */
+const HistoryBatchFields = {
+  messages: z.array(SignedThreatMessageSchema).max(100),
+  done: z.boolean(),
+};
+
 export const SignalingMessageSchema = z.discriminatedUnion("type", [
   // Host -> Joiner: nonce challenge immediately upon WS connection
   z.object({
@@ -384,6 +403,21 @@ export const SignalingMessageSchema = z.discriminatedUnion("type", [
     toPeerId: z.string().regex(PEER_ID_REGEX).optional(), // omitted = broadcast
     message: SignedThreatMessageSchema,
   }),
+  // History exchange between two peers without a direct link
+  z.object({
+    v: z.literal(PROTOCOL_VERSION),
+    type: z.literal("history_ids"),
+    fromPeerId: z.string().regex(PEER_ID_REGEX),
+    toPeerId: z.string().regex(PEER_ID_REGEX),
+    ...HistoryIdsFields,
+  }),
+  z.object({
+    v: z.literal(PROTOCOL_VERSION),
+    type: z.literal("history_batch"),
+    fromPeerId: z.string().regex(PEER_ID_REGEX),
+    toPeerId: z.string().regex(PEER_ID_REGEX),
+    ...HistoryBatchFields,
+  }),
   // Heartbeat keep-alive
   z.object({
     v: z.literal(PROTOCOL_VERSION),
@@ -424,8 +458,25 @@ export const DirectChannelMessageSchema = z.discriminatedUnion("type", [
     type: z.literal("threat_message"),
     message: SignedThreatMessageSchema,
   }),
+  z.object({
+    v: z.literal(PROTOCOL_VERSION),
+    type: z.literal("history_ids"),
+    ...HistoryIdsFields,
+  }),
+  z.object({
+    v: z.literal(PROTOCOL_VERSION),
+    type: z.literal("history_batch"),
+    ...HistoryBatchFields,
+  }),
 ]);
 export type DirectChannelMessage = z.infer<typeof DirectChannelMessageSchema>;
+
+/** True for messages that go from one peer to another one and that a host only passes on. */
+export function isPeerToPeer(
+  msg: SignalingMessage
+): msg is Extract<SignalingMessage, { fromPeerId: string; toPeerId?: string }> {
+  return "fromPeerId" in msg;
+}
 
 /**
  * What a joiner signs to prove its key. The channel is the certificate pin of a LAN host or the

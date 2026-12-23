@@ -23,3 +23,15 @@ They were Ed25519. Node accepts those, Electron's TLS library does not, so every
 ## 5. The app refuses a database from a newer version (23 Dec 2026)
 
 It also keeps a copy of the old file before it changes the format. Both make going back possible without guessing what an old version does with new data.
+
+## 6. Two peers exchange what they missed when they connect (23 Dec 2026)
+
+A live message reaches only the peers that are online. Each peer now lists the IDs it has, and the other one sends what is missing. This costs one short list per connection. The alternative, asking for everything since a time, relies on the clocks of the senders. A peer can still hold back messages that only it has, which nobody can detect.
+
+## 7. A revoked sender disappears from the ranking completely (23 Dec 2026)
+
+This includes reports from before the revocation. A date in a report is chosen by the sender, so "only the later ones" would let a thief of a key backdate. It also applies when an organization replaces its own key: other peers can't know that both keys belong to the same organization, and counting both would give it two voices. The organization has to publish again what still holds.
+
+## 8. The desktop app trusts the first keys that a registrar shows (23 Dec 2026)
+
+After that, other keys are refused. The first contact is not protected beyond HTTPS, so the operator should send the key fingerprints with the enrolment secret. The app shows them.

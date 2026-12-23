@@ -107,11 +107,14 @@ export interface AppSettings {
 
 export interface StoredThreatRecord {
   message: SignedThreatMessage;
-  signatureValid: boolean;
+  /** False if the sender's registrar status excludes the message from the ranking. */
+  counts: boolean;
   receivedAt: string;
   transportMode: LinkMode | "local" | "simulation";
   registrarStatus?: PeerRegistrarStatus;
 }
+
+export type ReceivedMessageResult = { stored: true } | { stored: false; reason: string };
 
 export interface DatabaseStatus {
   dbPath: string;
@@ -173,7 +176,9 @@ export interface SwarmSecBridgeAPI {
   verifyAndStoreMessage(
     message: SignedThreatMessage,
     transportMode: LinkMode | "local" | "simulation"
-  ): Promise<StoredThreatRecord>;
+  ): Promise<ReceivedMessageResult>;
+  /** Called when the registrar changed which stored messages count. */
+  onStoreChanged(listener: () => void): () => void;
 
   // Centralized Python Registrar integration (2-of-3 Ed25519 credentials & revocation checks)
   getRegistrarStatus(): Promise<LocalRegistrarRecord | null>;
@@ -181,6 +186,7 @@ export interface SwarmSecBridgeAPI {
     registrarUrl: string;
     orgId: string;
     enrolmentSecret?: string;
+    expectedFingerprints?: string[];
   }): Promise<LocalRegistrarRecord>;
   refreshRegistrarStatus(): Promise<LocalRegistrarRecord | null>;
   clearRegistrarCredential(): Promise<void>;

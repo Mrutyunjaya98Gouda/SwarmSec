@@ -50,6 +50,11 @@ const api: SwarmSecBridgeAPI = {
   createSignedOpinion: (input) => ipcRenderer.invoke("swarmsec:create-opinion", input),
   verifyAndStoreMessage: (message, transportMode) =>
     ipcRenderer.invoke("swarmsec:verify-and-store", { message, transportMode }),
+  onStoreChanged: (listener) => {
+    const handler = () => listener();
+    ipcRenderer.on("swarmsec:store-changed", handler);
+    return () => ipcRenderer.removeListener("swarmsec:store-changed", handler);
+  },
 
   getRegistrarStatus: () => ipcRenderer.invoke("swarmsec:get-registrar-status"),
   registerWithRegistrar: (params) => ipcRenderer.invoke("swarmsec:register-with-registrar", params),

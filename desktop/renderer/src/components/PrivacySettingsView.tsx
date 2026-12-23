@@ -39,6 +39,7 @@ interface PrivacySettingsViewProps {
     registrarUrl: string;
     orgId: string;
     enrolmentSecret?: string;
+    expectedFingerprints?: string[];
   }) => Promise<void>;
   onRefreshRegistrarStatus?: () => Promise<void>;
   onClearRegistrarCredential?: () => Promise<void>;

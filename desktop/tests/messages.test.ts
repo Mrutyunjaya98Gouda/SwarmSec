@@ -118,8 +118,8 @@ describe("received messages", () => {
         message_id: "msg-old",
       },
     };
-    db.saveMessage(stored, true, "relayed");
-    db.saveMessage(real, true, "relayed");
+    db.saveMessage(stored, "relayed");
+    db.saveMessage(real, "relayed");
     const senders = db.listMessages().map((r) => r.message.envelope.credential_id);
     db.close();
     expect(senders).toEqual([alice.getSummary().peerId, alice.getSummary().peerId]);

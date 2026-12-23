@@ -47,7 +47,7 @@ async function main(): Promise<void> {
 
   const verifyAndPersist = (msg: SignedThreatMessage): boolean => {
     if (!verifyMessage(msg).ok) return false;
-    db.saveMessage(msg, true, "relayed");
+    db.saveMessage(msg, "relayed");
     return true;
   };
 
@@ -218,7 +218,7 @@ async function main(): Promise<void> {
         case "trust_summaries": {
           const records = db.listMessages();
           const summaries = computeAllIndicatorTrust(
-            records.map((r) => ({ message: r.message, signatureValid: r.signatureValid }))
+            records.map((r) => ({ message: r.message, counts: r.counts }))
           );
           sendLine({ id: req.id, ok: true, result: { count: records.length, summaries } });
           break;

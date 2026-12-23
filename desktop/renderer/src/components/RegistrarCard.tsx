@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { Building2, CheckCircle2, AlertTriangle, RefreshCw, Trash2, ShieldCheck } from "lucide-react";
-import type { LocalRegistrarRecord } from "@shared/registrar";
+import { registrarFingerprint, type LocalRegistrarRecord } from "@shared/registrar";
 import { Badge, Button, Card, Input, Label } from "@renderer/components/ui/primitives";
 import { formatDateTime } from "@renderer/lib/utils";
 
@@ -12,6 +12,7 @@ interface RegistrarCardProps {
     registrarUrl: string;
     orgId: string;
     enrolmentSecret?: string;
+    expectedFingerprints?: string[];
   }) => Promise<void>;
   onRefreshRegistrarStatus: () => Promise<void>;
   onClearRegistrarCredential: () => Promise<void>;
@@ -32,6 +33,7 @@ export function RegistrarCard({
   );
   const [orgId, setOrgId] = useState("org-a");
   const [enrolmentSecret, setEnrolmentSecret] = useState("");
+  const [fingerprints, setFingerprints] = useState("");
   const [busy, setBusy] = useState<"register" | "refresh" | "clear" | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [noticeMsg, setNoticeMsg] = useState<string | null>(null);
@@ -62,6 +64,7 @@ export function RegistrarCard({
         registrarUrl: urlInput.trim(),
         orgId: orgId.trim(),
         enrolmentSecret: enrolmentSecret.trim() || undefined,
+        expectedFingerprints: fingerprints.trim() ? fingerprints.trim().split(/[\s,]+/) : undefined,
       });
       setEnrolmentSecret("");
       setNoticeMsg(
@@ -192,6 +195,15 @@ export function RegistrarCard({
             </div>
           )}
 
+          <div className="text-[11px] text-muted-foreground">
+            Registrar keys:
+            {registrarRecord.registrarPubkeysRawB64.map((key) => (
+              <div key={key} className="truncate">
+                {registrarFingerprint(key)}
+              </div>
+            ))}
+          </div>
+
           <div className="flex flex-wrap gap-2 pt-1">
             <Button
               type="button"
@@ -251,6 +263,21 @@ export function RegistrarCard({
             />
             <p className="text-xs text-muted-foreground">
               Registering again replaces and revokes your organization&apos;s earlier credential.
+              Other members then no longer count your earlier reports.
+            </p>
+          </div>
+          <div className="space-y-1.5 md:col-span-3">
+            <Label htmlFor="registrar-fingerprints">Registrar key fingerprints</Label>
+            <Input
+              id="registrar-fingerprints"
+              placeholder="The three fingerprints from your registrar operator, separated by commas"
+              value={fingerprints}
+              onChange={(e) => setFingerprints(e.target.value)}
+              autoComplete="off"
+            />
+            <p className="text-xs text-muted-foreground">
+              Without them, the app trusts the keys that this address shows first. Later it accepts
+              no others.
             </p>
           </div>
         </div>

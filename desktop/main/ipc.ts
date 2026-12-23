@@ -36,10 +36,11 @@ import {
   type StixSighting,
 } from "../shared/reports";
 import type { SwarmSecDatabase } from "./database";
+import { receiveMessage, syncWithRegistrar } from "./inbox";
 import type { IdentityKeyStore } from "./keyStore";
 import { LanSignalingClient } from "./lanClient";
 import { createLogger } from "./logger";
-import { createSignedMessage, verifyMessage, type NewObject } from "./messages";
+import { createSignedMessage, type NewObject } from "./messages";
 import { RegistrarClient } from "./registrarClient";
 import { isCredentialExpired, spkiDerB64ToRaw32B64 } from "./registrarCrypto";
 import { InternetRelayClient } from "./relayClient";
@@ -47,6 +48,10 @@ import { InternetRelayHost } from "./relayHost";
 import { LanSignalingServer } from "./signalingServer";
 
 const logger = createLogger("IPC");
+
+/** A revocation takes effect here within this time. The Python node uses the same. */
+const REGISTRAR_SYNC_INTERVAL_MS = 60_000;
+const PRUNE_INTERVAL_MS = 60 * 60_000;
 
 const ICE_URL_REGEX = /^(stuns?|turns?):[^\s]{3,256}$/i;
 
@@ -110,7 +115,7 @@ const CreateOpinionSchema = z.object({
 
 const VerifyAndStoreSchema = z.object({
   message: SignedThreatMessageSchema,
-  transportMode: z.enum(["direct", "relayed", "local", "simulation"]),
+  transportMode: z.enum(["direct", "relayed", "simulation"]),
 });
 
 const SettingsPatchSchema = z.object({
@@ -159,6 +164,10 @@ const RegisterOrgSchema = z.object({
   registrarUrl: z.string().min(4).max(256),
   orgId: z.string().min(1).max(128),
   enrolmentSecret: z.string().max(256).optional(),
+  expectedFingerprints: z
+    .array(z.string().regex(/^[0-9a-f]{64}$/i, "A key fingerprint has 64 hexadecimal digits"))
+    .length(3, "A registrar has three key fingerprints")
+    .optional(),
 });
 
 const WipeSchema = z.object({
@@ -213,7 +222,7 @@ export function registerIpcHandlers(deps: {
     pushToRenderer("swarmsec:session-state", { state, detail, role });
   };
 
-  const registrarClient = new RegistrarClient();
+  const registrarClient = new RegistrarClient(database.registrarPins);
 
   const getActiveLocalRegistrarRecord = (): LocalRegistrarRecord | null => {
     const stored = database.getRegistrarRecord();
@@ -241,13 +250,16 @@ export function registerIpcHandlers(deps: {
     return rec.credential;
   };
 
+  const effectiveRegistrarUrl = () =>
+    database.getSettings().registrarUrl.trim() || getActiveLocalRegistrarRecord()?.registrarUrl || "";
+
   const verifyJoinerCredential = async (
     credential: RegistrarCredential | undefined,
     peerSpkiPubB64: string
   ): Promise<JoinerCredentialCheckResult> => {
     const settings = database.getSettings();
     const localRec = getActiveLocalRegistrarRecord();
-    const effectiveRegistrarUrl = settings.registrarUrl.trim() || localRec?.registrarUrl || "";
+    const registrarUrl = effectiveRegistrarUrl();
 
     if (!credential) {
       if (settings.requireRegistrarCredential) {
@@ -263,9 +275,9 @@ export function registerIpcHandlers(deps: {
     }
 
     const check = await registrarClient.verifyPeerCredential(credential, peerSpkiPubB64, {
-      registrarUrl: effectiveRegistrarUrl || undefined,
+      registrarUrl: registrarUrl || undefined,
       fallbackPubkeys: localRec?.registrarPubkeysRawB64,
-      checkRemoteStatus: Boolean(effectiveRegistrarUrl),
+      checkRemoteStatus: Boolean(registrarUrl),
     });
 
     if (check.status === "verified") {
@@ -363,6 +375,7 @@ export function registerIpcHandlers(deps: {
       registrarUrl: params.registrarUrl,
       orgId: params.orgId,
       enrolmentSecret: params.enrolmentSecret,
+      expectedFingerprints: params.expectedFingerprints,
       localSpkiPublicKeyB64: ks.getSummary().publicKeyB64,
     });
     database.saveRegistrarRecord(record);
@@ -534,7 +547,7 @@ export function registerIpcHandlers(deps: {
       timestamp: nowIso,
       registrarCredentialId: localCred?.credential_id,
     });
-    database.saveMessage(signed, true, "local", localCred ? "verified" : "unregistered");
+    database.saveMessage(signed, "local", localCred ? "verified" : "unregistered");
     return signed;
   };
 
@@ -615,38 +628,33 @@ export function registerIpcHandlers(deps: {
   handle("swarmsec:verify-and-store", async (_evt, raw) => {
     const { message, transportMode } = VerifyAndStoreSchema.parse(raw) as {
       message: SignedThreatMessage;
-      transportMode: LinkMode | "local" | "simulation";
+      transportMode: LinkMode | "simulation";
     };
 
-    const check = verifyMessage(message);
-    if (!check.ok) {
-      logger.warn("Refused a threat message", { reason: check.reason });
-    }
-    let signatureValid = check.ok;
-
-    const settings = database.getSettings();
-    const localReg = getActiveLocalRegistrarRecord();
-    const effectiveRegistrarUrl = settings.registrarUrl.trim() || localReg?.registrarUrl || "";
-
-    let registrarStatus: PeerRegistrarStatus = "unregistered";
-    if (signatureValid && message.envelope.registrar_credential_id) {
-      if (effectiveRegistrarUrl) {
-        registrarStatus = await registrarClient.verifyCredentialById(
-          message.envelope.registrar_credential_id,
-          message.envelope.sender_public_key_b64,
-          effectiveRegistrarUrl
-        );
-      } else {
-        registrarStatus = "unregistered";
-      }
-    }
-
-    if (settings.requireRegistrarCredential && registrarStatus !== "verified") {
-      signatureValid = false;
-    }
-
-    return database.saveMessage(message, signatureValid, transportMode, registrarStatus);
+    return receiveMessage(message, transportMode, {
+      database,
+      registrar: registrarClient,
+      registrarUrl: effectiveRegistrarUrl(),
+    });
   });
+
+  const syncRegistrar = async () => {
+    const url = effectiveRegistrarUrl();
+    if (!url) return;
+    try {
+      const changed = await syncWithRegistrar(database, registrarClient, url);
+      if (changed) pushToRenderer("swarmsec:store-changed", null);
+    } catch (error) {
+      logger.warn("Could not update the revocations", {
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  };
+  const registrarTimer = setInterval(() => void syncRegistrar(), REGISTRAR_SYNC_INTERVAL_MS);
+  const pruneTimer = setInterval(() => {
+    if (database.pruneExpired() > 0) pushToRenderer("swarmsec:store-changed", null);
+  }, PRUNE_INTERVAL_MS);
+  void syncRegistrar();
 
   return {
     server,
@@ -655,6 +663,8 @@ export function registerIpcHandlers(deps: {
     relayClient,
     registrarClient,
     shutdown: async () => {
+      clearInterval(registrarTimer);
+      clearInterval(pruneTimer);
       await stopAllTransports("Application closing");
     },
   };

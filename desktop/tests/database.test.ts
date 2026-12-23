@@ -80,14 +80,14 @@ describe("SwarmSecDatabase SQLite persistence (v3 STIX 2.1 + Registrar)", () => 
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "swarmsec-db-"));
     try {
       const db1 = await SwarmSecDatabase.open(tmpDir);
-      expect(db1.getStatus().schemaVersion).toBe(4);
+      expect(db1.getStatus().schemaVersion).toBe(5);
       expect(db1.getSettings().internetRelayUrl).toBe("");
       expect(db1.nextSequenceNumber("peer-11112222333300000000000000000000")).toBe(1);
       expect(db1.nextSequenceNumber("peer-11112222333300000000000000000000")).toBe(2);
 
       const ind = sampleIndicatorMessage("00000001");
-      db1.saveMessage(ind, true, "direct", "verified");
-      db1.saveMessage(sampleSightingMessage("00000002", ind.payload.id), true, "relayed");
+      db1.saveMessage(ind, "direct", "verified");
+      db1.saveMessage(sampleSightingMessage("00000002", ind.payload.id), "relayed");
       expect(db1.getStatus().reportCount).toBe(1);
       expect(db1.getStatus().sightingCount).toBe(1);
 
@@ -159,7 +159,7 @@ describe("SwarmSecDatabase SQLite persistence (v3 STIX 2.1 + Registrar)", () => 
       fs.writeFileSync(path.join(tmpDir, "swarmsec.sqlite"), "NOT A VALID SQLITE FILE");
       const db = await SwarmSecDatabase.open(tmpDir);
       expect(db.getStatus().recoveredFromCorruption).toBe(true);
-      expect(db.getStatus().schemaVersion).toBe(4);
+      expect(db.getStatus().schemaVersion).toBe(5);
       db.close();
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
@@ -178,7 +178,7 @@ describe("SwarmSecDatabase SQLite persistence (v3 STIX 2.1 + Registrar)", () => 
       );
       const db = await SwarmSecDatabase.open(tmpDir);
       expect(db.getStatus()).toMatchObject({
-        schemaVersion: 4,
+        schemaVersion: 5,
         reportCount: 2,
         opinionCount: 1,
         recoveredFromCorruption: false,

@@ -281,6 +281,8 @@ export type CtiPayload = z.infer<typeof CtiPayloadSchema>;
 // Separate SwarmSec Transport Envelope (never merged into STIX payload)
 // ---------------------------------------------------------------------------
 
+export const MessageIdSchema = z.string().regex(/^msg-[0-9a-f]{64}$/);
+
 export const SignableEnvelopeSchema = z.object({
   schema_version: z.literal(REPORT_SCHEMA_VERSION),
   credential_id: z.string().min(3).max(128),

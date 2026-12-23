@@ -29,6 +29,7 @@ import {
   MAX_FAILED_JOINS_PER_MINUTE,
   MAX_SESSION_PEERS,
   MAX_SIGNALING_MESSAGE_BYTES,
+  isPeerToPeer,
   parseInviteToken,
   parseSignalingMessage,
   PROTOCOL_VERSION,
@@ -266,27 +267,12 @@ export class LanSignalingServer {
    */
   public sendFromHost(message: SignalingMessage): void {
     if (!this.wss) return;
-    if (
-      message.type === "rtc_offer" ||
-      message.type === "rtc_answer" ||
-      message.type === "rtc_ice"
-    ) {
-      const target = this.clients.get(message.toPeerId);
-      if (target && target.ws.readyState === WebSocket.OPEN) {
-        this.safeSend(target.ws, message);
-      }
-      return;
-    }
-
-    if (message.type === "relay_threat_message") {
-      if (message.toPeerId) {
-        const target = this.clients.get(message.toPeerId);
-        if (target) this.safeSend(target.ws, message);
-      } else {
-        for (const client of this.clients.values()) {
-          this.safeSend(client.ws, message);
-        }
-      }
+    if (!isPeerToPeer(message)) return;
+    const targets = message.toPeerId
+      ? [this.clients.get(message.toPeerId)]
+      : [...this.clients.values()];
+    for (const target of targets) {
+      if (target) this.safeSend(target.ws, message);
     }
   }
 
@@ -566,35 +552,14 @@ export class LanSignalingServer {
         return;
       }
 
-      if (msg.type === "rtc_offer" || msg.type === "rtc_answer" || msg.type === "rtc_ice") {
-        if (msg.fromPeerId !== authenticatedPeerId) return; // Prevent spoofing
-        if (msg.toPeerId === this.hostPeer.peerId) {
-          this.callbacks.onSignalingMessage(msg);
-        } else {
-          const target = this.clients.get(msg.toPeerId);
-          if (target) this.safeSend(target.ws, msg);
-        }
-        return;
+      if (!isPeerToPeer(msg)) return;
+      if (msg.fromPeerId !== authenticatedPeerId) return; // Prevent spoofing
+      if (!msg.toPeerId || msg.toPeerId === this.hostPeer.peerId) {
+        this.callbacks.onSignalingMessage(msg);
       }
-
-      if (msg.type === "relay_threat_message") {
-        if (msg.fromPeerId !== authenticatedPeerId) return; // Prevent spoofing
-        if (msg.toPeerId) {
-          if (msg.toPeerId === this.hostPeer.peerId) {
-            this.callbacks.onSignalingMessage(msg);
-          } else {
-            const target = this.clients.get(msg.toPeerId);
-            if (target) this.safeSend(target.ws, msg);
-          }
-        } else {
-          // Relay broadcast to host + all other peers over encrypted WSS
-          this.callbacks.onSignalingMessage(msg);
-          for (const [otherId, otherClient] of this.clients.entries()) {
-            if (otherId !== authenticatedPeerId) {
-              this.safeSend(otherClient.ws, msg);
-            }
-          }
-        }
+      for (const [otherId, other] of this.clients) {
+        const wanted = msg.toPeerId ? otherId === msg.toPeerId : otherId !== authenticatedPeerId;
+        if (wanted) this.safeSend(other.ws, msg);
       }
     });
 

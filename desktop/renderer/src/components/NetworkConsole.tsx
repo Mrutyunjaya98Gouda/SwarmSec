@@ -97,6 +97,8 @@ export function NetworkConsole({
           ? "LAN Host Relay"
           : "Awaiting Links";
 
+  const excludedCount = storedMessages.filter((m) => !m.counts).length;
+
   return (
     <div className="mx-auto max-w-[1440px] space-y-5 px-5 py-5">
       {/* Top Action Bar */}
@@ -185,9 +187,13 @@ export function NetworkConsole({
             <ShieldAlert className="h-4 w-4 text-warning" />
           </div>
           <div className="mt-1.5 font-mono text-2xl font-bold text-foreground">
-            {storedMessages.filter((m) => m.signatureValid).length}
+            {storedMessages.length - excludedCount}
           </div>
-          <div className="mt-0.5 font-mono text-[11px] text-muted-foreground">Verified local records</div>
+          <div className="mt-0.5 font-mono text-[11px] text-muted-foreground">
+            {excludedCount > 0
+              ? `${excludedCount} more from excluded senders`
+              : "Verified local records"}
+          </div>
           <div className="absolute bottom-0 left-0 right-0 h-0.5 bg-gradient-to-r from-transparent via-warning/40 to-transparent" />
         </Card>
       </div>

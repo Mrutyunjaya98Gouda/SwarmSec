@@ -2,7 +2,7 @@
  * Main-Process HTTP/HTTPS client for the centralized SwarmSec Python Registrar.
  *
  * Responsibilities:
- * - Fetch and cache the Registrar's 3 Ed25519 public keys (`GET /pubkeys`).
+ * - Fetch the Registrar's 3 Ed25519 public keys (`GET /pubkeys`) and pin them on first use.
  * - Register local pseudonym (`POST /register`), verify 2-of-3 signatures, and verify
  *   Merkle inclusion proof (`GET /log/proof/{index}`) before accepting a credential.
  * - Verify peer credentials offline + check revocation status (`GET /credential/{id}`)
@@ -13,8 +13,10 @@ import {
   CredentialLookupResponseSchema,
   MerkleInclusionProofSchema,
   normalizeRegistrarUrl,
+  registrarFingerprint,
   RegistrarPubkeysResponseSchema,
   RegistrationResponseSchema,
+  RevocationsResponseSchema,
   type LocalRegistrarRecord,
   type PeerRegistrarStatus,
   type RegistrarCredential,
@@ -40,16 +42,42 @@ interface CachedLookup {
   pseudonymRawPubB64?: string;
 }
 
+/** Remembers the keys that a registrar showed first. */
+export interface RegistrarPins {
+  get(url: string): string[] | null;
+  set(url: string, keysRawB64: string[]): void;
+}
+
+const inMemoryPins = (): RegistrarPins => {
+  const pins = new Map<string, string[]>();
+  return { get: (url) => pins.get(url) ?? null, set: (url, keys) => void pins.set(url, keys) };
+};
+
+export class RegistrarKeysChangedError extends Error {
+  constructor(url: string) {
+    super(
+      `The registrar at ${url} shows other keys than before. Nothing it signs is accepted. If its operator confirms the change, remove the registrar in Privacy & Data and register again.`
+    );
+  }
+}
+
 export class RegistrarClient {
   private readonly pubkeyCache = new Map<string, string[]>(); // normalizedUrl -> 3 raw32B64 keys
   private readonly credentialCache = new Map<string, CachedLookup>(); // `${url}|${credId}` -> lookup
+
+  constructor(private readonly pins: RegistrarPins = inMemoryPins()) {}
 
   public clearCaches(): void {
     this.pubkeyCache.clear();
     this.credentialCache.clear();
   }
 
-  public async fetchPubkeys(rawUrl: string, forceRefresh = false): Promise<string[]> {
+  /** With `expected`, the keys must have these fingerprints. Otherwise the first keys are trusted. */
+  public async fetchPubkeys(
+    rawUrl: string,
+    forceRefresh = false,
+    expected?: string[]
+  ): Promise<string[]> {
     const url = normalizeRegistrarUrl(rawUrl);
     if (!forceRefresh) {
       const cached = this.pubkeyCache.get(url);
@@ -69,14 +97,46 @@ export class RegistrarClient {
     for (const k of parsed.public_keys_b64) {
       raw32B64ToSpkiDerB64(k);
     }
+    if (new Set(parsed.public_keys_b64).size !== 3) {
+      throw new Error("The registrar did not return three different keys.");
+    }
+    const fingerprints = parsed.public_keys_b64.map(registrarFingerprint).sort().join();
+    if (expected?.length && expected.map((f) => f.toLowerCase()).sort().join() !== fingerprints) {
+      throw new Error("The registrar's keys do not have the fingerprints that you entered.");
+    }
+    const pinned = this.pins.get(url);
+    if (!pinned) {
+      this.pins.set(url, parsed.public_keys_b64);
+    } else if ([...pinned].sort().join() !== [...parsed.public_keys_b64].sort().join()) {
+      this.pubkeyCache.delete(url);
+      throw new RegistrarKeysChangedError(url);
+    }
     this.pubkeyCache.set(url, parsed.public_keys_b64);
     return parsed.public_keys_b64;
+  }
+
+  /** The IDs of all revoked credentials. Throws unless the registrar's keys signed every entry. */
+  public async fetchRevokedIds(rawUrl: string): Promise<string[]> {
+    const url = normalizeRegistrarUrl(rawUrl);
+    const pubkeys = await this.fetchPubkeys(url, true);
+    const res = await fetch(`${url}/revocations`, {
+      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+    });
+    if (!res.ok) throw new Error(`Registrar /revocations returned HTTP ${res.status}.`);
+    const updates = RevocationsResponseSchema.parse((await res.json()) as unknown);
+    for (const update of updates) {
+      if (update.new_status !== "revoked" || !verifyRegistrarStatusUpdate(update, pubkeys)) {
+        throw new Error("The registrar returned a revocation that its keys did not sign.");
+      }
+    }
+    return updates.map((update) => update.credential_id);
   }
 
   public async registerOrganization(params: {
     registrarUrl: string;
     orgId: string;
     enrolmentSecret?: string;
+    expectedFingerprints?: string[];
     localSpkiPublicKeyB64: string;
   }): Promise<LocalRegistrarRecord> {
     const url = normalizeRegistrarUrl(params.registrarUrl);
@@ -86,7 +146,7 @@ export class RegistrarClient {
     }
 
     const localRawPubB64 = spkiDerB64ToRaw32B64(params.localSpkiPublicKeyB64);
-    const pubkeys = await this.fetchPubkeys(url, true);
+    const pubkeys = await this.fetchPubkeys(url, true, params.expectedFingerprints);
 
     const res = await fetch(`${url}/register`, {
       method: "POST",
@@ -223,9 +283,12 @@ export class RegistrarClient {
       try {
         pubkeys = await this.fetchPubkeys(normalizedUrl);
       } catch (err) {
+        if (err instanceof RegistrarKeysChangedError) {
+          return { status: "unchecked", reason: err.message };
+        }
         if (pubkeys.length < 2) {
           return {
-            status: "invalid",
+            status: "unchecked",
             reason: `Could not reach Registrar (${normalizedUrl}) to fetch public keys: ${
               err instanceof Error ? err.message : String(err)
             }`,
@@ -265,6 +328,12 @@ export class RegistrarClient {
       if (remoteStatus === "invalid") {
         return { status: "invalid", reason: "Credential failed Registrar lookup verification." };
       }
+      if (remoteStatus === "unchecked") {
+        return {
+          status: "unchecked",
+          reason: "The registrar can't be reached, so the credential can't be checked.",
+        };
+      }
     }
 
     return { status: "verified" };
@@ -290,7 +359,7 @@ export class RegistrarClient {
     try {
       pubkeys = await this.fetchPubkeys(url);
     } catch {
-      return "invalid";
+      return "unchecked";
     }
 
     return this.lookupRemoteCredentialStatus(url, credentialId, pubkeys, expectedRawPub, false);
@@ -320,6 +389,7 @@ export class RegistrarClient {
         method: "GET",
         signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
       });
+      if (!res.ok && res.status !== 404) return "unchecked";
       if (!res.ok) {
         this.credentialCache.set(cacheKey, {
           fetchedAtMs: now,
@@ -376,7 +446,7 @@ export class RegistrarClient {
         credentialId,
         error: err instanceof Error ? err.message : String(err),
       });
-      return "invalid";
+      return "unchecked";
     }
   }
 }

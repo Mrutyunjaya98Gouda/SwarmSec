@@ -12,6 +12,7 @@
  */
 
 import type {
+  LinkMode,
   PeerLink,
   SwarmSecBridgeAPI,
   TransportAdapter,
@@ -19,15 +20,21 @@ import type {
 } from "@shared/events";
 import {
   DirectChannelMessageSchema,
+  type DirectChannelMessage,
   MAX_DIRECT_MESH_PEERS,
   PROTOCOL_VERSION,
   type SessionPeer,
   type SignalingMessage,
 } from "@shared/protocol";
-import type { SignedThreatMessage } from "@shared/reports";
+import { REPORT_SCHEMA_VERSION, type SignedThreatMessage } from "@shared/reports";
+import { HistorySync } from "./historySync";
 import { canonicalLinkId } from "./meshState";
 
 const DIRECT_CONNECT_TIMEOUT_MS = 4_500;
+
+const logHistoryError = (error: unknown) => console.warn("History exchange failed", error);
+
+type WithoutVersion<T> = T extends unknown ? Omit<T, "v"> : never;
 
 interface PeerRtcEntry {
   pc: RTCPeerConnection;
@@ -48,6 +55,7 @@ export class HybridLanTransportAdapter implements TransportAdapter {
   private rtcPeers = new Map<string, PeerRtcEntry>();
   private relayedPeers = new Set<string>();
   private listeners = new Set<(event: TransportEvent) => void>();
+  private readonly history: HistorySync;
   private unsubSignaling: (() => void) | null = null;
   private unsubState: (() => void) | null = null;
 
@@ -63,6 +71,18 @@ export class HybridLanTransportAdapter implements TransportAdapter {
     this.localPeerId = localPeerId;
     this.directConnectTimeoutMs = options.directConnectTimeoutMs ?? DIRECT_CONNECT_TIMEOUT_MS;
     this.getIceServers = options.getIceServers ?? (() => []);
+
+    this.history = new HistorySync({
+      load: async () => {
+        const stored = await this.bridge.listStoredMessages();
+        // Other peers refuse messages in an older format.
+        return stored
+          .map((record) => record.message)
+          .filter((message) => message.envelope.schema_version === REPORT_SCHEMA_VERSION);
+      },
+      onError: logHistoryError,
+      send: async (peerId, message) => void (await this.sendTo(peerId, message)),
+    });
 
     this.unsubSignaling = this.bridge.onSignalingMessage((msg) => {
       void this.handleSignaling(msg);
@@ -166,6 +186,12 @@ export class HybridLanTransportAdapter implements TransportAdapter {
           message: msg.message,
           mode: "relayed",
         });
+        break;
+      }
+
+      case "history_ids":
+      case "history_batch": {
+        if (msg.toPeerId === this.localPeerId) this.handleHistory(msg.fromPeerId, msg, "relayed");
         break;
       }
 
@@ -318,6 +344,7 @@ export class HybridLanTransportAdapter implements TransportAdapter {
         establishedAt: new Date().toISOString(),
       };
       this.emit({ type: "link_established", link });
+      this.history.connected(remotePeerId);
     };
 
     dc.onclose = () => {
@@ -341,6 +368,8 @@ export class HybridLanTransportAdapter implements TransportAdapter {
             message: parsed.data.message,
             mode: "direct",
           });
+        } else if (parsed.data.type === "history_ids" || parsed.data.type === "history_batch") {
+          this.handleHistory(remotePeerId, parsed.data, "direct");
         }
       } catch {
         // ignore malformed data channel payload
@@ -351,6 +380,7 @@ export class HybridLanTransportAdapter implements TransportAdapter {
   private activateRelayFallback(remotePeerId: string): void {
     if (!this.knownPeers.has(remotePeerId) || !this.hostPeerId) return;
     this.relayedPeers.add(remotePeerId);
+    this.history.connected(remotePeerId);
 
     // Honestly depict relayed connections as flowing to/from the Host node
     const sourcePeerId =
@@ -370,6 +400,40 @@ export class HybridLanTransportAdapter implements TransportAdapter {
     this.emit({ type: "link_established", link });
   }
 
+  private handleHistory(
+    peerId: string,
+    msg: Extract<DirectChannelMessage, { type: "history_ids" | "history_batch" }>,
+    mode: LinkMode
+  ): void {
+    if (msg.type === "history_ids") {
+      this.history.onIds(peerId, msg).catch(logHistoryError);
+      return;
+    }
+    for (const message of msg.messages) {
+      this.emit({ type: "threat_message_received", message, mode });
+    }
+    this.history.onBatch(peerId, msg.done);
+  }
+
+  /** Sends over the direct link if there is one, and through the host otherwise. */
+  private async sendTo(
+    peerId: string,
+    message: WithoutVersion<Exclude<DirectChannelMessage, { type: "dc_ping" | "dc_pong" }>>
+  ): Promise<LinkMode> {
+    const entry = this.rtcPeers.get(peerId);
+    if (entry?.directOpen && entry.dc?.readyState === "open") {
+      entry.dc.send(JSON.stringify({ v: PROTOCOL_VERSION, ...message }));
+      return "direct";
+    }
+    const route = { v: PROTOCOL_VERSION, fromPeerId: this.localPeerId, toPeerId: peerId } as const;
+    await this.bridge.sendSignaling(
+      message.type === "threat_message"
+        ? { ...route, type: "relay_threat_message", message: message.message }
+        : { ...route, ...message }
+    );
+    return "relayed";
+  }
+
   private closePeerConnection(remotePeerId: string): void {
     const entry = this.rtcPeers.get(remotePeerId);
     if (entry) {
@@ -383,10 +447,11 @@ export class HybridLanTransportAdapter implements TransportAdapter {
       this.rtcPeers.delete(remotePeerId);
     }
     this.relayedPeers.delete(remotePeerId);
+    this.history.disconnected(remotePeerId);
   }
 
   private teardownAllLinks(): void {
-    for (const peerId of Array.from(this.rtcPeers.keys())) {
+    for (const peerId of [...this.rtcPeers.keys(), ...this.relayedPeers]) {
       this.closePeerConnection(peerId);
     }
     this.relayedPeers.clear();
@@ -398,28 +463,11 @@ export class HybridLanTransportAdapter implements TransportAdapter {
   ): Promise<{ sentDirect: number; sentRelayed: number }> {
     let sentDirect = 0;
     let sentRelayed = 0;
-    const directPayload = JSON.stringify({
-      v: PROTOCOL_VERSION,
-      type: "threat_message",
-      message,
-    });
-
     for (const remotePeerId of this.knownPeers.keys()) {
       if (remotePeerId === this.localPeerId) continue;
-      const entry = this.rtcPeers.get(remotePeerId);
-      if (entry?.directOpen && entry.dc && entry.dc.readyState === "open") {
-        entry.dc.send(directPayload);
-        sentDirect += 1;
-      } else {
-        await this.bridge.sendSignaling({
-          v: PROTOCOL_VERSION,
-          type: "relay_threat_message",
-          fromPeerId: this.localPeerId,
-          toPeerId: remotePeerId,
-          message,
-        });
-        sentRelayed += 1;
-      }
+      const mode = await this.sendTo(remotePeerId, { type: "threat_message", message });
+      if (mode === "direct") sentDirect += 1;
+      else sentRelayed += 1;
     }
 
     return { sentDirect, sentRelayed };

@@ -30,13 +30,13 @@ export function PeerDetailDrawer({
 
   const peerReports = storedMessages.filter(
     (m) =>
-      m.signatureValid &&
+      m.counts &&
       (m.message.payload.type === "indicator" || m.message.payload.type === "sighting") &&
       m.message.envelope.credential_id === peer.peerId
   );
   const peerOpinions = storedMessages.filter(
     (m) =>
-      m.signatureValid &&
+      m.counts &&
       m.message.payload.type === "opinion" &&
       m.message.envelope.credential_id === peer.peerId
   );

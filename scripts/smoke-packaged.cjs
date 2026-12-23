@@ -182,6 +182,13 @@ async function main() {
   assert((await host.pages()).length === 1, "the page can't open a window");
   assert(page.relay === "" && page.stun === false, "no outside server is configured");
 
+  await host.click("Threat Intel");
+  await waitFor("the report form", () => host.run(() => Boolean(document.querySelector("#ind-val"))));
+  await host.fill("#ind-val", "203.0.113.76");
+  await host.click("Sign & Broadcast Report");
+  await host.sees("203.0.113.76");
+  await host.click("Start / Join");
+
   const port = await freePort();
   await host.fill("#host-port", String(port));
   await host.click("Start LAN Host Session");
@@ -197,6 +204,8 @@ async function main() {
 
   await guest.click("Threat Intel");
   await waitFor("the report form", () => guest.run(() => Boolean(document.querySelector("#ind-val"))));
+  await guest.sees("203.0.113.76");
+  assert(true, "the guest received the report that the host made before");
   await guest.fill("#ind-val", "203.0.113.77");
   await guest.click("Sign & Broadcast Report");
   const stored = await waitFor("the report at the host", () =>
@@ -205,7 +214,7 @@ async function main() {
       return all.find((m) => JSON.stringify(m.message.payload).includes("203.0.113.77"));
     })
   );
-  assert(stored.signatureValid === true, `the host received a verified report (${stored.transportMode})`);
+  assert(stored.counts === true, `the host received a verified report (${stored.transportMode})`);
   await host.click("Threat Intel");
   await host.sees("203.0.113.77");
   await host.screenshot("report");
