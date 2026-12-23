@@ -1,6 +1,7 @@
 /** Electron main process: opens the window, starts the services and closes them again. */
 
 import path from "node:path";
+import tls from "node:tls";
 import { app, BrowserWindow, dialog, protocol, safeStorage, session } from "electron";
 import { APP_SCHEME, APP_URL, isAppPage, serveAppFile } from "./appWindow";
 import { SwarmSecDatabase } from "./database";
@@ -86,7 +87,16 @@ function hasRealKeyring(): boolean {
   return process.platform !== "linux" || safeStorage.getSelectedStorageBackend() !== "basic_text";
 }
 
+/** So that a relay or registrar can have a certificate from the organization's own authority. */
+function trustSystemCertificates(): void {
+  tls.setDefaultCACertificates([
+    ...tls.getCACertificates("default"),
+    ...tls.getCACertificates("system"),
+  ]);
+}
+
 app.whenReady().then(async () => {
+  trustSystemCertificates();
   restrictSession();
 
   const allowInsecurePlaintext =

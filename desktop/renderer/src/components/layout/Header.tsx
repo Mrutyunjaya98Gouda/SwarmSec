@@ -71,7 +71,7 @@ export function Header({
   ];
 
   return (
-    <header className="sticky top-0 z-40 border-b border-border/70 bg-card/75 backdrop-blur-md">
+    <header data-connection-state={connectionState} className="sticky top-0 z-40 border-b border-border/70 bg-card/75 backdrop-blur-md">
       <div className="mx-auto flex max-w-[1440px] flex-wrap items-center justify-between gap-3 px-5 py-3">
         <div className="flex items-center gap-3">
           <div className="relative flex h-9 w-9 items-center justify-center rounded-lg border border-primary/40 bg-primary/15">

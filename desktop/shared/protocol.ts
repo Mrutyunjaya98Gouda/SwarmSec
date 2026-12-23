@@ -25,6 +25,29 @@ export const MAX_DIRECT_MESH_PEERS = 8;
 export const MAX_SESSION_PEERS = 32;
 export const HEARTBEAT_INTERVAL_MS = 5_000;
 export const HEARTBEAT_TIMEOUT_MS = 15_000;
+
+const RECONNECT_DELAYS_MS = [1_500, 3_000, 6_000, 12_000, 20_000];
+/** About ten minutes. After that, somebody has to press "Reconnect". */
+const MAX_RECONNECT_ATTEMPTS = 33;
+
+/** How long to wait before this attempt (0 is the first), or null to stop trying. */
+export function reconnectDelayMs(attempt: number): number | null {
+  if (attempt >= MAX_RECONNECT_ATTEMPTS) return null;
+  return RECONNECT_DELAYS_MS[Math.min(attempt, RECONNECT_DELAYS_MS.length - 1)];
+}
+
+/** Answers that another attempt with the same invite can't change. */
+export const TERMINAL_JOIN_ERRORS: ReadonlySet<string> = new Set([
+  "INVALID_INVITE",
+  "EXPIRED_INVITE",
+  "REVOKED_INVITE",
+  "INVALID_SIGNATURE",
+  "HOST_KEY_PIN_MISMATCH",
+  "MISSING_CREDENTIAL",
+  "INVALID_CREDENTIAL",
+  "REVOKED_CREDENTIAL",
+  "EXPIRED_CREDENTIAL",
+]);
 export const MAX_FAILED_JOINS_PER_MINUTE = 5;
 
 const INVITE_SECRET_REGEX = /^SWARM-[A-Z0-9]{4}-[A-Z0-9]{4}-[A-Z0-9]{4}-[A-Z0-9]{4}$/;

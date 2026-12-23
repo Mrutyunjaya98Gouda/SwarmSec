@@ -69,6 +69,11 @@ jobs:
           # Ubuntu blocks the sandbox of AppImages by default, see "Troubleshooting" in the README.
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           xvfb-run -a npm run smoke -- release/*.AppImage
+      - name: Disturb the network between two copies of the app
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get install -y --no-install-recommends iproute2 nftables
+          sudo "$(which xvfb-run)" -a "$(which node)" scripts/network-test.cjs release/linux-unpacked/swarmsec-desktop
       - name: Install with the Windows installer and start the app
         if: runner.os == 'Windows'
         shell: pwsh

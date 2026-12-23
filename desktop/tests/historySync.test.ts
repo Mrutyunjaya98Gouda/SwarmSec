@@ -95,6 +95,15 @@ describe("history exchange", () => {
     expect(stats.delivered).toBe(200);
   });
 
+  it("asks again when the first question got lost", async () => {
+    const { stores, stats, sides } = pair([], numbers(0, 3));
+    sides.b.connected("a");
+    stats.dropAll = true;
+    sides.a.connected("b");
+    setTimeout(() => (stats.dropAll = false), 20);
+    await settled(() => expect(stores.a.size).toBe(3));
+  });
+
   it("goes on with the next peer when one does not answer", async () => {
     const { sides, stats, stores } = pair([], numbers(0, 3));
     stats.dropAll = true;

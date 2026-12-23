@@ -29,6 +29,7 @@ import {
   MAX_SIGNALING_MESSAGE_BYTES,
   isPeerToPeer,
   parseInternetInviteToken,
+  reconnectDelayMs,
   PROTOCOL_VERSION,
   SignalingMessageSchema,
   type SessionPeer,
@@ -62,7 +63,6 @@ import { generateInviteSecret } from "./signalingServer";
 const logger = createLogger("RelayHost");
 
 const AUTH_TIMEOUT_MS = 10_000;
-const RELAY_PING_INTERVAL_MS = 15_000;
 
 interface PendingJoiner {
   peerId: string;
@@ -128,7 +128,11 @@ export class InternetRelayHost {
   private admitted = new Map<string, AdmittedPeer>();
   private failedAttemptsByPeer = new Map<string, number[]>();
 
-  private pingTimer: ReturnType<typeof setInterval> | null = null;
+  /** Who joined with the current invite. They may come back after it has expired. */
+  private readonly members = new Set<string>();
+
+  private lastHeardFromRelayMs = 0;
+  private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
 
   constructor(
@@ -142,8 +146,9 @@ export class InternetRelayHost {
     this.connectTimeoutMs = options.connectTimeoutMs ?? 10_000;
   }
 
+  /** Also true while the connection to the relay is being restored. */
   public isRunning(): boolean {
-    return this.running && this.ws !== null && this.ws.readyState === WebSocket.OPEN;
+    return this.running;
   }
 
   public async start(options: {
@@ -191,8 +196,45 @@ export class InternetRelayHost {
     this.previousGroupKey = null;
 
     this.clearPeerMaps();
+    this.members.clear();
+    await this.openRoom();
+    this.running = true;
 
-    const ws = new WebSocket(normalizedUrl, {
+    // Notify local renderer of host identity & empty peer list
+    this.callbacks.onSignalingMessage({
+      v: PROTOCOL_VERSION,
+      type: "auth_ok",
+      sessionId: this.sessionId,
+      hostPeerId: this.hostPeer.peerId,
+      peers: [this.hostPeer],
+      maxDirectMeshPeers: MAX_DIRECT_MESH_PEERS,
+    });
+
+    const inviteCode = this.buildInviteToken();
+    logger.info("Host-Blind E2EE internet relay room active", {
+      roomId: this.roomId,
+      relayUrl: this.relayUrl,
+      hostPeerId: this.hostPeer.peerId,
+    });
+
+    return {
+      transport: "internet",
+      sessionId: this.sessionId,
+      port: 0,
+      lanAddresses: [],
+      roomId: this.roomId,
+      relayUrl: this.relayUrl,
+      inviteCode,
+      inviteExpiresAt: new Date(this.inviteExpiresAtMs).toISOString(),
+      hostPeerId: this.hostPeer.peerId,
+      tlsFingerprint: formatPublicKeyFingerprint(this.hostPeer.publicKeyB64),
+      transportSecurity: "wss-relay-e2ee",
+    };
+  }
+
+  /** Opens the room under the same ID, so that the members get back in with their invite. */
+  private async openRoom(): Promise<void> {
+    const ws = new WebSocket(this.relayUrl, {
       handshakeTimeout: this.connectTimeoutMs,
       rejectUnauthorized: true,
       maxPayload: MAX_SIGNALING_MESSAGE_BYTES,
@@ -205,7 +247,7 @@ export class InternetRelayHost {
         if (settled) return;
         settled = true;
         ws.terminate();
-        reject(new Error(`Timed out connecting to internet relay at ${normalizedUrl}.`));
+        reject(new Error(`Timed out connecting to internet relay at ${this.relayUrl}.`));
       }, this.connectTimeoutMs);
 
       const fail = (err: Error) => {
@@ -249,6 +291,7 @@ export class InternetRelayHost {
           : Array.isArray(raw)
             ? Buffer.concat(raw)
             : Buffer.from(raw as ArrayBuffer);
+        this.lastHeardFromRelayMs = Date.now();
         const parsed = parseRelayWireMessage(buf);
         if (!parsed.ok) return;
         const wire = parsed.data;
@@ -272,7 +315,7 @@ export class InternetRelayHost {
 
       ws.on("error", (err) => {
         if (!settled) {
-          fail(new Error(`Could not connect to internet relay (${normalizedUrl}): ${err.message}`));
+          fail(new Error(`Could not connect to internet relay (${this.relayUrl}): ${err.message}`));
         } else {
           logger.warn("Relay host socket error", { message: err.message });
         }
@@ -282,67 +325,41 @@ export class InternetRelayHost {
         if (!settled) {
           const reason = reasonBuf.toString("utf8") || "Connection closed before room created";
           fail(new Error(`Internet relay closed during room setup: ${reason}`));
-          return;
-        }
-        if (!this.stopping) {
-          this.handleUnexpectedRelayDisconnect();
+        } else if (this.ws === ws) {
+          this.handleRelayLost();
         }
       });
     });
 
+    if (this.stopping) {
+      ws.terminate();
+      throw new Error("The session was stopped.");
+    }
     this.ws = ws;
-    this.running = true;
-
-    this.pingTimer = setInterval(() => {
-      if (this.ws && this.ws.readyState === WebSocket.OPEN) {
-        this.sendWire({
-          v: RELAY_PROTOCOL_VERSION,
-          type: "relay_ping",
-          timestamp: new Date().toISOString(),
-        });
-      }
-    }, RELAY_PING_INTERVAL_MS);
-    this.pingTimer.unref();
-
-    this.heartbeatTimer = setInterval(() => this.sweepStalePeers(), HEARTBEAT_INTERVAL_MS);
+    this.lastHeardFromRelayMs = Date.now();
+    this.heartbeatTimer = setInterval(() => this.heartbeat(), HEARTBEAT_INTERVAL_MS);
     this.heartbeatTimer.unref();
+  }
 
-    // Notify local renderer of host identity & empty peer list
-    this.callbacks.onSignalingMessage({
-      v: PROTOCOL_VERSION,
-      type: "auth_ok",
-      sessionId: this.sessionId,
-      hostPeerId: this.hostPeer.peerId,
-      peers: [this.hostPeer],
-      maxDirectMeshPeers: MAX_DIRECT_MESH_PEERS,
+  private heartbeat(): void {
+    if (Date.now() - this.lastHeardFromRelayMs > HEARTBEAT_TIMEOUT_MS) {
+      logger.warn("The relay is silent");
+      this.ws?.terminate(); // the "close" event starts the reconnection
+      return;
+    }
+    this.sendWire({
+      v: RELAY_PROTOCOL_VERSION,
+      type: "relay_ping",
+      timestamp: new Date().toISOString(),
     });
-
-    const inviteCode = this.buildInviteToken();
-    logger.info("Host-Blind E2EE internet relay room active", {
-      roomId: this.roomId,
-      relayUrl: this.relayUrl,
-      hostPeerId: this.hostPeer.peerId,
-    });
-
-    return {
-      transport: "internet",
-      sessionId: this.sessionId,
-      port: 0,
-      lanAddresses: [],
-      roomId: this.roomId,
-      relayUrl: this.relayUrl,
-      inviteCode,
-      inviteExpiresAt: new Date(this.inviteExpiresAtMs).toISOString(),
-      hostPeerId: this.hostPeer.peerId,
-      tlsFingerprint: formatPublicKeyFingerprint(this.hostPeer.publicKeyB64),
-      transportSecurity: "wss-relay-e2ee",
-    };
+    this.sweepStalePeers();
   }
 
   public rotateInvite(inviteTtlMinutes: number): { inviteCode: string; inviteExpiresAt: string } {
     if (!this.isRunning()) {
       throw new Error("Internet relay host session is not running.");
     }
+    this.members.clear();
     this.inviteSecret = generateInviteSecret();
     this.inviteExpiresAtMs = Date.now() + inviteTtlMinutes * 60_000;
     this.inviteRevoked = false;
@@ -375,14 +392,7 @@ export class InternetRelayHost {
     this.stopping = true;
     this.running = false;
 
-    if (this.pingTimer) {
-      clearInterval(this.pingTimer);
-      this.pingTimer = null;
-    }
-    if (this.heartbeatTimer) {
-      clearInterval(this.heartbeatTimer);
-      this.heartbeatTimer = null;
-    }
+    this.stopTimers();
 
     if (this.ws && this.ws.readyState === WebSocket.OPEN) {
       try {
@@ -763,7 +773,7 @@ export class InternetRelayHost {
       this.rejectPending(entry, "REVOKED_INVITE", "Session invite has been revoked by the host.");
       return;
     }
-    if (Date.now() > this.inviteExpiresAtMs) {
+    if (Date.now() > this.inviteExpiresAtMs && !this.members.has(entry.peerId)) {
       this.rejectPending(entry, "EXPIRED_INVITE", "Session invite has expired. Request a rotated invite.");
       return;
     }
@@ -820,7 +830,7 @@ export class InternetRelayHost {
     }
 
     // Ensure pending entry was not evicted/timed out during async verification
-    if (this.pending.get(entry.peerId) !== entry || !this.isRunning()) {
+    if (this.pending.get(entry.peerId) !== entry || this.stopping) {
       return;
     }
     // Checked last: others may have joined while the credential was being verified.
@@ -846,6 +856,7 @@ export class InternetRelayHost {
       ...(auth.registrarCredential ? { registrarCredential: auth.registrarCredential } : {}),
       registrarStatus,
     };
+    this.members.add(auth.peerId);
     this.admitted.set(auth.peerId, {
       peer,
       pairwiseKey: entry.pairwiseKey,
@@ -949,17 +960,40 @@ export class InternetRelayHost {
     }
   }
 
-  private handleUnexpectedRelayDisconnect(): void {
-    this.running = false;
-    if (this.pingTimer) {
-      clearInterval(this.pingTimer);
-      this.pingTimer = null;
-    }
-    if (this.heartbeatTimer) {
-      clearInterval(this.heartbeatTimer);
-      this.heartbeatTimer = null;
-    }
+  private stopTimers(): void {
+    if (this.heartbeatTimer) clearInterval(this.heartbeatTimer);
+    if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
+    this.heartbeatTimer = null;
+    this.reconnectTimer = null;
+  }
+
+  private handleRelayLost(): void {
+    this.stopTimers();
+    this.ws = null;
+    for (const peerId of [...this.admitted.keys()]) this.handlePeerRemoved(peerId, "disconnect");
     this.clearPeerMaps();
-    this.callbacks.onStateChange?.("error", `Disconnected from internet relay (${this.relayUrl}).`);
+    this.reconnect(0);
+  }
+
+  private reconnect(attempt: number): void {
+    const delay = reconnectDelayMs(attempt);
+    if (delay === null) {
+      this.running = false;
+      this.callbacks.onStateChange?.("error", `The relay (${this.relayUrl}) could not be reached again.`);
+      return;
+    }
+    this.callbacks.onStateChange?.(
+      "reconnecting",
+      `Lost the relay (${this.relayUrl}). Attempt ${attempt + 1} starts in ${delay / 1000} s.`
+    );
+    this.reconnectTimer = setTimeout(() => {
+      this.openRoom().then(
+        () => this.callbacks.onStateChange?.("hosting", "The relay is back. Members can return."),
+        (error: Error) => {
+          logger.warn("Could not reopen the room", { error: error.message });
+          if (!this.stopping) this.reconnect(attempt + 1);
+        }
+      );
+    }, delay);
   }
 }

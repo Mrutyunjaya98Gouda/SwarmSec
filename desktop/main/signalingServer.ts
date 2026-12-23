@@ -92,6 +92,8 @@ export class LanSignalingServer {
   private sessionId = "";
   private port = 0;
   private inviteSecret = "";
+  /** Who joined with the current invite. They may come back after it has expired. */
+  private readonly members = new Set<string>();
   private inviteExpiresAtMs = 0;
   private inviteRevoked = false;
   private hostPeer!: SessionPeer;
@@ -124,6 +126,7 @@ export class LanSignalingServer {
     this.tlsIdentity = generateEphemeralTlsIdentity();
     this.sessionId = `sess-${crypto.randomBytes(8).toString("hex")}`;
     this.inviteSecret = generateInviteSecret();
+    this.members.clear();
     this.inviteExpiresAtMs = Date.now() + options.inviteTtlMinutes * 60_000;
     this.inviteRevoked = false;
     this.clients.clear();
@@ -243,6 +246,7 @@ export class LanSignalingServer {
     if (!this.wss || !this.tlsIdentity) {
       throw new Error("Host session is not active.");
     }
+    this.members.clear();
     this.inviteSecret = generateInviteSecret();
     this.inviteExpiresAtMs = Date.now() + inviteTtlMinutes * 60_000;
     this.inviteRevoked = false;
@@ -384,7 +388,7 @@ export class LanSignalingServer {
           this.sendAuthErrorAndClose(ws, "REVOKED_INVITE", "This session invite has been revoked by the host.");
           return;
         }
-        if (Date.now() > this.inviteExpiresAtMs) {
+        if (Date.now() > this.inviteExpiresAtMs && !this.members.has(msg.peerId)) {
           this.recordFailedAttempt(remoteIp);
           this.sendAuthErrorAndClose(ws, "EXPIRED_INVITE", "This session invite has expired. Request a new code from the host.");
           return;
@@ -508,6 +512,7 @@ export class LanSignalingServer {
           ...(msg.registrarCredential ? { registrarCredential: msg.registrarCredential } : {}),
           registrarStatus,
         };
+        this.members.add(peer.peerId);
         this.clients.set(peer.peerId, { ws, peer, lastHeartbeatMs: Date.now() });
 
         logger.info("Authenticated peer joined session", { peerId: peer.peerId });
@@ -565,7 +570,7 @@ export class LanSignalingServer {
 
     ws.on("close", (code) => {
       clearTimeout(authTimer);
-      if (authenticatedPeerId && this.clients.has(authenticatedPeerId)) {
+      if (authenticatedPeerId && this.clients.get(authenticatedPeerId)?.ws === ws) {
         this.clients.delete(authenticatedPeerId);
         const reason = code === 1000 ? "graceful" : "disconnect";
         this.broadcastPeerLeft(authenticatedPeerId, reason);

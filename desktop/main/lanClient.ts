@@ -19,6 +19,8 @@ import {
   parseInviteToken,
   parseSignalingMessage,
   PROTOCOL_VERSION,
+  reconnectDelayMs,
+  TERMINAL_JOIN_ERRORS,
   type SessionPeer,
   type SignalingMessage,
 } from "../shared/protocol";
@@ -92,6 +94,10 @@ export class LanSignalingClient {
   private lastAckMs = 0;
   private lastParams: { hostAddress: string; inviteCode: string } | null = null;
   private intentionalClose = false;
+  /** Only a session that once worked is worth reconnecting to without being asked. */
+  private wasConnected = false;
+  private reconnectAttempt = 0;
+  private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private readonly keyStore: IdentityKeyStore;
   private readonly callbacks: LanClientCallbacks;
 
@@ -105,6 +111,16 @@ export class LanSignalingClient {
   }
 
   public async connect(
+    hostAddress: string,
+    inviteCode: string,
+    options: { connectTimeoutMs?: number } = {}
+  ): Promise<JoinResult> {
+    this.wasConnected = false;
+    this.reconnectAttempt = 0;
+    return this.open(hostAddress, inviteCode, options);
+  }
+
+  private async open(
     hostAddress: string,
     inviteCode: string,
     options: { connectTimeoutMs?: number } = {}
@@ -216,6 +232,8 @@ export class LanSignalingClient {
         if (msg.type === "auth_ok" && !settled) {
           settled = true;
           clearTimeout(timeout);
+          this.wasConnected = true;
+          this.reconnectAttempt = 0;
           this.lastAckMs = Date.now();
           this.startHeartbeat(identity.peerId);
           this.callbacks.onStateChange("connected", "Authenticated on encrypted WSS LAN session");
@@ -232,7 +250,7 @@ export class LanSignalingClient {
         if (msg.type === "auth_error" && !settled) {
           settled = true;
           clearTimeout(timeout);
-          this.intentionalClose = true;
+          if (TERMINAL_JOIN_ERRORS.has(msg.code)) this.intentionalClose = true;
           this.callbacks.onStateChange("error", msg.message);
           reject(new Error(`${msg.code}: ${msg.message}`));
           return;
@@ -244,6 +262,7 @@ export class LanSignalingClient {
         }
 
         if (msg.type === "host_shutdown") {
+          this.intentionalClose = true;
           this.stopHeartbeat();
           this.callbacks.onSignalingMessage(msg);
           this.callbacks.onStateChange("disconnected", msg.reason || "Host shut down the session");
@@ -274,9 +293,8 @@ export class LanSignalingClient {
           const msg = "Connection closed before authentication completed.";
           this.callbacks.onStateChange("error", msg);
           reject(new Error(msg));
-        } else if (!this.intentionalClose) {
-          this.callbacks.onStateChange("disconnected", "Connection to host was lost.");
         }
+        if (!this.intentionalClose && this.wasConnected) this.scheduleReconnect();
       });
     });
   }
@@ -289,12 +307,33 @@ export class LanSignalingClient {
     return this.connect(this.lastParams.hostAddress, this.lastParams.inviteCode);
   }
 
+  private scheduleReconnect(): void {
+    const delay = reconnectDelayMs(this.reconnectAttempt);
+    if (delay === null || !this.lastParams) {
+      this.callbacks.onStateChange("disconnected", "Connection to host was lost.");
+      return;
+    }
+    this.reconnectAttempt += 1;
+    this.callbacks.onStateChange(
+      "reconnecting",
+      `Connection to host was lost. Attempt ${this.reconnectAttempt} starts in ${delay / 1000} s.`
+    );
+    const { hostAddress, inviteCode } = this.lastParams;
+    this.reconnectTimer = setTimeout(() => {
+      this.open(hostAddress, inviteCode).catch((error: Error) => {
+        logger.warn("Could not reconnect", { error: error.message });
+      });
+    }, delay);
+  }
+
   public send(message: SignalingMessage): void {
     this.safeSend(message);
   }
 
   public async disconnect(): Promise<void> {
     this.intentionalClose = true;
+    if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
+    this.reconnectTimer = null;
     this.stopHeartbeat();
     if (this.ws) {
       const sock = this.ws;
@@ -320,7 +359,6 @@ export class LanSignalingClient {
       if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
       if (Date.now() - this.lastAckMs > HEARTBEAT_TIMEOUT_MS) {
         logger.warn("Host heartbeat timeout detected");
-        this.callbacks.onStateChange("disconnected", "Host did not respond to heartbeat.");
         try {
           this.ws.terminate();
         } catch {

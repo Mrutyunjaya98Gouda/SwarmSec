@@ -35,6 +35,9 @@ interface HistoryOptions {
 /** More open requests than any honest peer has. It asks for one range at a time. */
 const MAX_OPEN_REQUESTS = 2;
 
+/** For a peer that does not answer. */
+const MAX_ATTEMPTS = 3;
+
 export function splitIntoRanges(sortedIds: string[]): HistoryIds[] {
   const ranges: HistoryIds[] = [];
   let after: string | null = null;
@@ -50,7 +53,7 @@ export function splitIntoRanges(sortedIds: string[]): HistoryIds[] {
 
 export class HistorySync {
   private readonly peers = new Set<string>();
-  private readonly waiting: string[] = [];
+  private readonly waiting: { peerId: string; attempt: number }[] = [];
   private running = false;
   private answer: { peerId: string; batch: (done: boolean) => void } | null = null;
   /** What each peer already got from us in this session. It can't make us send it twice. */
@@ -63,7 +66,7 @@ export class HistorySync {
   public connected(peerId: string): void {
     if (this.peers.has(peerId)) return;
     this.peers.add(peerId);
-    this.waiting.push(peerId);
+    this.waiting.push({ peerId, attempt: 1 });
     this.run().catch(this.options.onError);
   }
 
@@ -77,12 +80,16 @@ export class HistorySync {
     if (this.running) return;
     this.running = true;
     try {
-      for (let peerId = this.waiting.shift(); peerId; peerId = this.waiting.shift()) {
+      for (let next = this.waiting.shift(); next; next = this.waiting.shift()) {
+        const { peerId, attempt } = next;
         const ids = (await this.options.load()).map((m) => m.envelope.message_id);
         // By code units, like the comparisons with the ends of a range. A locale may differ.
         ids.sort((a, b) => (a < b ? -1 : 1));
         for (const range of splitIntoRanges(ids)) {
-          if (!this.peers.has(peerId) || !(await this.ask(peerId, range))) break;
+          if (!this.peers.has(peerId)) break;
+          if (await this.ask(peerId, range)) continue;
+          if (attempt < MAX_ATTEMPTS) this.waiting.push({ peerId, attempt: attempt + 1 });
+          break;
         }
       }
     } finally {

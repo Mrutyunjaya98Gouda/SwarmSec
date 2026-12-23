@@ -83,7 +83,9 @@ export function applyTransportEvent(state: MeshState, event: TransportEvent): Me
   switch (event.type) {
     case "connection_state_changed": {
       const clearSession =
-        event.state === "idle" || event.state === "disconnected";
+        event.state === "idle" ||
+        event.state === "disconnected" ||
+        event.state === "reconnecting";
       return {
         ...state,
         connectionState: event.state,
