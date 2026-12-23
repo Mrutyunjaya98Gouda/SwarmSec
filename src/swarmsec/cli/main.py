@@ -11,6 +11,7 @@ import base64
 import json
 import os
 import sys
+from pathlib import Path
 
 import click
 import httpx
@@ -27,9 +28,14 @@ from swarmsec.node.scoring import (
     MEDIUM_CORROBORATION_THRESHOLD,
 )
 from swarmsec.registrar.allowlist import new_enrolment
+from swarmsec.registrar.backup import create_backup, restore_backup
 from swarmsec.registrar.credential import verify_credential
+from swarmsec.registrar.log_follower import LogFollower
 from swarmsec.registrar.models import Credential
-from swarmsec.settings import tls_verify
+from swarmsec.registrar.state import RegistrarFiles, RegistrarState
+from swarmsec.registrar.transparency_log import TransparencyLog
+from swarmsec.registrar.verified_log import fingerprints
+from swarmsec.settings import ConfigurationError, tls_verify
 
 ADVISORY_DISCLAIMER = (
     "ADVISORY ONLY: SwarmSec computes local corroboration scores and trust rankings. "
@@ -174,30 +180,114 @@ def verify_credential_cmd(credential, registrar_pubkey):
 
 @cli.command()
 @click.option("--registrar", required=True, help="URL of the registrar service.")
+@click.option("--copy", "copy_path", type=click.Path(dir_okay=False), default=None,
+              help="Keep a copy here. Later runs then notice if old entries change or disappear.")
+@click.option("--fingerprints", "pins", default="", envvar="SWARMSEC_REGISTRAR_FINGERPRINTS",
+              help="The three key fingerprints that you trust, separated by commas.")
 @click.option("--ca-cert", type=click.Path(exists=True), default=None, help="Path to CA bundle for HTTPS.")
 @click.option("--insecure", is_flag=True, help="Skip TLS certificate verification.")
-def log_verify(registrar, ca_cert, insecure):
-    """Ask the registrar to verify its transparency log integrity."""
+def log_verify(registrar, copy_path, pins, ca_cert, insecure):
+    """Read the registrar's log and check every entry and signature on this machine."""
+    trusted = frozenset(p.strip().lower() for p in pins.split(",") if p.strip())
     try:
-        resp = httpx.get(
-            f"{registrar.rstrip('/')}/log/verify",
-            timeout=10.0,
-            verify=_resolve_verify(ca_cert, insecure),
+        follower = LogFollower(
+            registrar, TransparencyLog(copy_path), trusted,
+            {"verify": _resolve_verify(ca_cert, insecure)},
         )
-    except httpx.RequestError as e:
-        click.secho(f"Error connecting to registrar: {e}", fg="red")
+        follower.sync()
+    except httpx.HTTPError as e:
+        click.secho(f"Could not read the log: {e}", fg="red")
         sys.exit(1)
+    except ValueError as e:
+        click.secho(f"DO NOT TRUST THIS LOG: {e}", fg="red")
+        sys.exit(2)
+    view = follower.view
+    click.secho(f"All {view.size} entries are correct and signed.", fg="green")
+    click.echo(f"  Credentials: {len(view.credentials)}, {len(view.revocations)} of them revoked")
+    click.echo(f"  Last entry:  {view.head}")
+    click.echo(f"  Keys:        {','.join(sorted(fingerprints(view.keys)))}")
 
-    if resp.status_code == 200:
-        data = resp.json()
-        if data["is_valid"]:
-            click.secho(f"Log verified: {data['message']}", fg="green")
-        else:
-            click.secho(f"Log corruption detected: {data['message']}", fg="red")
-            sys.exit(1)
-    else:
-        click.secho(f"Request failed ({resp.status_code})", fg="red")
-        sys.exit(1)
+
+@cli.group()
+def registrar():
+    """Maintain a registrar on this machine (registrar operators)."""
+
+
+_key_dir = click.option(
+    "--key-dir", envvar="SWARMSEC_REGISTRAR_KEY_DIR", default=".", show_default=True,
+    type=click.Path(file_okay=False), help="The registrar's data directory.",
+)
+_passphrase = click.option(
+    "--passphrase", envvar="SWARMSEC_BACKUP_PASSPHRASE", prompt=True, hide_input=True,
+    help="Encrypts the backup. Prefer the prompt or the environment variable.",
+)
+
+
+def _registrar_files(key_dir: str) -> RegistrarFiles:
+    os.environ["SWARMSEC_REGISTRAR_KEY_DIR"] = key_dir
+    return RegistrarFiles.from_environment()
+
+
+def _show(state: RegistrarState) -> None:
+    view = state.view
+    click.echo(f"  Log:   {view.size} entries, the last one is {view.head}")
+    click.echo(f"  Organizations with a credential: {state.organizations.count}")
+    click.echo(f"  Keys:  {','.join(sorted(fingerprints(view.keys)))}")
+
+
+@registrar.command()
+@_key_dir
+@click.option("--number", required=True, type=click.IntRange(1, 3), help="Which key to replace.")
+def rotate_key(key_dir, number):
+    """Replace one of the three keys, for example after it was lost or stolen.
+
+    Stop the registrar first. Nodes and apps follow the change on their own.
+    """
+    files = _registrar_files(key_dir)
+    try:
+        with files.lock():
+            state = RegistrarState(files, lost_key=number)
+            state.rotate_key(number)
+    except ConfigurationError as e:
+        raise click.ClickException(str(e)) from e
+    click.secho(f"Key {number} is replaced. The log names the new one.", fg="green")
+    _show(state)
+    click.echo("Make a new backup now, and give new members these fingerprints.")
+
+
+@registrar.command()
+@_key_dir
+@_passphrase
+@click.argument("target", type=click.Path(exists=False, path_type=Path))
+def backup(key_dir, passphrase, target):
+    """Write the keys, the log and the organization list to one encrypted file.
+
+    The registrar may keep running. Enrolment secrets are configuration and not included.
+    """
+    try:
+        state = create_backup(_registrar_files(key_dir), target, passphrase)
+    except (ConfigurationError, OSError) as e:
+        raise click.ClickException(str(e)) from e
+    click.secho(f"Wrote and checked {target}.", fg="green")
+    _show(state)
+
+
+@registrar.command()
+@_key_dir
+@_passphrase
+@click.argument("source", type=click.Path(exists=True, dir_okay=False, path_type=Path))
+def restore(key_dir, passphrase, source):
+    """Restore a backup into an empty data directory."""
+    try:
+        state = restore_backup(source, _registrar_files(key_dir), passphrase)
+    except (ConfigurationError, OSError) as e:
+        raise click.ClickException(str(e)) from e
+    click.secho(f"Restored {source}.", fg="green")
+    _show(state)
+    click.echo(
+        "Entries that were added after the backup are gone, and with them any revocation. "
+        "Compare the last entry with a node or a copy made by log-verify."
+    )
 
 
 @cli.command()

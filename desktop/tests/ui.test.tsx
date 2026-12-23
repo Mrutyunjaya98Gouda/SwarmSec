@@ -249,7 +249,7 @@ describe("SwarmSec Desktop UI components", () => {
     });
   });
 
-  it("renders RegistrarCard registration flow, 2-of-3 verified status, and Merkle proof badge", async () => {
+  it("renders RegistrarCard registration flow, 2-of-3 verified status, and log position", async () => {
     const onRegister = vi.fn().mockResolvedValue(undefined);
     const sampleRecord: LocalRegistrarRecord = {
       registrarUrl: "http://127.0.0.1:8000",
@@ -267,15 +267,8 @@ describe("SwarmSec Desktop UI components", () => {
         prev_hash: "0".repeat(64),
         entry_hash: "a".repeat(64),
       },
-      merkleProof: {
-        index: 4,
-        leaf_hash: "a".repeat(64),
-        merkle_root: "b".repeat(64),
-        audit_path: [],
-      },
       registrarPubkeysRawB64: ["A".repeat(44), "B".repeat(44), "C".repeat(44)],
       resolvedStatus: "active",
-      merkleVerified: true,
       keyMatchesLocalIdentity: true,
       lastCheckedAt: new Date().toISOString(),
     };
@@ -321,7 +314,7 @@ describe("SwarmSec Desktop UI components", () => {
     );
 
     expect(screen.getByText("ORG VERIFIED (2-of-3)")).toBeInTheDocument();
-    expect(screen.getByText(/Log #4 · Merkle Verified/i)).toBeInTheDocument();
+    expect(screen.getByText(/Log entry #4/)).toBeInTheDocument();
     expect(screen.getByText("cred-99887766")).toBeInTheDocument();
   });
 
@@ -372,7 +365,6 @@ describe("SwarmSec Desktop UI components", () => {
           },
           registrarPubkeysRawB64: ["A".repeat(44), "B".repeat(44), "C".repeat(44)],
           resolvedStatus: "active",
-          merkleVerified: true,
           keyMatchesLocalIdentity: true,
           lastCheckedAt: new Date().toISOString(),
         }}

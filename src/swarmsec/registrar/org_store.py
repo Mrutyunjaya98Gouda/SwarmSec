@@ -26,6 +26,10 @@ class OrgStore:
     def is_empty(self) -> bool:
         return not self._orgs
 
+    @property
+    def count(self) -> int:
+        return len(self._orgs)
+
     def current(self, org_id: str) -> str | None:
         """Return the credential issued last to this organization."""
         issued = self._orgs.get(org_id)

@@ -44,7 +44,7 @@ def test_a_failed_write_leaves_the_log_as_it_was(tmp_path, monkeypatch):
     assert len(log) == 1
     assert path.read_bytes() == before
     log.append({"n": 3})
-    assert TransparencyLog(path).verify_chain()[0]
+    assert [e.index for e in TransparencyLog(path).load()] == [0, 1]
 
 
 @pytest.mark.parametrize("damage", ["edited", "torn"])

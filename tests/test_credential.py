@@ -5,11 +5,11 @@ import base64
 from swarmsec.crypto.keys import generate_keypair, serialize_public_key
 from swarmsec.registrar.credential import (
     is_credential_expired,
-    issue_credential,
-    update_status,
     verify_credential,
     verify_status_update,
 )
+
+from .registrar_helpers import issue_credential, update_status
 
 
 class TestCredentialIssuance:

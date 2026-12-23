@@ -328,7 +328,7 @@ export default function App() {
     const updatedCfg = await bridge.getSettings();
     settingsRef.current = updatedCfg;
     setSettings(updatedCfg);
-    showToast("Registered with Python Registrar & verified 2-of-3 credential + Merkle proof.");
+    showToast("Registered. Your credential is in the registrar's log.");
   };
 
   const handleRefreshRegistrarStatus = async () => {

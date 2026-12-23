@@ -32,6 +32,14 @@ A live message reaches only the peers that are online. Each peer now lists the I
 
 This includes reports from before the revocation. A date in a report is chosen by the sender, so "only the later ones" would let a thief of a key backdate. It also applies when an organization replaces its own key: other peers can't know that both keys belong to the same organization, and counting both would give it two voices. The organization has to publish again what still holds.
 
-## 8. The desktop app trusts the first keys that a registrar shows (23 Dec 2026)
+## 8. Readers trust the first keys that a registrar shows (23 Dec 2026)
 
-After that, other keys are refused. The first contact is not protected beyond HTTPS, so the operator should send the key fingerprints with the enrolment secret. The app shows them.
+After that, the keys change only through a signed entry in the log. The first contact is not protected beyond HTTPS, so the operator should send the key fingerprints with the enrolment secret. The app and the node refuse a registrar that never had the keys that they were told.
+
+## 9. Everyone reads the whole log of the registrar (23 Dec 2026)
+
+Before, apps asked for one credential at a time and for a list of revocations, and could not notice a missing revocation. Now they read the log, check every entry and keep a copy. For one community the log is small: an entry has about 1 KB. A reader refuses a log of more than 200,000 entries. The Merkle proofs, which nothing anchored, were removed. For the same reason there is no separate format for key changes: a change is an entry in the log, and no credential has to be signed again.
+
+## 10. One registrar key can be replaced at a time (23 Dec 2026)
+
+The two others sign the change. If two keys are lost or stolen at once, nobody can tell the operator from the thief. Then the community needs a new registrar, with new fingerprints for everybody.

@@ -218,7 +218,7 @@ async function main(): Promise<void> {
         case "trust_summaries": {
           const records = db.listMessages();
           const summaries = computeAllIndicatorTrust(
-            records.map((r) => ({ message: r.message, counts: r.counts }))
+            records.map((r) => ({ message: r.message, counts: true }))
           );
           sendLine({ id: req.id, ok: true, result: { count: records.length, summaries } });
           break;

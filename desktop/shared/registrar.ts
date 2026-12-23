@@ -26,11 +26,17 @@ export const CredentialStatusUpdateSchema = z.object({
 });
 export type CredentialStatusUpdate = z.infer<typeof CredentialStatusUpdateSchema>;
 
-export const CredentialLookupResponseSchema = RegistrarCredentialSchema.extend({
-  resolved_status: z.enum(["active", "revoked"]),
-  latest_status_update: CredentialStatusUpdateSchema.nullable().optional(),
+export const KEYS_ENTRY = "swarmsec-registrar-keys";
+const RegistrarKeySetSchema = z.array(z.string().min(40).max(64)).length(3);
+/** The registrar's keys from this log entry on. */
+export const RegistrarKeysSchema = z.object({
+  type: z.literal(KEYS_ENTRY),
+  keys: RegistrarKeySetSchema,
+  previous_keys: RegistrarKeySetSchema.nullable(),
+  changed_at: z.string().max(64),
+  registrar_signatures: z.array(z.string().min(64).max(128)).min(1).max(5),
 });
-export type CredentialLookupResponse = z.infer<typeof CredentialLookupResponseSchema>;
+export type RegistrarKeys = z.infer<typeof RegistrarKeysSchema>;
 
 export const TransparencyLogEntrySchema = z.object({
   index: z.number().int().min(0),
@@ -40,37 +46,16 @@ export const TransparencyLogEntrySchema = z.object({
 });
 export type TransparencyLogEntry = z.infer<typeof TransparencyLogEntrySchema>;
 
-export const MerkleAuditStepSchema = z.object({
-  hash: z.string().regex(/^[a-f0-9]{64}$/),
-  direction: z.enum(["left", "right"]),
-});
-export type MerkleAuditStep = z.infer<typeof MerkleAuditStepSchema>;
-
-export const MerkleInclusionProofSchema = z.object({
-  index: z.number().int().min(0),
-  leaf_hash: z.string().regex(/^[a-f0-9]{64}$/),
-  merkle_root: z.string().regex(/^[a-f0-9]{64}$/),
-  audit_path: z.array(MerkleAuditStepSchema),
-});
-export type MerkleInclusionProof = z.infer<typeof MerkleInclusionProofSchema>;
-
 export const RegistrationResponseSchema = z.object({
   credential: RegistrarCredentialSchema,
   log_entry: TransparencyLogEntrySchema,
 });
 export type RegistrationResponse = z.infer<typeof RegistrationResponseSchema>;
 
-export const RegistrarPubkeysResponseSchema = z.object({
-  public_keys_b64: z.array(z.string().min(40).max(64)).length(3),
-});
-export type RegistrarPubkeysResponse = z.infer<typeof RegistrarPubkeysResponseSchema>;
-
 /** SHA-256 of a registrar key, as the registrar prints it in its log. */
 export function registrarFingerprint(rawKeyB64: string): string {
   return sha256Hex(Uint8Array.from(atob(rawKeyB64), (c) => c.charCodeAt(0)));
 }
-
-export const RevocationsResponseSchema = z.array(CredentialStatusUpdateSchema).max(100_000);
 
 export const PeerRegistrarStatusSchema = z.enum([
   "verified",
@@ -96,10 +81,8 @@ export interface LocalRegistrarRecord {
   registrarUrl: string;
   credential: RegistrarCredential;
   logEntry: TransparencyLogEntry;
-  merkleProof?: MerkleInclusionProof;
   registrarPubkeysRawB64: string[];
   resolvedStatus: "active" | "revoked" | "expired";
-  merkleVerified: boolean;
   keyMatchesLocalIdentity: boolean;
   lastCheckedAt: string;
 }

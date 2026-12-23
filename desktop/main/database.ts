@@ -19,15 +19,11 @@ import type {
   StoredThreatRecord,
 } from "../shared/events";
 import { derivePeerId } from "../shared/identity";
-import {
-  countsInRanking,
-  type LocalRegistrarRecord,
-  type PeerRegistrarStatus,
-} from "../shared/registrar";
+import type { LocalRegistrarRecord, TransparencyLogEntry } from "../shared/registrar";
 import type { SignedThreatMessage } from "../shared/reports";
 import { DEFAULT_APP_SETTINGS } from "../shared/settings";
 import { createLogger } from "./logger";
-import type { RegistrarPins } from "./registrarClient";
+import type { RegistrarLogStore } from "./registrarClient";
 
 
 const logger = createLogger("Database");
@@ -173,8 +169,12 @@ const MIGRATIONS: { version: number; sql: string }[] = [
     sql: `
       DELETE FROM threat_messages WHERE signature_valid = 0;
       CREATE INDEX idx_threat_messages_sender ON threat_messages (sender_cred_id);
-      CREATE TABLE revoked_credentials (credential_id TEXT PRIMARY KEY);
-      CREATE TABLE registrar_pins (registrar_url TEXT PRIMARY KEY, keys_json TEXT NOT NULL);
+      CREATE TABLE registrar_log (
+        registrar_url TEXT NOT NULL,
+        position INTEGER NOT NULL,
+        entry_json TEXT NOT NULL,
+        PRIMARY KEY (registrar_url, position)
+      );
     `,
   },
 ];
@@ -321,17 +321,15 @@ export class SwarmSecDatabase {
   /** Stores a message that `verifyMessage` accepted. The first copy of a message stays. */
   public saveMessage(
     message: SignedThreatMessage,
-    transportMode: LinkMode | "local" | "simulation",
-    registrarStatus: PeerRegistrarStatus = "unregistered"
+    transportMode: LinkMode | "local" | "simulation"
   ): void {
     this.db.run(
       `INSERT INTO threat_messages (
         message_id, stix_type, stix_id, sender_cred_id, target_ref,
         payload_timestamp, valid_until, received_at,
-        signature_valid, transport_mode, registrar_status, message_json
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)
-      ON CONFLICT (message_id) DO UPDATE SET registrar_status = excluded.registrar_status
-      WHERE threat_messages.registrar_status = 'unchecked';`,
+        signature_valid, transport_mode, message_json
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
+      ON CONFLICT (message_id) DO NOTHING;`,
       [
         message.envelope.message_id,
         message.payload.type,
@@ -342,7 +340,6 @@ export class SwarmSecDatabase {
         message.payload.type === "indicator" ? (message.payload.valid_until ?? null) : null,
         new Date().toISOString(),
         transportMode,
-        registrarStatus,
         JSON.stringify(message),
       ]
     );
@@ -369,22 +366,10 @@ export class SwarmSecDatabase {
     return null;
   }
 
-  public listMessages(): StoredThreatRecord[] {
-    const { requireRegistrarCredential } = this.getSettings();
-    // Revoking a credential also removes what its holder sent without naming the credential.
-    const revokedSenders = new Set(
-      this.db
-        .exec(
-          `SELECT DISTINCT sender_cred_id FROM threat_messages
-           WHERE registrar_status = 'revoked' OR (registrar_status IN ('verified', 'expired') AND
-             json_extract(message_json, '$.envelope.registrar_credential_id') IN
-               (SELECT credential_id FROM revoked_credentials));`
-        )[0]
-        ?.values.map((row) => String(row[0]))
-    );
-    const out: StoredThreatRecord[] = [];
+  public listMessages(): Pick<StoredThreatRecord, "message" | "receivedAt" | "transportMode">[] {
+    const out: ReturnType<SwarmSecDatabase["listMessages"]> = [];
     const stmt = this.db.prepare(
-      `SELECT message_json, received_at, transport_mode, registrar_status, sender_cred_id
+      `SELECT message_json, received_at, transport_mode
        FROM threat_messages
        ORDER BY payload_timestamp ASC;`
     );
@@ -396,15 +381,10 @@ export class SwarmSecDatabase {
         if ((message.envelope.schema_version as number) === 1) {
           message.envelope.credential_id = derivePeerId(message.envelope.sender_public_key_b64);
         }
-        const registrarStatus = revokedSenders.has(String(row[4]))
-          ? "revoked"
-          : (String(row[3]) as PeerRegistrarStatus);
         out.push({
           message,
-          counts: countsInRanking(registrarStatus, requireRegistrarCredential),
           receivedAt: String(row[1]),
           transportMode: String(row[2]) as StoredThreatRecord["transportMode"],
-          registrarStatus,
         });
       } catch {
         // skip malformed row defensively
@@ -414,58 +394,24 @@ export class SwarmSecDatabase {
     return out;
   }
 
-  /** Replaces the list of revoked credentials. Returns whether anything changed. */
-  public setRevokedCredentials(ids: string[]): boolean {
-    const known = this.db.exec("SELECT credential_id FROM revoked_credentials;")[0]?.values ?? [];
-    const before = new Set(known.map((row) => String(row[0])));
-    // Revoking is final. A registrar that forgets a revocation does not bring the sender back.
-    const added = ids.filter((id) => !before.has(id));
-    for (const id of added) {
-      this.db.run("INSERT OR IGNORE INTO revoked_credentials (credential_id) VALUES (?);", [id]);
-    }
-    if (added.length > 0) this.persist();
-    return added.length > 0;
-  }
-
-  /** Credentials that could not be checked when their messages arrived. */
-  public listUncheckedCredentials(): { credentialId: string; publicKeyB64: string }[] {
-    const rows = this.db.exec(
-      `SELECT DISTINCT json_extract(message_json, '$.envelope.registrar_credential_id'),
-              json_extract(message_json, '$.envelope.sender_public_key_b64')
-       FROM threat_messages WHERE registrar_status = 'unchecked' LIMIT 100;`
-    );
-    return (rows[0]?.values ?? []).map((row) => ({
-      credentialId: String(row[0]),
-      publicKeyB64: String(row[1]),
-    }));
-  }
-
-  public resolveUncheckedCredential(
-    credential: { credentialId: string; publicKeyB64: string },
-    status: PeerRegistrarStatus
-  ): void {
-    this.db.run(
-      `UPDATE threat_messages SET registrar_status = ? WHERE registrar_status = 'unchecked'
-         AND json_extract(message_json, '$.envelope.registrar_credential_id') = ?
-         AND json_extract(message_json, '$.envelope.sender_public_key_b64') = ?;`,
-      [status, credential.credentialId, credential.publicKeyB64]
-    );
-    this.persist();
-  }
-
-  public readonly registrarPins: RegistrarPins = {
-    get: (url) => {
-      const rows = this.db.exec("SELECT keys_json FROM registrar_pins WHERE registrar_url = ?;", [
-        url,
-      ]);
-      const value = rows[0]?.values[0]?.[0];
-      return value === undefined ? null : (JSON.parse(String(value)) as string[]);
+  public readonly registrarLogs: RegistrarLogStore = {
+    load: (url) => {
+      const rows = this.db.exec(
+        "SELECT entry_json FROM registrar_log WHERE registrar_url = ? ORDER BY position;",
+        [url]
+      );
+      return (rows[0]?.values ?? []).map((row) => JSON.parse(String(row[0])) as TransparencyLogEntry);
     },
-    set: (url, keys) => {
-      this.db.run("INSERT OR REPLACE INTO registrar_pins (registrar_url, keys_json) VALUES (?, ?);", [
-        url,
-        JSON.stringify(keys),
-      ]);
+    add: (url, entries) => {
+      this.db.run("BEGIN;");
+      for (const entry of entries) {
+        this.db.run("INSERT INTO registrar_log VALUES (?, ?, ?);", [
+          url,
+          entry.index,
+          JSON.stringify(entry),
+        ]);
+      }
+      this.db.run("COMMIT;");
       this.persist();
     },
   };
@@ -504,7 +450,7 @@ export class SwarmSecDatabase {
 
   public clearRegistrarRecord(): void {
     this.db.run("DELETE FROM registrar_credentials;");
-    this.db.run("DELETE FROM registrar_pins;");
+    this.db.run("DELETE FROM registrar_log;");
     this.persist();
   }
 
@@ -580,8 +526,7 @@ export class SwarmSecDatabase {
     this.db.run("DELETE FROM threat_messages;");
     this.db.run("DELETE FROM local_sequences;");
     this.db.run("DELETE FROM registrar_credentials;");
-    this.db.run("DELETE FROM registrar_pins;");
-    this.db.run("DELETE FROM revoked_credentials;");
+    this.db.run("DELETE FROM registrar_log;");
     this.persist();
     return this.getStatus();
   }

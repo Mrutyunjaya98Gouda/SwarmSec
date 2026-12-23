@@ -15,6 +15,7 @@ import {
 import { normalizeRelayWssUrl } from "../shared/relayProtocol";
 import {
   normalizeRegistrarUrl,
+  registrarFingerprint,
   type JoinerCredentialCheckResult,
   type LocalRegistrarRecord,
   type PeerRegistrarStatus,
@@ -36,7 +37,7 @@ import {
   type StixSighting,
 } from "../shared/reports";
 import type { SwarmSecDatabase } from "./database";
-import { receiveMessage, syncWithRegistrar } from "./inbox";
+import { listRecords, receiveMessage } from "./inbox";
 import type { IdentityKeyStore } from "./keyStore";
 import { LanSignalingClient } from "./lanClient";
 import { createLogger } from "./logger";
@@ -222,7 +223,7 @@ export function registerIpcHandlers(deps: {
     pushToRenderer("swarmsec:session-state", { state, detail, role });
   };
 
-  const registrarClient = new RegistrarClient(database.registrarPins);
+  const registrarClient = new RegistrarClient(database.registrarLogs);
 
   const getActiveLocalRegistrarRecord = (): LocalRegistrarRecord | null => {
     const stored = database.getRegistrarRecord();
@@ -253,13 +254,17 @@ export function registerIpcHandlers(deps: {
   const effectiveRegistrarUrl = () =>
     database.getSettings().registrarUrl.trim() || getActiveLocalRegistrarRecord()?.registrarUrl || "";
 
+  const inboxContext = () => ({
+    database,
+    registrar: registrarClient,
+    registrarUrl: effectiveRegistrarUrl(),
+  });
+
   const verifyJoinerCredential = async (
     credential: RegistrarCredential | undefined,
     peerSpkiPubB64: string
   ): Promise<JoinerCredentialCheckResult> => {
     const settings = database.getSettings();
-    const localRec = getActiveLocalRegistrarRecord();
-    const registrarUrl = effectiveRegistrarUrl();
 
     if (!credential) {
       if (settings.requireRegistrarCredential) {
@@ -274,11 +279,11 @@ export function registerIpcHandlers(deps: {
       return { ok: true, status: "unregistered" };
     }
 
-    const check = await registrarClient.verifyPeerCredential(credential, peerSpkiPubB64, {
-      registrarUrl: registrarUrl || undefined,
-      fallbackPubkeys: localRec?.registrarPubkeysRawB64,
-      checkRemoteStatus: Boolean(registrarUrl),
-    });
+    const check = await registrarClient.verifyPeerCredential(
+      credential,
+      peerSpkiPubB64,
+      effectiveRegistrarUrl()
+    );
 
     if (check.status === "verified") {
       return { ok: true, status: "verified" };
@@ -395,7 +400,7 @@ export function registerIpcHandlers(deps: {
   });
   handle("swarmsec:clear-registrar-credential", () => {
     database.clearRegistrarRecord();
-    registrarClient.clearCaches();
+    registrarClient.reset();
   });
   handle("swarmsec:get-settings", () => database.getSettings());
   handle("swarmsec:update-settings", (_evt, raw) => {
@@ -403,7 +408,7 @@ export function registerIpcHandlers(deps: {
     return database.updateSettings(patch);
   });
   handle("swarmsec:get-db-status", () => database.getStatus());
-  handle("swarmsec:list-messages", () => database.listMessages());
+  handle("swarmsec:list-messages", () => listRecords(inboxContext()));
 
   handle("swarmsec:wipe-data", async (_evt, raw) => {
     const opts = WipeSchema.parse(raw ?? {});
@@ -412,7 +417,7 @@ export function registerIpcHandlers(deps: {
     if (opts.rotateKeys && keyStore) {
       keyStore.rotate();
     }
-    registrarClient.clearCaches();
+    registrarClient.reset();
     return database.wipeAllData();
   });
 
@@ -547,7 +552,7 @@ export function registerIpcHandlers(deps: {
       timestamp: nowIso,
       registrarCredentialId: localCred?.credential_id,
     });
-    database.saveMessage(signed, "local", localCred ? "verified" : "unregistered");
+    database.saveMessage(signed, "local");
     return signed;
   };
 
@@ -631,21 +636,24 @@ export function registerIpcHandlers(deps: {
       transportMode: LinkMode | "simulation";
     };
 
-    return receiveMessage(message, transportMode, {
-      database,
-      registrar: registrarClient,
-      registrarUrl: effectiveRegistrarUrl(),
-    });
+    return receiveMessage(message, transportMode, inboxContext());
   });
 
   const syncRegistrar = async () => {
     const url = effectiveRegistrarUrl();
     if (!url) return;
     try {
-      const changed = await syncWithRegistrar(database, registrarClient, url);
-      if (changed) pushToRenderer("swarmsec:store-changed", null);
+      // An app that registered before it kept a log knows the keys from then.
+      const record = database.getRegistrarRecord();
+      const knownKeys =
+        record?.registrarUrl === normalizeRegistrarUrl(url) && !registrarClient.view(url)
+          ? record.registrarPubkeysRawB64.map(registrarFingerprint)
+          : undefined;
+      if (await registrarClient.sync(url, knownKeys)) {
+        pushToRenderer("swarmsec:store-changed", null);
+      }
     } catch (error) {
-      logger.warn("Could not update the revocations", {
+      logger.warn("Could not read the registrar's log", {
         error: error instanceof Error ? error.message : String(error),
       });
     }

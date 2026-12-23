@@ -1,21 +1,13 @@
 /**
  * Cryptographic verification helpers bridging Electron Desktop (SPKI DER Ed25519)
- * and the Python FastAPI Registrar (raw 32-byte Ed25519 + 2-of-3 signatures + Merkle tree).
+ * and the Python FastAPI Registrar (raw 32-byte Ed25519 + 2-of-3 signatures).
  *
  * Parity targets:
  * - `src/swarmsec/crypto/keys.py` (`serialize_public_key` / `deserialize_public_key`)
- * - `src/swarmsec/registrar/credential.py` (`verify_credential` / `verify_status_update`)
- * - `src/swarmsec/registrar/transparency_log.py` (`_compute_entry_hash`, `_merkle_hash`)
+ * - `src/swarmsec/registrar/credential.py` (`has_two_signatures`)
  */
 
-import crypto from "node:crypto";
-import { canonicalizeBytes } from "../shared/canonicalize";
-import type {
-  CredentialStatusUpdate,
-  MerkleInclusionProof,
-  RegistrarCredential,
-  TransparencyLogEntry,
-} from "../shared/registrar";
+import type { CredentialStatusUpdate, RegistrarCredential } from "../shared/registrar";
 import { verifyCanonicalSignature } from "./keyStore";
 
 // Fixed 12-byte ASN.1 DER prefix for Ed25519 SubjectPublicKeyInfo (RFC 8410)
@@ -67,7 +59,7 @@ export function statusUpdateSignableFields(update: CredentialStatusUpdate): Reco
  * Verify 2-of-3 distinct Registrar Ed25519 signatures over an RFC 8785 canonical payload.
  * Never allows a duplicated signature from the same registrar key to count twice.
  */
-function verifyTwoOfThreeThreshold(
+export function verifyTwoOfThreeThreshold(
   signablePayload: unknown,
   signaturesB64: string[],
   registrarPubkeysRawB64: string[]
@@ -96,28 +88,6 @@ function verifyTwoOfThreeThreshold(
   return matchedKeyIndices.size >= 2;
 }
 
-export function verifyRegistrarCredential(
-  credential: RegistrarCredential,
-  registrarPubkeysRawB64: string[]
-): boolean {
-  return verifyTwoOfThreeThreshold(
-    credentialSignableFields(credential),
-    credential.registrar_signatures,
-    registrarPubkeysRawB64
-  );
-}
-
-export function verifyRegistrarStatusUpdate(
-  update: CredentialStatusUpdate,
-  registrarPubkeysRawB64: string[]
-): boolean {
-  return verifyTwoOfThreeThreshold(
-    statusUpdateSignableFields(update),
-    update.registrar_signatures,
-    registrarPubkeysRawB64
-  );
-}
-
 export function isCredentialExpired(
   credential: Pick<RegistrarCredential, "expires_at">,
   nowMs = Date.now()
@@ -126,50 +96,4 @@ export function isCredentialExpired(
   const expiresMs = Date.parse(credential.expires_at);
   if (!Number.isFinite(expiresMs)) return true;
   return nowMs > expiresMs;
-}
-
-export function computeLogEntryHash(prevHashHex: string, payloadCanonicalBytes: Buffer): string {
-  const prevBytes = Buffer.from(prevHashHex, "hex");
-  return crypto.createHash("sha256").update(prevBytes).update(payloadCanonicalBytes).digest("hex");
-}
-
-export function verifyLogEntryHash(entry: TransparencyLogEntry): boolean {
-  try {
-    const payloadBytes = Buffer.from(entry.payload_canonical, "base64");
-    const parsed = JSON.parse(payloadBytes.toString("utf8")) as unknown;
-    // Confirm payload_canonical is indeed RFC 8785 canonical JSON
-    const recanonicalized = Buffer.from(canonicalizeBytes(parsed));
-    if (!recanonicalized.equals(payloadBytes)) {
-      return false;
-    }
-    const expectedHash = computeLogEntryHash(entry.prev_hash, payloadBytes);
-    return expectedHash === entry.entry_hash.toLowerCase();
-  } catch {
-    return false;
-  }
-}
-
-export function verifyMerkleInclusionProof(
-  entry: TransparencyLogEntry,
-  proof: MerkleInclusionProof
-): boolean {
-  if (!verifyLogEntryHash(entry)) return false;
-  if (entry.index !== proof.index) return false;
-  if (entry.entry_hash.toLowerCase() !== proof.leaf_hash.toLowerCase()) return false;
-
-  let current = proof.leaf_hash.toLowerCase();
-  for (const step of proof.audit_path) {
-    const sibling = step.hash.toLowerCase();
-    const h = crypto.createHash("sha256");
-    if (step.direction === "left") {
-      h.update(Buffer.from(sibling, "hex"));
-      h.update(Buffer.from(current, "hex"));
-    } else {
-      h.update(Buffer.from(current, "hex"));
-      h.update(Buffer.from(sibling, "hex"));
-    }
-    current = h.digest("hex");
-  }
-
-  return current === proof.merkle_root.toLowerCase();
 }

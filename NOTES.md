@@ -12,15 +12,20 @@ The registrar maintains 3 persistent Ed25519 keypairs (`registrar_1.key` through
 
 An operator vets an organization once, outside this software, and gives it a random enrolment secret. The registrar stores only its SHA-256. Each organization has one active credential: registering again revokes the earlier one, with at most five credentials a day. The demo organizations `org-a`..`org-d` need no secret, but only with `SWARMSEC_DEV_MODE=1`. Per `AGENTS.md`, the registrar intentionally knows and records the internal `org_id -> pseudonym_public_key` mapping without blind signatures; this mapping is never broadcast onto the gossip plane.
 
-### JSON-Lines Transparency Log with Merkle Audit Proofs
+### The Registrar's Log Is the Only Source of Truth
 
-Every issued credential and signed revocation update is canonicalized (RFC 8785) and appended to a hash-chained JSON-lines transparency log (`SWARMSEC_LOG_FILE`). The log also supports Merkle roots (`/log/root`) and inclusion proofs (`/log/proof/{index}`).
+Every credential, revocation and key change is one line in a hash-chained file (`SWARMSEC_LOG_FILE`), in canonical form (RFC 8785) and signed by two registrar keys. The registrar has no other database of credentials. It checks the whole log when it starts, and refuses to run if the log is damaged or a signing key is missing. An entry is flushed to disk before anyone receives it, and a failed write leaves the file as it was.
 
-The registrar checks this chain when it starts. It refuses to run if the log is damaged, or if the log has entries but a signing key is missing. An entry is flushed to disk before anyone receives it, and a failed write leaves the file as it was. The chain does not reveal that the newest entries were cut off, because nothing outside the log records its length.
+Nodes and desktop apps read `/log` once a minute, check each entry, and keep a copy. The rules are in `src/swarmsec/registrar/verified_log.py` and `desktop/main/registrarLog.ts`, and both are tested with `tests/vectors/registrar_log.json`:
 
-### Revocation Verification & Propagation
+- Each entry follows the one before it, and two of the three keys that were valid at that point signed it.
+- A new log starts with an entry that names the three keys. An older log gets this entry when the registrar starts for the first time after the update.
+- A key change replaces exactly one key, and two of the old keys sign it. Whoever has one stolen key can't do that.
+- A credential is issued once, and a revocation is final.
 
-Revocations (`POST /credential/{id}/revoke`) require an existing credential (returning HTTP 404 otherwise), produce a 2-of-3 signed `CredentialStatusUpdate`, and append the full signed object to the transparency log while keeping the original issuance credential immutable. Peers verify both the 2-of-3 issuance signatures and the 2-of-3 revocation signatures, cache credentials with a 60s TTL, support push propagation via `POST /gossip/revocation`, and read `GET /revocations` from the registrar at start and every minute, so a missed push is recovered.
+With each question a reader asks again for the last entry that it knows. If that entry is gone or different, it stops believing the registrar and keeps what it knew. So a registrar can't take back a revocation, and nobody can cut off the end of the log unnoticed, except from readers that never saw it. Two readers do not compare their copies with each other: a registrar that shows two different logs to two groups is noticed only when somebody runs `swarmsec log-verify --copy` against both.
+
+Up to 0.3 the log had Merkle roots and inclusion proofs. The registrar did not sign the root, and nobody kept it, so the proofs proved nothing. They were removed.
 
 ## Sprint 2
 
@@ -131,7 +136,7 @@ Run via `python -m swarmsec.evaluation.report` (or `swarmsec-eval`), comparing *
 
 ### Security Hardening & Multi-Host Demo
 
-1. **Full Registrar 2-of-3 Signature Verification**: Peers verify both 2-of-3 issuance signatures (with duplicate-signature threshold-bypass protection) and 2-of-3 signed revocation updates.
+1. **Full Registrar 2-of-3 Signature Verification**: Peers verify the two signatures on issued credentials, revocations and key changes. The same key can't count twice.
 2. **Replay Prevention & Per-Node Isolation**: Persistent SQLite message store and replay database with per-node environment paths (`SWARMSEC_NODE_STATE_DB`, `SWARMSEC_REPLAY_DB`).
 3. **Valid RFC 3339 Timestamps**: Centralized UTC formatting/parsing (`swarmsec.crypto.timeutil`) fixing malformed `+00:00Z` timestamps so vesting and burst-velocity scoring execute reliably.
 4. **Multi-Host LAN Support**: Replaced the legacy Python shell demo scripts (`join_swarm.sh`, `run_everything.sh`, `dashboard/`) with the unified installable Electron desktop application in [desktop/](desktop/) and physical two-laptop runbook in [docs/TWO_LAPTOP_LAN_TEST.md](docs/TWO_LAPTOP_LAN_TEST.md).

@@ -1,72 +1,16 @@
-import crypto from "node:crypto";
 import fs from "node:fs";
-import http from "node:http";
-import type { AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { canonicalizeBytes } from "@shared/canonicalize";
-import { registrarFingerprint } from "@shared/registrar";
+import { registrarFingerprint, type TransparencyLogEntry } from "@shared/registrar";
 import { TLP_GREEN_MARKING_ID } from "@shared/reports";
 import { MAX_STORED_PER_SENDER, SwarmSecDatabase } from "../main/database";
-import { receiveMessage, syncWithRegistrar } from "../main/inbox";
+import { listRecords, receiveMessage } from "../main/inbox";
 import { IdentityKeyStore } from "../main/keyStore";
 import { createSignedMessage } from "../main/messages";
 import { RegistrarClient } from "../main/registrarClient";
-import { spkiDerB64ToRaw32B64 } from "../main/registrarCrypto";
-
-/** A registrar whose answers and keys the test controls. */
-class FakeRegistrar {
-  keys = Array.from({ length: 3 }, () => crypto.generateKeyPairSync("ed25519"));
-  credentials = new Map<string, Record<string, unknown>>();
-  revocations: Record<string, unknown>[] = [];
-  status = 200;
-  url = "";
-  private server = http.createServer((req, res) => {
-    const id = req.url?.match(/^\/credential\/(.+)$/)?.[1];
-    const body =
-      req.url === "/pubkeys"
-        ? { public_keys_b64: this.keys.map((k) => this.raw(k.publicKey)) }
-        : req.url === "/revocations"
-          ? this.revocations
-          : id && this.credentials.get(id);
-    res.writeHead(this.status !== 200 ? this.status : body ? 200 : 404);
-    res.end(JSON.stringify(body ?? {}));
-  });
-
-  private raw(key: crypto.KeyObject): string {
-    return spkiDerB64ToRaw32B64(key.export({ type: "spki", format: "der" }).toString("base64"));
-  }
-  sign(fields: Record<string, unknown>) {
-    const signatures = this.keys
-      .slice(0, 2)
-      .map((k) => crypto.sign(null, canonicalizeBytes(fields), k.privateKey).toString("base64"));
-    return { ...fields, registrar_signatures: signatures };
-  }
-  issue(id: string, publicKeyB64: string) {
-    const credential = this.sign({
-      credential_id: id,
-      pseudonym_public_key: spkiDerB64ToRaw32B64(publicKeyB64),
-      status: "active",
-      issued_at: "2026-01-01T00:00:00Z",
-      expires_at: "2099-01-01T00:00:00Z",
-    });
-    this.credentials.set(id, { ...credential, resolved_status: "active" });
-  }
-  revoke(id: string) {
-    this.revocations.push(
-      this.sign({ credential_id: id, new_status: "revoked", updated_at: "2026-02-01T00:00:00Z" })
-    );
-  }
-  async start() {
-    await new Promise<void>((resolve) => this.server.listen(0, "127.0.0.1", resolve));
-    this.url = `http://127.0.0.1:${(this.server.address() as AddressInfo).port}`;
-  }
-  async stop() {
-    this.server.closeAllConnections();
-    await new Promise((resolve) => this.server.close(resolve));
-  }
-}
+import { firstKeys, LogError, VerifiedLog } from "../main/registrarLog";
+import { FakeRegistrar } from "./helpers/fakeRegistrar";
 
 let dir = "";
 let database: SwarmSecDatabase;
@@ -94,15 +38,20 @@ const message = (options: { credential?: string; timestamp?: string; from?: Iden
     { sequenceNumber: sequence, timestamp: now, registrarCredentialId: options.credential }
   );
 };
-const receive = (m: ReturnType<typeof message>) =>
-  receiveMessage(m, "relayed", { database, registrar, registrarUrl: fake.current.url });
-const sync = () => syncWithRegistrar(database, registrar, fake.current.url);
-const statuses = () => database.listMessages().map((r) => [r.registrarStatus, r.counts]);
+const context = () => ({ database, registrar, registrarUrl: fake.current.url });
+const receive = (m: ReturnType<typeof message>) => receiveMessage(m, "relayed", context());
+const sync = () => registrar.sync(fake.current.url);
+const statuses = () => listRecords(context()).map((r) => [r.registrarStatus, r.counts]);
+const restart = async () => {
+  database.close();
+  database = await SwarmSecDatabase.open(dir);
+  registrar = new RegistrarClient(database.registrarLogs);
+};
 
 beforeEach(async () => {
   dir = fs.mkdtempSync(path.join(os.tmpdir(), "swarmsec-inbox-"));
   database = await SwarmSecDatabase.open(dir);
-  registrar = new RegistrarClient(database.registrarPins);
+  registrar = new RegistrarClient(database.registrarLogs);
   sender = new IdentityKeyStore(path.join(dir, "sender"), { allowInsecurePlaintext: true });
   fake.current = new FakeRegistrar();
   await fake.current.start();
@@ -149,13 +98,24 @@ describe("the registrar", () => {
     fake.current.revoke("cred-1");
     expect(await sync()).toBe(true);
     expect(statuses()).toEqual([["revoked", false], ["revoked", false]]);
-
-    // A registrar that has lost the revocation does not bring the sender back.
-    fake.current.revocations = [];
-    expect(await sync()).toBe(false);
-    database.close();
-    database = await SwarmSecDatabase.open(dir);
+    await restart();
     expect(statuses()).toEqual([["revoked", false], ["revoked", false]]);
+  });
+
+  it.each(["shorter", "rewritten", "replaced"])("is not believed when its log is %s", async (how) => {
+    await receive(message({ credential: "cred-1" }));
+    fake.current.revoke("cred-1");
+    await sync();
+    await restart();
+
+    if (how === "replaced") fake.current.startAgain();
+    else fake.current.log.pop();
+    if (how !== "shorter") {
+      if (how === "replaced") fake.current.issue("cred-1", sender.getSummary().publicKeyB64);
+      fake.current.issue("cred-2", sender.getSummary().publicKeyB64);
+    }
+    await expect(sync()).rejects.toThrow(/no longer contains/);
+    expect(statuses()).toEqual([["revoked", false]]);
   });
 
   it("can't be used to exclude others with someone's revoked credential", async () => {
@@ -178,16 +138,30 @@ describe("the registrar", () => {
     fake.current.status = 200;
     expect(await sync()).toBe(true);
     expect(statuses()).toEqual([["verified", true]]);
+
+    // From now on it can be down.
+    fake.current.status = 503;
+    await receive(message({ credential: "cred-1" }));
+    expect(statuses()).toEqual([["verified", true], ["verified", true]]);
   });
 
-  it("is refused when it shows other keys than the first time", async () => {
+  it("is not flooded with questions about unknown credentials", async () => {
+    await Promise.all(
+      Array.from({ length: 40 }, (_, i) => receive(message({ credential: `unknown-${i}` })))
+    );
+    expect(fake.current.requests).toBeLessThanOrEqual(10);
+  });
+
+  it("can replace a key, and the app follows", async () => {
     await sync();
-    fake.current.keys = new FakeRegistrar().keys;
-    fake.current.revoke("cred-1");
-    await expect(sync()).rejects.toThrow(/other keys than before/);
-    registrar = new RegistrarClient(database.registrarPins);
+    const before = registrar.view(fake.current.url)?.keys;
+    fake.current.changeKey(0);
+    const other = new IdentityKeyStore(path.join(dir, "other"), { allowInsecurePlaintext: true });
+    fake.current.issue("cred-2", other.getSummary().publicKeyB64);
     await receive(message({ credential: "cred-1" }));
-    expect(statuses()).toEqual([["unchecked", true]]);
+    await receive(message({ credential: "cred-2", from: other }));
+    expect(statuses()).toEqual([["verified", true], ["verified", true]]);
+    expect(registrar.view(fake.current.url)?.keys).not.toEqual(before);
   });
 
   it("must have the fingerprints that the user entered", async () => {
@@ -195,21 +169,53 @@ describe("the registrar", () => {
       registrar.registerOrganization({
         registrarUrl: fake.current.url,
         orgId: "org-a",
+        enrolmentSecret: "secret",
         expectedFingerprints,
         localSpkiPublicKeyB64: sender.getSummary().publicKeyB64,
       });
-    await expect(register(["a", "b", "c"].map((c) => c.repeat(64)))).rejects.toThrow(/fingerprints/);
-    expect(database.registrarPins.get(fake.current.url)).toBeNull();
-    // With the right ones it goes on to ask for a credential, which this fake does not issue.
-    const right = await registrar.fetchPubkeys(fake.current.url);
-    await expect(register(right.map(registrarFingerprint))).rejects.toThrow(/404/);
+    const wrong = ["a", "b", "c"].map((c) => c.repeat(64));
+    await expect(register(wrong)).rejects.toThrow(/fingerprints/);
+    expect(registrar.view(fake.current.url)).toBeNull();
+    expect(fake.current.registrations).toBe(0); // the secret was not sent
+    const right = fake.current.keys.map((k) => registrarFingerprint(FakeRegistrar.raw(k)));
+    // With the right ones it asks for a credential, which this fake does not issue.
+    await expect(register(right)).rejects.toThrow(/404/);
+    await expect(register(wrong)).rejects.toThrow(/fingerprints/);
+    expect(fake.current.registrations).toBe(1);
   });
 
   it("can't revoke without two signatures", async () => {
-    fake.current.revoke("cred-1");
-    (fake.current.revocations[0].registrar_signatures as string[]).pop();
-    await expect(sync()).rejects.toThrow(/did not sign/);
+    await sync();
+    fake.current.revoke("cred-1", 1);
+    await expect(sync()).rejects.toThrow(/fewer than two/);
     await receive(message({ credential: "cred-1" }));
     expect(statuses()).toEqual([["verified", true]]);
+  });
+});
+
+describe("the log vectors shared with Python", () => {
+  const vectors = JSON.parse(
+    fs.readFileSync(path.resolve("tests/vectors/registrar_log.json"), "utf8")
+  ) as {
+    good: TransparencyLogEntry[];
+    keys: string[];
+    fingerprints: string[];
+    statuses: [string | null, string, string][];
+    refused: Record<string, TransparencyLogEntry[]>;
+  };
+  const read = (entries: TransparencyLogEntry[]) =>
+    new VerifiedLog(firstKeys(entries) ?? []).extend(entries);
+
+  it("are read the same way", () => {
+    const view = read(vectors.good);
+    expect(view.keys).toEqual(vectors.keys);
+    expect(view.keys.map(registrarFingerprint).sort()).toEqual(vectors.fingerprints);
+    for (const [credential, key, status] of vectors.statuses) {
+      expect([credential, view.statusOf(credential ?? undefined, key)]).toEqual([credential, status]);
+    }
+  });
+
+  it.each(Object.keys(vectors.refused))("refuse %s", (name) => {
+    expect(() => read(vectors.refused[name])).toThrow(LogError);
   });
 });

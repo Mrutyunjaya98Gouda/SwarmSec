@@ -10,11 +10,12 @@ import pytest
 from fastapi.testclient import TestClient
 
 from swarmsec.crypto.canonicalize import canonicalize
-from swarmsec.crypto.keys import generate_keypair, serialize_public_key, sign
+from swarmsec.crypto.keys import generate_keypair, sign
 from swarmsec.node import app as node
-from swarmsec.registrar.credential import issue_credential
+from swarmsec.node.store import NodeStore, StoredRegistrarLog
 
 from .conftest import OPERATOR
+from .registrar_helpers import FakeRegistrar, encode
 
 GREEN = "marking-definition--34098fce-860f-48ae-8e50-ebd3cc5e41da"
 
@@ -29,12 +30,9 @@ def derived_object_id(sender, payload):
 
 
 class Org:
-    def __init__(self, registrar_keys):
+    def __init__(self, registrar):
         self.key, public = generate_keypair()
-        encoded = base64.b64encode(serialize_public_key(public)).decode()
-        self.credential = issue_credential(encoded, registrar_keys[0])
-        second = sign(registrar_keys[1], canonicalize(self.credential.signable_fields()))
-        self.credential.registrar_signatures.append(base64.b64encode(second).decode())
+        self.credential = registrar.issue(encode(public))
         self.sent = 0
 
     def message(self, payload, message_id=None, timestamp="2026-10-01T00:00:00Z", version=2):
@@ -76,19 +74,10 @@ def opinion(target, **changes):
 
 @pytest.fixture
 def swarm(monkeypatch):
-    """A running node that knows eight organizations. Only the registrar's HTTP reply is replaced."""
-    keys = [generate_keypair() for _ in range(3)]
-    orgs = [Org([private for private, _ in keys]) for _ in range(8)]
-    known = {o.credential.credential_id: o.credential.model_dump(mode="json") for o in orgs}
-
-    async def lookup(_self, credential_id):
-        credential = known.get(credential_id)
-        return {"public_key": credential and credential["pseudonym_public_key"],
-                "credential": credential, "status": "active", "latest_status_update": None}
-
-    monkeypatch.setattr("swarmsec.node.verify.MessageVerifier._fetch_registrar_pubkeys",
-                        lambda self: setattr(self, "registrar_pubkeys", [public for _, public in keys]))
-    monkeypatch.setattr("swarmsec.node.verify.MessageVerifier._get_credential_from_log", lookup)
+    """A node that has read the registrar's log with eight organizations. The registrar is down."""
+    registrar = FakeRegistrar()
+    orgs = [Org(registrar) for _ in range(8)]
+    StoredRegistrarLog(NodeStore()).add(registrar.log.load())
     monkeypatch.setenv("REGISTRAR_URL", "http://127.0.0.1:9")
     return orgs
 

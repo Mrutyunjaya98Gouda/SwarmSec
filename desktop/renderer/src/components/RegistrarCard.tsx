@@ -68,7 +68,7 @@ export function RegistrarCard({
       });
       setEnrolmentSecret("");
       setNoticeMsg(
-        "Organization verified. 2-of-3 Ed25519 credential & Merkle proof verified and saved locally."
+        "Registered. The credential is in the registrar's log and signed by two of its keys."
       );
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : String(err));
@@ -174,11 +174,9 @@ export function RegistrarCard({
               <Badge variant="success">
                 <ShieldCheck className="h-3 w-3" />2-of-3 Ed25519
               </Badge>
-              {registrarRecord.merkleVerified && (
-                <Badge variant="info">
-                  <CheckCircle2 className="h-3 w-3" />Log #{registrarRecord.logEntry.index} · Merkle Verified
-                </Badge>
-              )}
+              <Badge variant="info">
+                <CheckCircle2 className="h-3 w-3" />Log entry #{registrarRecord.logEntry.index}
+              </Badge>
             </div>
           </div>
 
@@ -188,12 +186,6 @@ export function RegistrarCard({
             <div>Issued: {formatDateTime(registrarRecord.credential.issued_at)}</div>
             <div>Expires: {formatDateTime(registrarRecord.credential.expires_at)}</div>
           </div>
-
-          {registrarRecord.merkleProof && (
-            <div className="truncate text-[11px] text-muted-foreground">
-              Merkle Root: {registrarRecord.merkleProof.merkle_root}
-            </div>
-          )}
 
           <div className="text-[11px] text-muted-foreground">
             Registrar keys:
@@ -284,7 +276,7 @@ export function RegistrarCard({
 
         <Button type="submit" variant="cyber" size="sm" disabled={busy !== null}>
           <Building2 className="h-3.5 w-3.5" />
-          {busy === "register" ? "Registering & Verifying Proof..." : "Register & Verify Pseudonym"}
+          {busy === "register" ? "Registering..." : "Register & Verify Pseudonym"}
         </Button>
       </form>
 
