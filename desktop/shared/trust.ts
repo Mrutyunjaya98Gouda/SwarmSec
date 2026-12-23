@@ -71,6 +71,31 @@ export interface CorroborationSummary {
   validUntil?: string;
 }
 
+// The Python node has the same functions in node/scoring.py. Both sides must split addresses,
+// split words and order messages alike, or two members see different scores for the same reports.
+const ADDRESS = /^(?:[a-z][a-z0-9+.-]*:\/\/)?(?:[^/?#]*@)?([^/?#]*)(\/[^?#]*)?/;
+
+/** The host with a port that is not the usual one, and the path. */
+export function hostAndPath(url: string): [string, string] {
+  const [, host, path = ""] = ADDRESS.exec(url.trim().toLowerCase())!;
+  return [host.replace(/:(80|443)?$/, ""), path];
+}
+
+function words(text: string): Set<string> {
+  return new Set(text.toLowerCase().split(/[ \t\r\n]+/).filter((word) => word !== ""));
+}
+
+/** Like the Python node. Math.round would give -0 for small negative scores. */
+function roundScore(value: number): number {
+  return Math.floor(value * 100 + 0.5) / 100;
+}
+
+/** The order in which messages count. The ID decides between equal times. */
+function bySendingTime(a: { message: SignedThreatMessage }, b: { message: SignedThreatMessage }) {
+  const [x, y] = [a.message.envelope, b.message.envelope];
+  return Date.parse(x.timestamp) - Date.parse(y.timestamp) || (x.message_id < y.message_id ? -1 : 1);
+}
+
 /**
  * Matches Python `get_pattern_entropy_weight(pattern)` in `src/swarmsec/node/scoring.py`.
  */
@@ -112,23 +137,9 @@ export function getPatternEntropyWeight(pattern: string): number {
   }
 
   if (patternLower.includes("url:value")) {
-    const regex = /url:value\s*=\s*'([^']+)'/gi;
-    let match: RegExpExecArray | null;
-    while ((match = regex.exec(patternLower)) !== null) {
-      const rawUrl = match[1];
-      let urlPath = "";
-      try {
-        urlPath = new URL(rawUrl).pathname;
-      } catch {
-        const slashIdx = rawUrl.indexOf("/");
-        if (slashIdx >= 0) {
-          urlPath = rawUrl.slice(slashIdx);
-        }
-      }
-      if (urlPath && urlPath.length > 1 && urlPath !== "/") {
-        multiplier *= 1.5;
-        break;
-      }
+    const urls = [...patternLower.matchAll(/url:value\s*=\s*'([^']+)'/g)];
+    if (urls.some(([, url]) => hostAndPath(url)[1].length > 1)) {
+      multiplier *= 1.5;
     }
   }
 
@@ -146,7 +157,7 @@ export function getPatternEntropyWeight(pattern: string): number {
     multiplier *= 1.5;
   }
 
-  return Math.round(baseWeight * multiplier * 100) / 100;
+  return roundScore(baseWeight * multiplier);
 }
 
 export interface EndorsementGraph {
@@ -244,7 +255,7 @@ export function computeFeedbackGraphWeight(
   const clusterPenalty = computeClusterDensity(giverCred, targetCred, graph);
 
   const finalWeight = Math.max(0, 1 - repeatPenalty - mutualAmplification - clusterPenalty);
-  return Math.round(finalWeight * 100) / 100;
+  return roundScore(finalWeight);
 }
 
 /**
@@ -267,15 +278,6 @@ export function withoutReusedIds(records: VerifiedThreatRecord[]): VerifiedThrea
     }
   }
   return records.filter((r) => !refused.has(r));
-}
-
-function extractUrlHost(urlStr?: string): string | null {
-  if (!urlStr) return null;
-  try {
-    return new URL(urlStr).host.toLowerCase() || urlStr.trim().toLowerCase();
-  } catch {
-    return urlStr.trim().toLowerCase() || null;
-  }
 }
 
 export function computePatternCorroboration(
@@ -340,9 +342,7 @@ export function computePatternCorroboration(
     }
   }
 
-  indicatorRecords.sort(
-    (a, b) => Date.parse(a.message.envelope.timestamp) - Date.parse(b.message.envelope.timestamp)
-  );
+  indicatorRecords.sort(bySendingTime);
   const firstIndicator = indicatorRecords[0];
   const display = extractDisplayFromPattern(pattern);
   const entropyWeight = getPatternEntropyWeight(pattern);
@@ -389,9 +389,7 @@ export function computePatternCorroboration(
   const sortedObservations: {
     message: SignedThreatMessage;
     payload: StixIndicator | StixSighting;
-  }[] = [...activeIndicators, ...activeSightings].sort(
-    (a, b) => Date.parse(a.message.envelope.timestamp) - Date.parse(b.message.envelope.timestamp)
-  );
+  }[] = [...activeIndicators, ...activeSightings].sort(bySendingTime);
 
   const seenCredentials = new Set<string>();
   const seenFeeds = new Set<string>();
@@ -422,17 +420,15 @@ export function computePatternCorroboration(
     for (const ref of obs.payload.external_references ?? []) {
       if (ref.url) {
         hasReferences = true;
-        const domain = extractUrlHost(ref.url);
-        if (domain) {
-          if (seenFeeds.has(domain)) {
-            isIndependent = false;
-            flags.add("feed_overlap");
-            explanation.push(
-              `${obs.payload.type} from ${credId} shares external reference host "${domain}" (flagged feed_overlap, +0.00).`
-            );
-          } else {
-            seenFeeds.add(domain);
-          }
+        const domain = hostAndPath(ref.url)[0] || ref.url.trim().toLowerCase();
+        if (seenFeeds.has(domain)) {
+          isIndependent = false;
+          flags.add("feed_overlap");
+          explanation.push(
+            `${obs.payload.type} from ${credId} shares external reference host "${domain}" (flagged feed_overlap, +0.00).`
+          );
+        } else {
+          seenFeeds.add(domain);
         }
       }
     }
@@ -440,7 +436,7 @@ export function computePatternCorroboration(
     const desc =
       obs.payload.description || ("name" in obs.payload ? obs.payload.name ?? "" : "");
     if (desc) {
-      const tokens = new Set(desc.toLowerCase().trim().split(/\s+/).filter(Boolean));
+      const tokens = words(desc);
       if (tokens.size > 0) {
         for (const seenDesc of seenDescriptions) {
           let intersection = 0;
@@ -448,7 +444,7 @@ export function computePatternCorroboration(
             if (seenDesc.has(t)) intersection += 1;
           }
           const union = tokens.size + seenDesc.size - intersection;
-          if (union > 0 && intersection / union > 0.8) {
+          if (intersection / union > 0.8) {
             isIndependent = false;
             flags.add("semantic_overlap");
             explanation.push(
@@ -483,9 +479,7 @@ export function computePatternCorroboration(
   if (relevantOpinions.length > 0) {
     const graph = buildEndorsementGraph(allRecords);
 
-    relevantOpinions.sort(
-      (a, b) => Date.parse(a.message.envelope.timestamp) - Date.parse(b.message.envelope.timestamp)
-    );
+    relevantOpinions.sort(bySendingTime);
 
     // A report is not older than the moment we got it, and an opinion was not given
     // after we got it, whatever the sender claims. Otherwise a changed date skips vesting.
@@ -600,7 +594,7 @@ export function computePatternCorroboration(
     indicatorTypeLabel: display.indicatorTypeLabel,
     indicatorValue: display.indicatorValue,
     primaryIndicatorId: activeIndicators[0].payload.id,
-    localCorroborationScore: Math.round(score * 100) / 100,
+    localCorroborationScore: roundScore(score),
     rankingTier,
     statusText,
     independentSources,

@@ -5,7 +5,8 @@ ensemble — per AGENTS.md). Output terminology uses "local corroboration score"
 and "trust ranking" (never "confidence").
 """
 
-import urllib.parse
+import math
+import re
 from datetime import datetime
 
 from swarmsec.crypto.timeutil import parse_iso8601
@@ -15,6 +16,25 @@ from swarmsec.node.models import SwarmSecMessage
 MEDIUM_CORROBORATION_THRESHOLD = 1.0
 HIGH_CORROBORATION_THRESHOLD = 2.0
 HIGH_PRIORITY_THRESHOLD = 3.0
+
+
+# The desktop app has the same three functions in shared/trust.ts. Both sides must split addresses,
+# split words and round alike, or two members see different scores for the same reports.
+_ADDRESS = re.compile(r"(?:[a-z][a-z0-9+.-]*://)?(?:[^/?#]*@)?([^/?#]*)(/[^?#]*)?", re.ASCII)
+
+
+def host_and_path(url: str) -> tuple[str, str]:
+    """Return the host with a port that is not the usual one, and the path."""
+    host, path = _ADDRESS.match(url.strip().lower()).groups()
+    return re.sub(r":(80|443)?$", "", host), path or ""
+
+
+def _words(text: str) -> set[str]:
+    return set(re.split(r"[ \t\r\n]+", text.lower())) - {""}
+
+
+def _round(value: float) -> float:
+    return math.floor(value * 100 + 0.5) / 100
 
 
 def get_pattern_entropy_weight(pattern: str) -> float:
@@ -50,13 +70,9 @@ def get_pattern_entropy_weight(pattern: str) -> float:
         
     # Deep URI paths
     if "url:value" in pattern_lower:
-        import re
         urls = re.findall(r"url:value\s*=\s*'([^']+)'", pattern_lower)
-        for u in urls:
-            parsed = urllib.parse.urlparse(u)
-            if parsed.path and len(parsed.path) > 1 and parsed.path != "/":
-                multiplier *= 1.5
-                break
+        if any(len(host_and_path(u)[1]) > 1 for u in urls):
+            multiplier *= 1.5
                 
     # Port constraints
     if "network-traffic:dst_port" in pattern_lower or "network-traffic:src_port" in pattern_lower:
@@ -66,7 +82,12 @@ def get_pattern_entropy_weight(pattern: str) -> float:
     if "x509-certificate:hashes" in pattern_lower or "jarm" in pattern_lower:
         multiplier *= 1.5
 
-    return round(base_weight * multiplier, 2)
+    return _round(base_weight * multiplier)
+
+
+def _sent_at(message: SwarmSecMessage) -> tuple[datetime, str]:
+    """The order in which messages count. The ID decides between equal times."""
+    return parse_iso8601(message.envelope.timestamp), message.envelope.message_id
 
 
 def _no_earlier_than_seen(message: SwarmSecMessage, first_seen: dict[str, str] | None) -> datetime:
@@ -125,7 +146,7 @@ def compute_corroboration_score(
     score = 0.0
     
     # Sort messages by timestamp to process the "first" reporter first
-    sorted_messages = sorted(messages, key=lambda m: parse_iso8601(m.envelope.timestamp))
+    sorted_messages = sorted(messages, key=_sent_at)
     
     for msg in sorted_messages:
         cred_id = msg.envelope.credential_id
@@ -147,10 +168,7 @@ def compute_corroboration_score(
         for ref in getattr(msg.payload, "external_references", []):
             if ref.url:
                 has_references = True
-                domain = urllib.parse.urlparse(ref.url).netloc
-                if not domain:
-                    domain = ref.url
-                    
+                domain = host_and_path(ref.url)[0] or ref.url.strip().lower()
                 if domain in seen_feeds:
                     is_independent = False
                     flags.add("feed_overlap")
@@ -159,7 +177,7 @@ def compute_corroboration_score(
                     
         desc = getattr(msg.payload, "description", "") or getattr(msg.payload, "name", "")
         if desc:
-            desc_tokens = set(desc.lower().split())
+            desc_tokens = _words(desc)
             if desc_tokens:
                 for seen_desc in seen_descriptions:
                     intersection = len(desc_tokens & seen_desc)
@@ -193,7 +211,7 @@ def compute_corroboration_score(
             indicator_creators[m.envelope.message_id] = m.envelope.credential_id
             
         # Sort feedbacks chronologically to calculate inter-arrival velocity
-        sorted_feedbacks = sorted(feedbacks, key=lambda f: parse_iso8601(f.envelope.timestamp))
+        sorted_feedbacks = sorted(feedbacks, key=_sent_at)
         
         # Keep track of previous feedback time to detect bursts
         prev_feedback_dt = None
@@ -281,7 +299,7 @@ def compute_corroboration_score(
         
     return {
         "status": status,
-        "local_corroboration_score": round(score, 2),
+        "local_corroboration_score": _round(score),
         "independent_sources": independent_sources_count,
         "flags": sorted(list(flags))
     }

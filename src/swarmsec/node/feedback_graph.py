@@ -9,6 +9,8 @@ Terminology per AGENTS.md:
   - "Credentialed collusion resistance," not "Sybil resistance."
 """
 
+import math
+
 from swarmsec.node.models import SwarmSecMessage
 
 
@@ -143,4 +145,4 @@ def get_feedback_weight(
     total_penalty = repeat_penalty + mutual_amplification + cluster_penalty
     final_weight = max(0.0, 1.0 - total_penalty)
 
-    return round(final_weight, 2)
+    return math.floor(final_weight * 100 + 0.5) / 100  # rounds like the desktop app
