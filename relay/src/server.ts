@@ -73,6 +73,8 @@ const MAX_CLOCK_SKEW_MS = 2 * 60_000;
 const SWEEP_INTERVAL_MS = 15_000;
 /** Clients send a heartbeat every 5 s. After this silence their place may be taken over. */
 const PEER_SILENT_MS = 15_000;
+/** Hosts of version 0.3 send a ping only every 15 s. */
+const SILENT_SOCKET_MS = 45_000;
 
 export class SwarmSecRelayServer {
   private server: http.Server | https.Server | null = null;
@@ -332,14 +334,6 @@ export class SwarmSecRelayServer {
           this.sendError(ws, "INVALID_FRAME", "Socket is already bound to a room.");
           return;
         }
-        if (this.rooms.size >= this.maxRooms) {
-          this.sendError(ws, "SERVER_BUSY", "Relay room capacity reached. Try again later.");
-          return;
-        }
-        if (this.rooms.has(msg.roomId)) {
-          this.sendError(ws, "ROOM_EXISTS", "Room ID already active.");
-          return;
-        }
         if (derivePeerId(msg.hostPublicKeyB64) !== msg.hostPeerId) {
           this.sendError(ws, "UNAUTHORIZED", "Host peerId does not match Ed25519 public key.");
           return;
@@ -362,6 +356,21 @@ export class SwarmSecRelayServer {
         );
         if (!sigValid) {
           this.sendError(ws, "UNAUTHORIZED", "Invalid Ed25519 signature on room creation.");
+          return;
+        }
+
+        const existing = this.rooms.get(msg.roomId);
+        if (existing && existing.hostPublicKeyB64 !== msg.hostPublicKeyB64) {
+          this.sendError(ws, "ROOM_EXISTS", "Room ID already active.");
+          return;
+        }
+        if (existing) {
+          // The host lost its connection and is back before this server noticed.
+          this.teardownRoom(existing, "The host has reconnected");
+          this.rooms.delete(existing.roomId);
+          existing.hostWs.terminate();
+        } else if (this.rooms.size >= this.maxRooms) {
+          this.sendError(ws, "SERVER_BUSY", "Relay room capacity reached. Try again later.");
           return;
         }
 
@@ -634,10 +643,11 @@ export class SwarmSecRelayServer {
   }
 
   private sweepIdleRooms(): void {
-    for (const [ip, attempts] of this.connAttemptsByIp) {
-      if (attempts.every((ts) => Date.now() - ts >= 60_000)) this.connAttemptsByIp.delete(ip);
-    }
     const now = Date.now();
+    // A computer that lost its network can't say goodbye. Its room must not stay occupied.
+    for (const ws of this.wss?.clients ?? []) {
+      if (now - (this.socketCtx.get(ws)?.lastSeenMs ?? 0) > SILENT_SOCKET_MS) ws.terminate();
+    }
     for (const [ip, attempts] of this.connAttemptsByIp) {
       if (attempts.every((ts) => now - ts >= 60_000)) this.connAttemptsByIp.delete(ip);
     }

@@ -52,6 +52,7 @@ def _print_plain(results, far, tta) -> None:
         print(f"  {method:18s}: {count} messages" if count else f"  {method:18s}: never accepted")
 
     print("\nNote: FAR = fraction of attack scenarios incorrectly accepted.")
+    print("These are three hand-made attacks. See docs/collusion-study for simulations.")
     print("Note: TTA = number of indicator messages needed for first acceptance.")
     print("\n[ADVISORY] These numbers are produced by the local evaluation harness.")
     print("They compare scoring models, not deployment scenarios.")
@@ -125,13 +126,9 @@ def _print_rich(results, far, tta) -> None:
     # --- Honest summary ---
     console.print(
         "\n[bold yellow]Honest summary[/bold yellow]\n"
-        "  - SwarmSec's correlated-evidence down-weighting should reject the\n"
-        "    dense-cluster attack. Whether it rejects the staggered attack depends\n"
-        "    on cluster density — see scenario results above.\n"
-        "  - Quorum and PlainReputation accept any attack that reaches the threshold\n"
-        "    of distinct reporters, regardless of their clustering.\n"
-        "  - TTA should be comparable across all methods; SwarmSec does NOT add\n"
-        "    delay to legitimate reports.\n"
+        "  - These are three hand-made attacks, so the rate says little about others.\n"
+        "    With file hashes instead of addresses, SwarmSec accepts the dense cluster too.\n"
+        "    See docs/collusion-study for simulations with many communities.\n"
         "\n[italic]These results are produced by the local harness with synthetic messages.\n"
         "They compare scoring models, not live deployment scenarios.\n"
         "Human analysts make block/allow decisions — this harness produces rankings only.[/italic]"

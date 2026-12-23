@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { WebSocket } from "ws";
 import type { ConnectionState } from "@shared/events";
 import { parseInviteToken, PROTOCOL_VERSION, type SignalingMessage } from "@shared/protocol";
+import { RELAY_PROTOCOL_VERSION } from "@shared/relayProtocol";
 import { SwarmSecRelayServer } from "../../relay/src/server";
 import { IdentityKeyStore } from "../main/keyStore";
 import type { JoinerCredentialVerifier } from "@shared/registrar";
@@ -141,6 +142,32 @@ describe("LAN sessions", () => {
     expect(host.events.filter((e) => e.type === "peer_joined")).toHaveLength(1);
     expect(host.server.getPeers()).toHaveLength(2);
   });
+
+  it("lets a member come back after the invite has expired, and nobody else", async () => {
+    const host = await lanHost("host");
+    const outcome = async (name: string) => {
+      const c = await challenged(host.info.port);
+      const { inviteCode } = host.info;
+      c.ws.send(answer(keyStore(name), c.challenge, inviteCode, pinOf(inviteCode)));
+      await vi.waitFor(() => expect(c.received.length).toBeGreaterThan(1));
+      c.ws.terminate();
+      await vi.waitFor(() => expect(host.server.getPeers()).toHaveLength(1));
+      return c.received[1].type === "auth_error" ? c.received[1].code : c.received[1].type;
+    };
+    expect(await outcome("guest")).toBe("auth_ok");
+    const later = Date.now() + 31 * 60_000;
+    const clock = vi.spyOn(Date, "now").mockReturnValue(later);
+    try {
+      expect(await outcome("stranger")).toBe("EXPIRED_INVITE");
+      expect(await outcome("guest")).toBe("auth_ok");
+      host.server.revokeInvite();
+      expect(await outcome("guest")).toBe("REVOKED_INVITE");
+      host.server.rotateInvite(30);
+      expect(await outcome("guest")).toBe("INVALID_INVITE");
+    } finally {
+      clock.mockRestore();
+    }
+  });
 });
 
 describe("a relay that fails", () => {
@@ -165,7 +192,7 @@ describe("a relay that fails", () => {
     );
     const { inviteCode } = await host.start({ relayUrl: url, inviteTtlMinutes: 30 });
     cleanups.push(() => relay.stop(), () => host.stop());
-    return { relay, inviteCode };
+    return { relay, url, inviteCode };
   }
 
   it("does not retry by itself if the first attempt fails", async () => {
@@ -200,5 +227,32 @@ describe("a relay that fails", () => {
     await new Promise((resolve) => setTimeout(resolve, 100)); // a late socket error would fail the run
     expect(states.at(-1)?.[0]).toBe("disconnected");
     expect(client.isConnected()).toBe(false);
+  });
+
+  it("gives a room back to the host that opened it, and to nobody else", async () => {
+    const { url, inviteCode } = await session();
+    const roomId = /room-\w+/.exec(inviteCode)![0];
+    const open = async (name: string) => {
+      const keys = keyStore(name);
+      const { peerId, publicKeyB64 } = keys.getSummary();
+      const ws = new WebSocket(url, { ca: tls.certPem });
+      cleanups.push(async () => ws.terminate());
+      await new Promise((resolve) => ws.once("open", resolve));
+      const signed = {
+        type: "relay_create_room",
+        roomId,
+        hostPeerId: peerId,
+        hostX25519PubB64: Buffer.alloc(32, 9).toString("base64"),
+        timestamp: new Date().toISOString(),
+      };
+      const reply = new Promise<Record<string, unknown>>((resolve) =>
+        ws.once("message", (raw) => resolve(JSON.parse(raw.toString()) as Record<string, unknown>))
+      );
+      const signature = keys.signCanonical(signed);
+      ws.send(JSON.stringify({ v: RELAY_PROTOCOL_VERSION, ...signed, hostPublicKeyB64: publicKeyB64, signature }));
+      return reply;
+    };
+    expect(await open("stranger")).toMatchObject({ type: "relay_error", code: "ROOM_EXISTS" });
+    expect(await open("host")).toMatchObject({ type: "relay_room_created", roomId });
   });
 });

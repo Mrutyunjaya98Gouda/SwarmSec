@@ -14,11 +14,14 @@ import { sha256Hex } from "../shared/hash";
 import { derivePeerId } from "../shared/identity";
 import {
   HEARTBEAT_INTERVAL_MS,
+  HEARTBEAT_TIMEOUT_MS,
   joinProof,
   MAX_SIGNALING_MESSAGE_BYTES,
   isPeerToPeer,
   parseInternetInviteToken,
   PROTOCOL_VERSION,
+  reconnectDelayMs,
+  TERMINAL_JOIN_ERRORS,
   type SessionPeer,
   type SignalingMessage,
 } from "../shared/protocol";
@@ -40,22 +43,6 @@ import { verifyCanonicalSignature, type IdentityKeyStore } from "./keyStore";
 import { createLogger } from "./logger";
 
 const logger = createLogger("RelayClient");
-
-const RECONNECT_DELAYS_MS = [1_500, 3_000, 6_000, 12_000, 20_000];
-const TERMINAL_AUTH_CODES = new Set([
-  "INVALID_INVITE",
-  "EXPIRED_INVITE",
-  "REVOKED_INVITE",
-  "INVALID_SIGNATURE",
-  "HOST_KEY_PIN_MISMATCH",
-  "MISSING_CREDENTIAL",
-  "INVALID_CREDENTIAL",
-  "REVOKED_CREDENTIAL",
-  "EXPIRED_CREDENTIAL",
-  "ROOM_NOT_FOUND",
-  "HOST_OFFLINE",
-  "ROOM_FULL",
-]);
 
 export interface InternetRelayClientCallbacks {
   onSignalingMessage: (msg: SignalingMessage) => void;
@@ -108,6 +95,7 @@ export class InternetRelayClient {
   private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private reconnectAttempt = 0;
+  private lastHeardFromHostMs = 0;
 
   constructor(
     keyStore: IdentityKeyStore,
@@ -287,9 +275,7 @@ export class InternetRelayClient {
         if (settled) return;
         settled = true;
         clearTimeout(timeout);
-        if (code && TERMINAL_AUTH_CODES.has(code)) {
-          this.intentionalClose = true;
-        }
+        if (code && TERMINAL_JOIN_ERRORS.has(code)) this.intentionalClose = true;
         try {
           ws.close(1008, code ?? "AUTH_FAILED");
         } catch {
@@ -308,6 +294,7 @@ export class InternetRelayClient {
 
       const timeout = setTimeout(() => {
         fail(`Timed out connecting to internet relay room at ${relayUrl}.`);
+        ws.terminate(); // nobody answers a polite goodbye
       }, this.connectTimeoutMs);
 
       ws.once("open", () => {
@@ -333,7 +320,7 @@ export class InternetRelayClient {
         if (wire.type === "relay_error") {
           if (!settled) {
             fail(`Relay error (${wire.code}): ${wire.message}`, wire.code);
-          } else if (wire.code === "HOST_OFFLINE" || wire.code === "UNAUTHORIZED") {
+          } else if (wire.code === "UNAUTHORIZED") {
             this.intentionalClose = true;
             this.callbacks.onStateChange("disconnected", wire.message);
           }
@@ -546,6 +533,7 @@ export class InternetRelayClient {
       return;
     }
 
+    if (frame.scope === "pairwise") this.lastHeardFromHostMs = Date.now();
     const parsed = InnerEncryptedMessageSchema.safeParse(decrypted);
     if (!parsed.success) return;
     const msg = parsed.data;
@@ -614,9 +602,15 @@ export class InternetRelayClient {
   }
 
   private startHeartbeat(): void {
+    this.lastHeardFromHostMs = Date.now();
     if (this.heartbeatTimer) clearInterval(this.heartbeatTimer);
     this.heartbeatTimer = setInterval(() => {
       if (!this.isConnected()) return;
+      if (Date.now() - this.lastHeardFromHostMs > HEARTBEAT_TIMEOUT_MS) {
+        logger.warn("The host or the relay is silent");
+        this.ws?.terminate(); // the "close" event starts the reconnection
+        return;
+      }
       const identity = this.keyStore.getSummary();
       this.send({
         v: PROTOCOL_VERSION,
@@ -630,7 +624,11 @@ export class InternetRelayClient {
 
   private scheduleReconnect(): void {
     if (this.intentionalClose || !this.lastInviteCode || !this.lastRelayUrl) return;
-    const delay = RECONNECT_DELAYS_MS[Math.min(this.reconnectAttempt, RECONNECT_DELAYS_MS.length - 1)];
+    const delay = reconnectDelayMs(this.reconnectAttempt);
+    if (delay === null) {
+      this.callbacks.onStateChange("disconnected", "The session could not be reached again.");
+      return;
+    }
     this.reconnectAttempt += 1;
     this.callbacks.onStateChange(
       "reconnecting",

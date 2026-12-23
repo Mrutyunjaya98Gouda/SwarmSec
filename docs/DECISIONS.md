@@ -43,3 +43,15 @@ Before, apps asked for one credential at a time and for a list of revocations, a
 ## 10. One registrar key can be replaced at a time (23 Dec 2026)
 
 The two others sign the change. If two keys are lost or stolen at once, nobody can tell the operator from the thief. Then the community needs a new registrar, with new fingerprints for everybody.
+
+## 11. Members can come back after the invite has expired (23 Dec 2026)
+
+An invite is valid for 30 minutes by default, and sessions last longer. Without this, a member whose Wi-Fi failed for a moment could not return. The host remembers who joined with the current invite, and still asks for the secret and the signature. "Revoke" and "Rotate" keep former members out as well.
+
+## 12. A relay returns a room to the key that opened it (23 Dec 2026)
+
+If a host loses its connection, the relay may still hold the old one for a while. The host can open the same room again with a new signature. The relay also drops connections that were silent for 45 seconds. The host opens the room under the same ID so that members can return with their invite.
+
+## 13. The app trusts the certificates that the computer trusts (23 Dec 2026)
+
+Before, only the public authorities that come with Node counted, so a relay or registrar with a certificate from the organization's own authority was refused. LAN sessions are not affected: they pin the certificate in the invite.

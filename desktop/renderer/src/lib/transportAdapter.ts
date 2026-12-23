@@ -90,7 +90,7 @@ export class HybridLanTransportAdapter implements TransportAdapter {
       void this.handleSignaling(msg);
     });
     this.unsubState = this.bridge.onSessionState(({ state, detail }) => {
-      if (state === "disconnected" || state === "idle") {
+      if (state === "disconnected" || state === "idle" || state === "reconnecting") {
         this.teardownAllLinks();
       }
       this.emit({ type: "connection_state_changed", state, detail });
@@ -111,8 +111,8 @@ export class HybridLanTransportAdapter implements TransportAdapter {
   private async handleSignaling(msg: SignalingMessage): Promise<void> {
     switch (msg.type) {
       case "auth_ok": {
+        this.teardownAllLinks();
         this.hostPeerId = msg.hostPeerId;
-        this.knownPeers.clear();
         for (const peer of msg.peers) {
           this.knownPeers.set(peer.peerId, peer);
           this.emit({ type: "peer_connected", peer });
@@ -408,6 +408,8 @@ export class HybridLanTransportAdapter implements TransportAdapter {
     mode: LinkMode
   ): void {
     if (msg.type === "history_ids") {
+      // The other side may decide earlier than we do that the host has to pass on the messages.
+      if (this.knownPeers.has(peerId)) this.history.connected(peerId);
       this.history.onIds(peerId, msg).catch(logHistoryError);
       return;
     }
