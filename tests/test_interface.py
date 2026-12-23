@@ -359,10 +359,11 @@ def test_what_must_not_be_blocked_has_a_warning_and_is_not_in_the_stix_feed(clie
     monkeypatch.setattr("swarmsec.node.app._REVOKED_CREDENTIALS", {"cred-msg-revoked"})
 
     warnings = {i["pattern"]: i["warning"] for i in client.get("/feed").json()["ranked_indicators"]}
+    assert values["msg-revoked"] not in warnings
     assert "Google Public DNS" in warnings[values["msg-dns"]]
     assert "your own" in warnings[values["msg-own"]]
     assert warnings[values["msg-bad"]] is None
-    exported = [o["pattern"] for o in client.get("/feed", params={"format": "stix"}).json()["objects"]]
+    exported = [o["pattern"] for o in client.get("/feed", params={"format": "stix", "min_score": 0}).json()["objects"]]
     assert exported == [values["msg-bad"]]
 
     answer = client.get("/query", params={"pattern": values["msg-dns"]}).json()

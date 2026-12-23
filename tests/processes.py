@@ -11,7 +11,9 @@ from pathlib import Path
 
 import httpx
 
-from swarmsec.crypto.keys import generate_keypair, save_keypair, serialize_public_key
+from swarmsec.crypto.keys import generate_keypair, load_private_key, save_keypair, serialize_public_key
+
+from .registrar_helpers import read_as
 
 SRC = Path(__file__).resolve().parents[1] / "src"
 
@@ -80,6 +82,12 @@ class Network:
             "SWARMSEC_NODE_CREDENTIAL_FILE": str(directory / "credential.json"),
             **settings,
         })
+
+    def read(self, url, name, ids=None):
+        """What the node at this address gives to the node with this name."""
+        directory = self.root / name
+        credential = json.loads((directory / "credential.json").read_text())["credential_id"]
+        return read_as(load_private_key(directory / "node.key"), credential, url, ids=ids)
 
     def operator(self, name):
         token = (self.root / name / "swarmsec_node.token").read_text()

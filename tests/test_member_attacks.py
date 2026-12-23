@@ -231,7 +231,7 @@ def test_a_slow_peer_does_not_delay_revocations(swarm, monkeypatch):  # noqa: F8
 
 
 def stix(client, **params):
-    return client.get("/feed", params={"format": "stix", **params}).json()["objects"]
+    return client.get("/feed", params={"format": "stix", **params}).json().get("objects", [])
 
 
 def test_the_stix_feed_has_only_what_others_confirm(swarm):  # noqa: F811

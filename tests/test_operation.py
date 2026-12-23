@@ -13,7 +13,7 @@ from fastapi.testclient import TestClient
 from swarmsec.crypto.keys import generate_keypair
 from swarmsec.node import access
 from swarmsec.node import app as node
-from swarmsec.node.history import HistorySync
+from swarmsec.node.history import HistorySync, PeerError
 from swarmsec.node.rate_limit import RateLimiter
 from swarmsec.registrar.app import app as registrar_app
 from swarmsec.service import JsonFormatter, LimitRequestSize, configure_logging
@@ -22,7 +22,7 @@ from swarmsec.settings import ConfigurationError
 from .conftest import OPERATOR
 from .processes import Network, free_port
 from .registrar_helpers import update_status
-from .test_hostile_messages import indicator, swarm  # noqa: F401
+from .test_hostile_messages import indicator, listed_by, swarm  # noqa: F401
 from .test_registrar_failures import register
 
 # ruff: noqa: F811
@@ -160,8 +160,10 @@ def test_one_sender_can_not_fill_the_node(swarm, monkeypatch):
         assert codes == [200, 200, 200, 507]
         assert client.post("/gossip", json=other.message(indicator("[url:value = 'x']"))).status_code == 200
         monkeypatch.setattr(node, "MAX_MESSAGES", 4)
-        assert client.post("/gossip", json=other.message(indicator("[url:value = 'y']"))).status_code == 507
-        assert len(client.get("/messages/ids").json()) == 4
+        assert client.post("/gossip", json=other.message(indicator("[url:value = 'y']"))).status_code == 200
+        # The loud one had to give up its oldest report, and can't take the room back.
+        assert client.post("/gossip", json=loud.message(indicator("[url:value = 'z']"))).status_code == 507
+        assert len(listed_by(swarm[7], client)) == 4
 
 
 @pytest.mark.parametrize("value", ["0", "x", "1e9", "nan"])
@@ -325,7 +327,7 @@ def test_an_endless_answer_is_cut_off(monkeypatch):
         while True:
             yield b'"x",' * 1000
 
-    with pytest.raises(ValueError, match="too long"):
+    with pytest.raises(PeerError, match="too long"):
         sync(lambda _: httpx.Response(200, content=endless()))
 
 
@@ -391,10 +393,10 @@ def test_a_full_disk_costs_the_node_nothing_that_it_confirmed(small_disk, swarm,
         codes = [gossip(client, i) for i in range(1, 9)]
         assert 500 in codes and set(codes) <= {200, 500}
         confirmed = 1 + codes.count(200)
-        assert len(client.get("/messages/ids").json()) == confirmed
+        assert len(listed_by(swarm[7], client)) == confirmed
     (small_disk / "other-data").unlink()
     with TestClient(node.app) as client:
-        assert len(client.get("/messages/ids").json()) == confirmed
+        assert len(listed_by(swarm[7], client)) == confirmed
         assert gossip(client, 10) == 200
 
 
@@ -413,7 +415,7 @@ def test_killed_services_keep_everything_that_they_confirmed(tmp_path):
             network.processes["a"].kill()  # directly after the last answer
             network.processes["a"].wait()
         url = network.node("a", "org-a", port)
-        assert len(httpx.get(f"{url}/messages/ids").json()) == 15
+        assert len(network.read(url, "a")) == 15
 
         log = httpx.get(f"{network.registrar}/log").json()
         network.processes["registrar"].kill()
@@ -435,5 +437,6 @@ def test_a_node_keeps_the_reports_and_revocations_of_the_first_version_with_a_st
         with TestClient(node.app, headers=OPERATOR) as client:
             items = {i["pattern"]: i for i in client.get("/feed").json()["ranked_indicators"]}
             assert items["[domain-name:value = 'c2.evil.net']"]["reports_count"] == 2
-            assert items["[domain-name:value = 'c3.evil.net']"]["local_corroboration_score"] == 0
-            assert client.get("/messages/ids").json() == []  # others do not accept version 1
+            assert "[domain-name:value = 'c3.evil.net']" not in items  # only revoked members reported it
+            assert len(node._MESSAGES) > 2
+            assert node.get_message_ids() == []  # others do not accept version 1

@@ -15,7 +15,7 @@ from swarmsec.node import app as node
 from swarmsec.node.store import NodeStore, StoredRegistrarLog
 
 from .conftest import OPERATOR
-from .registrar_helpers import FakeRegistrar, encode
+from .registrar_helpers import FakeRegistrar, encode, read_as
 
 GREEN = "marking-definition--34098fce-860f-48ae-8e50-ebd3cc5e41da"
 
@@ -53,6 +53,10 @@ class Org:
         envelope["message_id"] = message_id or derived
         signature = base64.b64encode(sign(self.key, canonicalize(envelope))).decode()
         return {"envelope": envelope, "signature": signature, "payload": payload}
+
+
+def listed_by(org, client):
+    return read_as(org.key, org.credential.credential_id, client=client)
 
 
 class Orgs(list):
@@ -98,7 +102,7 @@ def test_a_mislabelled_object_cannot_stop_the_node_from_starting(swarm, changes)
         assert client.post("/gossip", json=message).status_code == 422
     with TestClient(node.app) as client:  # restart
         assert client.get("/health").status_code == 200
-        assert client.get("/messages/ids").json() == []
+        assert listed_by(swarm[7], client) == []
 
 
 def test_a_bad_stored_row_does_not_stop_the_node(swarm):
@@ -107,7 +111,7 @@ def test_a_bad_stored_row_does_not_stop_the_node(swarm):
     with sqlite3.connect("swarmsec_node_state.db") as conn:
         conn.execute("INSERT INTO messages VALUES ('bad', '2026-10-01T00:00:00Z', '{}')")
     with TestClient(node.app) as client:
-        assert len(client.get("/messages/ids").json()) == 1
+        assert len(listed_by(swarm[7], client)) == 1
 
 
 def test_an_unknown_opinion_does_not_count_as_agreement(swarm):
@@ -168,7 +172,7 @@ def test_messages_with_free_ids_are_refused_but_the_node_keeps_its_old_ones(swar
         conn.execute("INSERT INTO messages VALUES ('m-1', '2026-10-01T00:00:00Z', ?)", [json.dumps(old)])
     with TestClient(node.app) as client:
         assert score(client, "[url:value = 'x']").status_code == 200
-        assert client.get("/messages/ids").json() == []  # peers would refuse it
+        assert listed_by(swarm[7], client) == []  # peers would refuse it
 
 
 def test_a_timestamp_outside_the_calendar_is_refused(swarm):
