@@ -34,10 +34,16 @@ Each test fails without the protection. Names of Python tests begin with `test_`
 | Member | Forge, change or repeat a report | Refused | `inbox`: "are stored only if they are genuine", `test_reject_bad_signature`, `test_reject_replayed_message_id` |
 | Member | Collect the endorsements of another report | Impossible, because IDs come from the content | `messages`: "refuses the ID of somebody else's report", `test_endorsements_cannot_be_moved_to_another_pattern` |
 | Member | Count twice, or skip the waiting time with a false date | Does not work | `hostilePeers`: "does not let one key pose as several peers", `test_changed_dates_do_not_skip_vesting` |
-| Member | Fill the store, or freeze the window | Limits for each sender and in all | `database`: "refuses what is too old, and more than it can hold", `test_one_sender_can_not_fill_the_node`, [benchmark](BENCHMARKS.md) |
+| Member | Fill the store, or freeze the window or the node | Limits for each sender. A full store drops the oldest reports of the loudest senders, not the new ones of quiet members | `inbox`: "of a few loud members make room for a quiet one", `test_a_few_loud_members_can_not_keep_the_others_out`, `test_one_organization_can_not_fill_the_node_by_registering_again_and_again`, `test_changes_during_the_ranking_are_in_the_next_one`, [benchmark](BENCHMARKS.md) |
+| Two members | Reach "high corroboration" with an elaborate pattern | Not possible: the values in a pattern do not count, and its weight is limited | `test_two_members_never_reach_high_corroboration`, `trust` |
+| Member | Turn the reports of others into copies, by naming their sources first | The report with the fewest sources counts first | `test_one_member_can_not_make_independent_reports_count_as_copies` |
+| Member | Make other programs refuse the STIX feed | Only valid objects get in, and only what others confirm | `test_one_member_can_not_break_the_stix_feed`, `test_the_stix_feed_has_only_what_others_confirm` |
 | Member | Crash a parser | Refused without an exception | `parsers`, `test_fuzz.py`: random input |
 | Member | Control the terminal, or add fields to a copied event, with the text of a report | Replaced or escaped | `test_a_pattern_can_not_change_what_the_terminal_shows`, `ui`: "copies one CEF event" |
 | Member | Get you to block something important | Warning for reserved, well-known DNS and your own addresses | `knownAddresses`, `test_known_addresses.py` |
+| Revoked member | Stay in a running session and go on reading | Removed when the app reads the registrar's log, if the host requires a credential | `lanSessions`: "removes a member whose credential is revoked during the session", `hostileRelay`: "is removed when its credential is revoked" |
+| Outsider who can reach a node | Read its reports | Refused. Only members with a signed request can, for five minutes with a copied one | `test_only_members_can_read_the_reports_of_a_node` |
+| Peer of a node | Stop it with a slow or broken answer, or hide reports by listing them only | One minute for each peer, and the others are asked too | `test_a_slow_peer_does_not_delay_revocations`, `test_no_answer_of_a_peer_keeps_the_node_from_starting`, `test_a_peer_that_lists_and_does_not_send_can_not_hide_reports_that_others_have` |
 | Revoked member | Still count | Everything from it leaves the ranking within about a minute | `inbox`: "excludes everything from a revoked sender", `test_nodes_share_corroborate_restart_and_revoke` |
 | Registrar, or who controls its server | Take back a revocation, or rewrite the log | Refused by everybody who has read it before | `inbox`: "is not believed when its log is", `test_a_registrar_can_not_change_what_a_follower_has_read` |
 | Thief of one registrar key | Issue or revoke credentials | Refused, two signatures are needed | `test_one_key_can_not_write_to_the_log` |
@@ -45,10 +51,11 @@ Each test fails without the protection. Names of Python tests begin with `test_`
 
 ## Not protected
 
-- **Members who lie together.** Three of them bring a false file hash to "high corroboration". The rule sees credentials, not friendships. Two defences were [tested and rejected](collusion-study/README.md). "Credentialed collusion resistance" only means that every voice costs a credential.
+- **Members who lie together.** Three of them bring a false file hash to "high corroboration". Two reach "medium" with a file hash. In the same way they can disagree with a genuine report: each of them cancels about one confirmation, so three reports with one opponent are only "medium". The rule sees credentials, not friendships. Two defences were [tested and rejected](collusion-study/README.md). "Credentialed collusion resistance" only means that every voice costs a credential.
 - **Sessions without a registrar.** Whoever has the invite can join with many keys and is counted as many members. For anything but a trial, use a registrar and switch on "Require a credential".
 - **A hostile host** sees all reports of its session, can drop messages and can end the session. Several hosts, or the next session, make up for it.
 - **A hostile relay** can drop messages and end sessions. Together with a member it can also forge messages about the session, such as "the host has left", but no reports.
+- **A report that copies on purpose.** If a member sends the same text or the only source of an honest report, one of the two does not count. In 40,000 random cases with at most one source in each honest report, a hostile report lowered the count in 28, each time by one.
 - **Withheld reports.** A member can keep what nobody else has. Nobody can detect that.
 - **A registrar that shows two different logs** to two groups. `swarmsec log-verify --copy` on two machines reveals it, but the apps don't compare by themselves.
 - **Two stolen registrar keys** can do everything that a registrar can.

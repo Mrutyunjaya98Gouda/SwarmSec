@@ -31,7 +31,7 @@ The app keeps everything in `swarmsec-data` in its data folder: `~/.config/swarm
 | `REGISTRAR_URL` | `https://registrar:8000` | Must be `https`, except on this machine |
 | `SWARMSEC_REGISTRAR_FINGERPRINTS` | None | The three key fingerprints from the registrar's log, separated by commas. Without them, the node trusts the keys that it sees first |
 | `PEERS` | None | Addresses of other nodes, separated by commas |
-| `SWARMSEC_NODE_KEY_FILE`, `SWARMSEC_NODE_CREDENTIAL_FILE` | None | The identity, from `swarmsec keygen` and `swarmsec register`. Without it, the node only receives |
+| `SWARMSEC_NODE_KEY_FILE`, `SWARMSEC_NODE_CREDENTIAL_FILE` | None | The identity, from `swarmsec keygen` and `swarmsec register`. Without it, the node only receives what others send, and can't fetch what it missed |
 | `SWARMSEC_NODE_TOKEN` | Random | Token for everything that only the operator may do |
 | `SWARMSEC_NODE_TOKEN_FILE` | `swarmsec_node.token` | Where the random token is kept. Only its owner can read it |
 | `SWARMSEC_NODE_STATE_DB` | `swarmsec_node_state.db` | Reports, revocations and the copy of the registrar's log. Each node needs its own |
@@ -41,7 +41,7 @@ The app keeps everything in `swarmsec-data` in its data folder: `~/.config/swarm
 | `SWARMSEC_ACCEPT_PEER_ANNOUNCEMENTS` | Off | `1` lets other nodes add themselves as peers |
 | `ANNOUNCE_URL` | None | Own address, sent to the peers at the start |
 
-`GET /health` answers 200, or 503 with a list of problems. `GET /feed` gives the ranking, `GET /feed?format=stix` a STIX 2.1 bundle for other programs. Webhooks (`POST /webhooks`) hear of reports with a score from 3.0, and have to be registered again after each start.
+`GET /health` answers 200, or 503 with a list of problems. `GET /feed` gives the ranking, `GET /feed?format=stix` a STIX 2.1 bundle for other programs. The bundle has the indicators with a score from 1.0, or from `min_score` (`&min_score=0` for all), without those that have a warning or are not valid STIX. Webhooks (`POST /webhooks`) hear of reports with a score from 3.0, and have to be registered again after each start.
 
 ## Registrar
 

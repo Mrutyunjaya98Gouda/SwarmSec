@@ -42,11 +42,13 @@ Trust ranking is computed locally by each node using one published, deterministi
 **Formula Definition:**
 1. Base score for a newly seen indicator from a single source = `0.0` (`UNCONFIRMED — single source, awaiting corroboration`).
 2. For each additional report of the exact same STIX pattern from a *distinct, non-revoked credential*:
-   - **Feed overlap check:** If the report shares an `external_references[].url` domain with a prior report, it is flagged `feed_overlap` (`weight = 0.0`).
-   - **Semantic overlap check:** If report `name`/`description` tokens exceed 0.8 Jaccard similarity with an earlier report, it is flagged `semantic_overlap` (`weight = 0.0`). So a program must never fill in `name` by itself: the app did until 0.4, and independent reports counted as copies.
+   - **Feed overlap check:** Of each credential only the earliest report counts. The reports that name the fewest sources are counted first, then the earliest, so that one member can't name everybody's sources and turn their reports into copies. If the report shares an `external_references[].url` domain with a counted report, it is flagged `feed_overlap` (`weight = 0.0`).
+   - **Semantic overlap check:** If report `name`/`description` tokens exceed 0.8 Jaccard similarity with a counted report, it is flagged `semantic_overlap` (`weight = 0.0`). So a program must never fill in `name` by itself: the app did until 0.4, and independent reports counted as copies.
    - **Entropy & specificity weight (`get_pattern_entropy_weight`):**
      - Registry key / mutex: base `1.2`; SHA-256 / MD5 file hashes: base `1.0`; URLs: `0.8`; domain names: `0.7`; IPv4/IPv6 addresses: `0.5`.
      - Specificity multipliers: composite `AND` (`1.2x`), deep URL path (`1.5x`), port constraint (`1.2x`), X.509 hash / JARM (`1.5x`).
+     - Only the structure counts, not the values between quotes. If the pattern has an `OR`, the lowest base decides and nothing multiplies it, because one alternative is enough for a match. The weight is at most `1.4`, so two reports never reach `2.0` and three never `3.0`.
+     - Only reports with exactly the same pattern text confirm each other. `[url:value='x']` and `[url:value = 'x']` are two indicators.
 3. **Canonical thresholds:**
    - `MEDIUM_CORROBORATION_THRESHOLD = 1.0` (`CONFIRMED — medium corroboration`)
    - `HIGH_CORROBORATION_THRESHOLD = 2.0` (`CONFIRMED — high corroboration`)
@@ -101,7 +103,7 @@ The dense cluster scenario (4+ pseudonyms densely cross-endorsing each other's i
 
 ### Colluding Members Are Not Stopped
 
-If enough members agree to report the same false indicator, it reaches the highest ranking. With file hashes, three are enough for "high corroboration" and four for an alert. The rule only sees credentials, and these look like independent organizations. We tested two defences in simulations, and neither was good enough: see [docs/collusion-study](docs/collusion-study/README.md) for the method and all results.
+If enough members agree to report the same false indicator, it reaches the highest ranking. With file hashes, three are enough for "high corroboration" and four for an alert. In the other direction, each member who disagrees takes away about as much as one report adds. The rule only sees credentials, and these look like independent organizations. We tested two defences in simulations, and neither was good enough: see [docs/collusion-study](docs/collusion-study/README.md) for the method and all results.
 
 ### False-Positive Assessment
 

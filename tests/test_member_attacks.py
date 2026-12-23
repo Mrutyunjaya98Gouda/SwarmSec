@@ -13,10 +13,11 @@ import pytest
 from fastapi.testclient import TestClient
 
 from swarmsec.crypto.keys import save_keypair
+from swarmsec.evaluation.baselines import QuorumScorer
 from swarmsec.node import app as node
 from swarmsec.node.access import sign_request
 from swarmsec.node.history import HistorySync
-from swarmsec.node.scoring import HIGH_CORROBORATION_THRESHOLD
+from swarmsec.node.scoring import HIGH_CORROBORATION_THRESHOLD, compute_corroboration_score
 
 from .conftest import OPERATOR
 from .registrar_helpers import FakeRegistrar, update_status
@@ -71,6 +72,16 @@ def test_one_member_can_not_make_independent_reports_count_as_copies(swarm, orde
     with TestClient(node.app) as client:
         send(client, *([hostile, *honest] if order == "before" else [*honest, hostile]))
         assert score(client, pattern).json()["local_corroboration_score"] == 3.0
+
+
+def test_ten_members_who_copy_one_source_count_once(swarm):  # noqa: F811
+    """docs/COMPARISON.md names this as the difference to a rule that only counts who reports."""
+    pattern = "[url:value = 'http://attacker.net/a']"
+    copy = indicator(pattern, external_references=refs("feed.net"))
+    reports = [node.SwarmSecMessage(**Org(swarm.registrar).message(copy)) for _ in range(10)]
+    assert QuorumScorer(quorum=3).score(reports)["accepted"]
+    result = compute_corroboration_score(reports)
+    assert (result["independent_sources"], result["local_corroboration_score"]) == (1, 0)
 
 
 def test_the_endorsements_of_a_revoked_member_have_no_effect_at_all(swarm):  # noqa: F811
