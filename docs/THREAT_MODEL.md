@@ -1,52 +1,62 @@
-# SwarmSec Desktop LAN Pilot — Threat Model & Security Boundaries
+# Threat model
 
-> [!IMPORTANT]
-> **Scope Notice:** SwarmSec Desktop is designed for a **controlled shared-LAN environment**. It uses encrypted `wss://` TLS 1.3 (with invite-pinned self-signed certificates) and DTLS WebRTC data channels on the local network, is **not** an anonymous mixnet, is **not** internet-ready without dedicated CA-signed `wss://` + STUN/TURN infrastructure, and is currently **verified locally on Linux (awaiting physical multi-laptop Wi-Fi sign-off in [docs/TWO_LAPTOP_LAN_TEST.md](TWO_LAPTOP_LAN_TEST.md))**.
+SwarmSec is for a small community of organizations that know each other to some degree. Each one runs its own app or node. This page says who is trusted with what, which attacks were tested, and what is not protected. There has been no independent security review.
 
----
+## Parts and trust
 
-## 1. Assets Protected
-
-| Asset | Storage / Location | Protection |
+| Part | Is trusted with | Is not trusted with |
 |---|---|---|
-| **Local Ed25519 Private Key** | Electron `userData/swarmsec-data/swarmsec-identity.json` | **Fail-closed default:** requires OS keychain encryption via Electron `safeStorage` (`DPAPI` / `Keychain` / `GNOME Keyring` / `KWallet`). If unavailable, startup fails closed without writing key material. Unencrypted key storage (`storageMode: "insecure-test-plaintext"`, POSIX `0o600` access control — *not* encryption) requires an explicit `--insecure-test-keystore` CLI opt-in and renders a persistent red warning banner in the UI. Private keys never cross IPC. |
-| **Session Invite Token** | In-memory on Host Main Process only | Wire format `SWARM-XXXX-XXXX-XXXX-XXXX.<pin>`: 128-bit random secret + 43-char base64url SHA-256 pin of the Host's ephemeral X.509v3 TLS cert. Time-bounded TTL, one-click rotate/revoke, constant-time comparison, and redacted from structured logs (`desktop/shared/redaction.ts`). |
-| **Threat-Intelligence Objects** | `userData/swarmsec-data/swarmsec.sqlite` | Constrained STIX 2.1 profile (`Indicator`, `Sighting`, `Opinion`, `Observed-Data-lite`, `Identity`, `Marking-Definition`) restricted to official `TLP:CLEAR` and `TLP:GREEN` marking UUIDs (`TLP:AMBER` and `TLP:RED` rejected). Separated strictly from the SwarmSec transport envelope, RFC 8785 canonicalized, and Ed25519-signed. |
-| **Local Pseudonymity** | Renderer UI & Main Process logs | Mesh UI renders only `peer-<32-hex>` pseudonyms derived from SPKI public keys; personal names, hostnames, and IP addresses are omitted from peer cards and the graph. |
+| Your own computer and its keyring | Everything: the key, the reports, the ranking | |
+| Host of a session | Who may join, and that messages arrive. It sees all reports in the session | Changing or inventing reports of others |
+| Relay | That messages arrive. It sees IP addresses, room and peer IDs, times and sizes | Reports, invites and keys, which it can't read |
+| Registrar | Which organization gets a credential, and which is revoked | Changing its past statements, and reading reports |
+| Members | Nothing. Their reports count as statements of one member each | |
 
----
+What must be protected: the private key of each member, the invite, the origin of each report, the ranking, and the availability of the app.
 
-## 2. Trust Boundaries
+- **Key:** encrypted by the keyring of the computer. Without a keyring the app does not start, except in a test mode with a red banner. The window never sees the key.
+- **Window:** runs in Chromium's sandbox without Node, with a policy that forbids foreign code and connections. It talks to the main process over a few checked calls.
+- **Connections:** TLS 1.3 with the fingerprint of the host's certificate in the invite (LAN), DTLS (direct), or X25519, HKDF and AES-256-GCM between the apps (relay). A node checks certificates and refuses plain HTTP except on its own machine.
 
-1. **Renderer ↔ Main Process (IPC Boundary)**
-   - Renderer runs with `contextIsolation: true`, `sandbox: true`, `nodeIntegration: false`, `webSecurity: true`, and strict `Content-Security-Policy` (`default-src 'self'`).
-   - External navigation (`will-navigate`) and popup windows (`setWindowOpenHandler`) are blocked; OS device permissions (camera/mic/geolocation) are denied.
-   - Only narrow, Zod-validated IPC channels exist via `desktop/main/preload.ts`. Private keys and sockets stay in the Main Process.
-2. **Host Laptop ↔ LAN Peers (`wss://` TLS 1.3 + Certificate Pinning Boundary)**
-   - Host binds `0.0.0.0:<port>` over HTTPS/TLS using a fresh per-session ephemeral P-256 X.509v3 certificate (`desktop/main/tlsCert.ts`).
-   - Plaintext `ws://` URLs are rejected (`normalizeHostWssUrl` in `desktop/main/lanClient.ts`).
-   - Joiners verify the peer certificate's SHA-256 fingerprint against the invite-embedded pin in constant time **before** transmitting `auth_response` or the invite secret (`TLS_PIN_MISMATCH` terminates the handshake immediately on mismatch).
-   - After TLS pinning succeeds, joiners prove key possession by signing a 24-byte random host nonce with Ed25519.
-   - All signaling & relay frames are capped at **64 KiB**, schema-validated with Zod, and rate-limited at **5 failed join attempts per IP per 60 seconds**.
-3. **Peer ↔ Peer Direct WebRTC DataChannel Boundary**
-   - Direct `RTCDataChannel` connections use WebRTC's mandatory **DTLS/SCTP transport encryption** over LAN host ICE candidates (`iceServers: []`, mDNS local-IP hiding disabled for LAN candidate visibility).
-   - Both direct and relayed CTI messages undergo independent Main-Process verification (`payload_hash`, `derivePeerId(sender_public_key_b64) === credential_id`, STIX schema, Ed25519 signature over RFC 8785 canonical envelope) before storage or scoring.
+## Attacks and their tests
 
----
+Each test fails without the protection. Names of Python tests begin with `test_` and are in `tests/`, the others in `desktop/tests/`.
 
-## 3. Attacker Assumptions, Caps & Known Limitations
+| Attacker | Tries to | Result | Test |
+|---|---|---|---|
+| Someone in the network | Answer in place of the host | Refused before the invite is sent | `tlsAndNetworkErrors`: "blocks LAN MITM", `internetRelay`: "aborts with HOST_KEY_PIN_MISMATCH" |
+| Someone without the invite | Join, or guess the invite | Refused. Five attempts per minute from one address | `lanSessions`: "refuses a guest that does not follow the protocol" |
+| Someone with an old invite | Come back after "Revoke", or throw a member out | Refused | `hostileSessions`: "lets a member come back after the invite has expired, and nobody else", `signalingServer`, `webrtcAndRelay` |
+| Relay | Read reports or the invite | It sees only encrypted frames | `internetRelay`: "without ever exposing", and the network test in CI |
+| Relay or host | Swap a key in the greeting, or send an old group key | Refused | `hostileRelay`: "never gets the invite secret if anything in its greeting is wrong", "can not give a wrong group key" |
+| Host | Join another session with a guest's answer | Refused, because the answer names the connection | `hostileSessions`: "does not let a hostile host join elsewhere" |
+| Member | End the session for others, or speak for them | Ignored | `hostileRelay`: "can not speak for the host", `lanSessions`: "passes on what members say in their own name" |
+| Member | Forge, change or repeat a report | Refused | `inbox`: "are stored only if they are genuine", `test_reject_bad_signature`, `test_reject_replayed_message_id` |
+| Member | Collect the endorsements of another report | Impossible, because IDs come from the content | `messages`: "refuses the ID of somebody else's report", `test_endorsements_cannot_be_moved_to_another_pattern` |
+| Member | Count twice, or skip the waiting time with a false date | Does not work | `hostilePeers`: "does not let one key pose as several peers", `test_changed_dates_do_not_skip_vesting` |
+| Member | Fill the store, or freeze the window | Limits for each sender and in all | `database`: "refuses what is too old, and more than it can hold", `test_one_sender_can_not_fill_the_node`, [benchmark](BENCHMARKS.md) |
+| Member | Crash a parser | Refused without an exception | `parsers`, `test_fuzz.py`: random input |
+| Member | Control the terminal, or add fields to a copied event, with the text of a report | Replaced or escaped | `test_a_pattern_can_not_change_what_the_terminal_shows`, `ui`: "copies one CEF event" |
+| Member | Get you to block something important | Warning for reserved, well-known DNS and your own addresses | `knownAddresses`, `test_known_addresses.py` |
+| Revoked member | Still count | Everything from it leaves the ranking within about a minute | `inbox`: "excludes everything from a revoked sender", `test_nodes_share_corroborate_restart_and_revoke` |
+| Registrar, or who controls its server | Take back a revocation, or rewrite the log | Refused by everybody who has read it before | `inbox`: "is not believed when its log is", `test_a_registrar_can_not_change_what_a_follower_has_read` |
+| Thief of one registrar key | Issue or revoke credentials | Refused, two signatures are needed | `test_one_key_can_not_write_to_the_log` |
+| Website in the operator's browser | Use the node | Refused: token, and no permission for other origins | `test_other_websites_get_no_permission`, `test_operator_endpoints_refuse_missing_and_wrong_tokens` |
 
-| Threat / Gap | Current Mitigation | Known Remaining Limitation |
-|---|---|---|
-| **Passive / Active LAN Eavesdropper** | Host signaling & fallback relay run exclusively over **TLS 1.3 (`wss://`)** with invite-pinned X.509 SHA-256 fingerprints (`ws://` disabled); direct WebRTC channels use DTLS. | In `RELAYED` mode, the Host terminates `wss://` TLS and therefore sees relayed TLP `CLEAR`/`GREEN` traffic while forwarding between peers. Direct WebRTC channels remain peer-to-peer encrypted. |
-| **Network-Level De-Anonymization** | Mesh UI hides IPs and hostnames behind `peer-*` IDs. | Pseudonymity is **not** anonymity: the Host and local switch/AP observe IP addresses at the TCP/UDP layer. |
-| **Invite Leakage / Credentialed Collusion** | TTL-bounded invite tokens, instant revoke/rotate, rate limiting, and correlated-evidence down-weighting (`desktop/shared/trust.ts` aligned to `src/swarmsec/node/scoring.py`). | Anyone with a valid invite token can join with fresh keypairs (**credentialed collusion resistance** raises cost, not an absolute Sybil proof). |
-| **Endorsement Theft** | Every receiver derives the IDs of messages and reports from their content and sender, and refuses others. One ID can't stand for two reports, on any peer. Peer keys must have one exact encoding, and peer IDs hold 128 bits of the key's hash, so one key is one peer. | The app and the node do not check that a report is true. |
-| **Hostile Host** | A joiner signs the certificate or room that it is connected to, so a host can't use the answer to join another session as its guest. | A host sees and can drop everything in its own session. It can't change signed reports. |
-| **Revoked Sender** | The app and the node read the registrar's signed log every minute and drop everything from a revoked sender from the ranking, including earlier reports and those it sends without its credential. They keep a copy, so a registrar that loses or hides a revocation is no longer believed. | A sender can be revoked only by the registrar. In sessions that do not require credentials, it can come back with a new key. |
-| **Swapped or Dishonest Registrar** | Readers remember the keys of a registrar and accept new ones only one at a time, signed by two old ones. The user can enter the fingerprints before registering. A log that was shortened or rewritten is refused. While the registrar can't be reached, senders without a known credential are shown as unchecked, and don't count where credentials are required. | Without the fingerprints, the first contact relies on HTTPS alone. Whoever holds two of the three keys can issue any credential, and could show different logs to different readers. `swarmsec log-verify --copy` on two machines reveals that. |
-| **Withheld or Flooded History** | Peers compare their message IDs when they connect and send what the other one misses. A peer never gets the same message twice in a session. The app keeps at most 2,000 messages from one sender and 20,000 in all. | A peer can hold back messages that nobody else has. Many keys together can fill the store in a session that does not require credentials. |
-| **Relay Room Disruption** | The relay does not let a newcomer replace a member who is still active, so an old invite is not enough to throw someone out. | Anyone who knows the room ID can take a member's place for a moment while that member is reconnecting, but can't read or send anything. |
-| **Scaling Limits (Host-Inclusive)** | Direct WebRTC full mesh is capped at **8 total participants including the host** (1 host + up to 7 peers; max 28 pairwise channels); sessions of **9–32 total participants including the host** (or UDP-blocked peers) use encrypted Host `wss://` Relay (`MAX_SESSION_PEERS = 32`). | Sessions larger than 32 total participants require a dedicated federated pubsub/SFU broker. |
-| **Compromised Endpoint / Disabled OS Keyring** | Fail-closed by default when Electron `safeStorage` is unavailable; `--insecure-test-keystore` requires explicit opt-in and renders a persistent red banner. | A compromised OS account can access unlocked keychain secrets or in-memory keys; `--insecure-test-keystore` stores the Ed25519 key in plaintext protected only by file permissions (`0o600`). |
-| **Physical Wi-Fi & Cross-Platform Installers** | Automated localhost multi-process `wss://`, TLS MITM pin-mismatch, paired WebRTC/relay, checks pass. CI installs the Linux, Windows and macOS packages and exchanges a report between two copies of each. | The packages are not signed. Physical Wi-Fi routing and firewalls remain **unverified** until tested on two laptops. |
+## Not protected
+
+- **Members who lie together.** Three of them bring a false file hash to "high corroboration". The rule sees credentials, not friendships. Two defences were [tested and rejected](collusion-study/README.md). "Credentialed collusion resistance" only means that every voice costs a credential.
+- **Sessions without a registrar.** Whoever has the invite can join with many keys and is counted as many members. For anything but a trial, use a registrar and switch on "Require a credential".
+- **A hostile host** sees all reports of its session, can drop messages and can end the session. Several hosts, or the next session, make up for it.
+- **A hostile relay** can drop messages and end sessions. Together with a member it can also forge messages about the session, such as "the host has left", but no reports.
+- **Withheld reports.** A member can keep what nobody else has. Nobody can detect that.
+- **A registrar that shows two different logs** to two groups. `swarmsec log-verify --copy` on two machines reveals it, but the apps don't compare by themselves.
+- **Two stolen registrar keys** can do everything that a registrar can.
+- **The first contact with a registrar** relies on HTTPS, unless you enter its three fingerprints.
+- **Anonymity.** Host, relay and network see IP addresses. The registrar knows who has which key. All reports of one key belong together.
+- **A computer that is taken over.** Whoever controls your account can use the keyring too.
+- **The packages.** They are not signed. From the first release on, checksums and provenance show that a file was built from this repository.
+
+## Not tested
+
+Two real laptops in a real Wi-Fi with their firewalls ([how to](TWO_LAPTOP_LAN_TEST.md)), a relay behind the proxy of a hosting company, a real power cut, and Windows and macOS beyond one exchange between two copies of the app in CI.

@@ -53,6 +53,44 @@ interface ThreatIntelConsoleProps {
   onPublishOpinion: (input: CreateOpinionInput) => Promise<void>;
 }
 
+const MAX_LISTED_REPORTS = 20;
+
+/** What the reporters of one indicator wrote. It is text of other people: never a link. */
+function ReportList({ messages, pattern }: Readonly<{ messages: StoredThreatRecord[]; pattern: string }>) {
+  const reports = messages.flatMap(({ message, counts }) =>
+    message.payload.type === "indicator" && message.payload.pattern === pattern
+      ? [{ sender: message.envelope.credential_id, counts, ...message.payload }]
+      : []
+  );
+  reports.sort((a, b) => b.created.localeCompare(a.created));
+  return (
+    <ul aria-label="Reports" className="space-y-1 text-[11px]">
+      {reports.slice(0, MAX_LISTED_REPORTS).map((report) => (
+        <li key={report.id} className="break-words rounded bg-card/80 px-2.5 py-1.5">
+          <div className="text-muted-foreground">
+            {[
+              shortPeerId(report.sender),
+              formatDateTime(report.created),
+              ...(report.indicator_types ?? []),
+              ...(report.labels ?? []),
+              ...(report.counts ? [] : ["does not count"]),
+            ].join(" · ")}
+          </div>
+          {(report.description || report.name) && <div>{report.description || report.name}</div>}
+          {report.external_references.length > 0 && (
+            <div>
+              Reference: {report.external_references.map((r) => r.url ?? r.source_name).join(", ")}
+            </div>
+          )}
+        </li>
+      ))}
+      {reports.length > MAX_LISTED_REPORTS && (
+        <li>and {reports.length - MAX_LISTED_REPORTS} older reports</li>
+      )}
+    </ul>
+  );
+}
+
 export function ThreatIntelConsole({
   storedMessages,
   thresholds,
@@ -522,6 +560,7 @@ export function ThreatIntelConsole({
 
                     {isExpanded && (
                       <div className="mt-3 space-y-3 border-t border-border/60 pt-3 font-mono text-xs">
+                        <ReportList messages={storedMessages} pattern={item.pattern} />
                         <div>
                           <div className="mb-1.5 text-[10px] uppercase tracking-wider text-muted-foreground">
                             Deterministic Trust Ranking Breakdown (STIX 2.1)

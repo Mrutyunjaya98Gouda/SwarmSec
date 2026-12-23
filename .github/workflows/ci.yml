@@ -39,6 +39,21 @@ jobs:
       - run: npm run test:electron
       - run: npm run build
 
+  quick-start:
+    name: Quick start of the README
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+      # Electron's sandbox needs this on Ubuntu, unless its helper belongs to root.
+      - run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - run: python3 scripts/quick_start.py
+
   packages:
     name: Package for ${{ matrix.name }}
     strategy:
@@ -127,6 +142,28 @@ jobs:
         run: |
           python -m swarmsec.evaluation.study --output docs/collusion-study
           git diff --exit-code docs/collusion-study
+
+      # The way a user installs it, outside of the folder with the source.
+      - name: Build the wheel and start it from a clean environment
+        if: matrix.python == '3.13'
+        run: |
+          pip wheel --no-deps -w dist .
+          python -m venv /tmp/clean
+          /tmp/clean/bin/pip install --only-binary :all: --require-hashes -r requirements.txt
+          /tmp/clean/bin/pip install --no-deps dist/*.whl
+          cd /tmp
+          /tmp/clean/bin/swarmsec --help
+          SWARMSEC_REGISTRAR_KEY_DIR=/tmp/registrar /tmp/clean/bin/uvicorn swarmsec.registrar.app:app --port 8000 &
+          REGISTRAR_URL=http://127.0.0.1:8000 /tmp/clean/bin/uvicorn swarmsec.node.app:app --port 8001 &
+          for port in 8000 8001; do
+            curl --fail --silent --show-error --retry 20 --retry-delay 1 --retry-all-errors "http://127.0.0.1:$port/health"
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: matrix.python == '3.13'
+        with:
+          name: python
+          path: dist/*.whl
+          retention-days: 7
 
   dependencies:
     name: Known vulnerabilities

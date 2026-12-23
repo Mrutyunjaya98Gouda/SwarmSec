@@ -55,3 +55,23 @@ If a host loses its connection, the relay may still hold the old one for a while
 ## 13. The app trusts the certificates that the computer trusts (23 Dec 2026)
 
 Before, only the public authorities that come with Node counted, so a relay or registrar with a certificate from the organization's own authority was refused. LAN sessions are not affected: they pin the certificate in the invite.
+
+## 14. A node lists what it has, and others fetch what they miss (23 Dec 2026)
+
+Until 0.3 a node asked its peers for everything, once at the start. A report that was over the rate limit, or that came while a peer was away, was lost until the next start. Now nodes compare IDs every minute. `GET /messages` is gone, so all nodes have to update together.
+
+## 15. A node hides nothing behind a second score (23 Dec 2026)
+
+`GET /analytics/peers` had a `reputation_score` that fell for reasons nobody could see. The project has one published formula, so this number was removed and not explained.
+
+## 16. Only the host speaks for the session (23 Dec 2026)
+
+In sessions over a relay all members share a key, so the encryption alone does not show who wrote a message. The app now accepts what concerns the session, such as its end or a new key, only from the host's connection. The relay tells who that is. A member and the operator of the relay together could still forge such a message. Preventing that needs a signature for each message, which is on the list of improvements. Reports have their own signatures and can't be forged this way.
+
+## 17. Known addresses get a warning, not another score (23 Dec 2026)
+
+Blocking a public DNS server or your own shop hurts, whoever reports it, and colluders would choose such a target. [MISP](https://circl.lu/doc/misp/warninglists/) and [OpenCTI](https://filigran.io/prevent-false-positive-with-exclusion-lists/) have lists for this. MISP can show a warning and leave such values out of exports, OpenCTI refuses them. We show a warning and keep the score, because two members must see the same score, and their own addresses differ. Only the STIX feed leaves them out, because a program would not read the warning. The list is short on purpose: reserved networks and four well-known DNS services, each of which can be checked in public documents. It has no list of popular websites, because attackers use those too.
+
+## 18. No package registry, no automatic update (23 Dec 2026)
+
+The packages are not signed yet. An app that updates itself from an unsigned source would trust whoever controls that source.

@@ -112,7 +112,10 @@ describe("SwarmSec Desktop UI components", () => {
       pattern: "[url:value = 'http://8.8.8.8/?a=1\\\\ cs1=x']",
       created: "2026-12-01T00:00:00Z",
       valid_until: "2099-01-01T00:00:00Z",
-      external_references: [],
+      indicator_types: ["phishing"],
+      labels: ["severity:low"],
+      description: "<b>Seen</b> in a mail",
+      external_references: [{ source_name: "x", url: "https://feed.example/1" }],
     };
     const envelope = { message_id: "m", credential_id: "peer-1", timestamp: "2026-12-01T00:00:00Z" };
     const writeText = vi.fn().mockResolvedValue(undefined);
@@ -133,6 +136,9 @@ describe("SwarmSec Desktop UI components", () => {
     );
     expect(screen.getByText("DO NOT BLOCK: Google Public DNS")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: /Why/ }));
+    const reports = screen.getByRole("list", { name: "Reports" });
+    expect(reports).toHaveTextContent(/phishing · severity:low.*<b>Seen<\/b> in a mail.*https:\/\/feed\.example\/1/);
+    expect(reports.querySelector("a, b")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: /Copy CEF/ }));
     await waitFor(() => expect(writeText).toHaveBeenCalled());
     expect(writeText.mock.calls[0][0].split("|")[7]).toMatch(

@@ -16,7 +16,7 @@ import { SwarmSecRelayServer } from "./server";
 
 async function main(): Promise<void> {
   const port = Number(process.env.PORT ?? 8443);
-  const bindHost = process.env.BIND_HOST ?? "0.0.0.0";
+  const bindHost = process.env.BIND_HOST ?? "127.0.0.1";
   const trustProxy = process.env.TRUST_PROXY === "1" || process.env.TRUST_PROXY === "true";
   const maxRooms = Number(process.env.MAX_ROOMS ?? 500);
   const maxPeersPerRoom = Number(process.env.MAX_PEERS_PER_ROOM ?? 32);

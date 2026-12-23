@@ -227,6 +227,7 @@ export const StixIndicatorSchema = z.object({
   name: z.string().max(200).optional(),
   description: z.string().max(500).optional(),
   indicator_types: z.array(z.string().max(64)).max(8).optional(),
+  labels: z.array(z.string().max(64)).max(8).optional(),
   pattern: z.string().min(3).max(600),
   pattern_type: z.literal("stix"),
   valid_from: IsoTimestampSchema,

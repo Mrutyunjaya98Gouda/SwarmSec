@@ -573,9 +573,11 @@ export function registerIpcHandlers(deps: {
       type: "indicator",
       created: nowIso,
       modified: nowIso,
-      name: `${input.category.toUpperCase()} (${input.severity}): ${normalized.value}`,
+      // No name: it would be the same in every report of this indicator, and the ranking
+      // takes reports with the same text for copies of each other.
       ...(input.description?.trim() ? { description: input.description.trim() } : {}),
       indicator_types: [input.category],
+      labels: [`severity:${input.severity}`],
       pattern: formatAsStixPattern(input.indicatorType, normalized.value),
       pattern_type: "stix",
       valid_from: nowIso,

@@ -19,7 +19,7 @@
   Or install via local tarball in a clean prefix / global environment:
   ```bash
   npm pack
-  npm install -g --allow-scripts=electron ./swarmsec-desktop-0.3.0.tgz
+  npm install -g --allow-scripts=electron ./swarmsec-desktop-0.4.0.tgz
   swarmsec --version
   ```
 
