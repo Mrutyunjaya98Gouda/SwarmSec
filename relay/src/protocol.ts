@@ -9,10 +9,10 @@ import crypto from "node:crypto";
 import canonicalize from "canonicalize";
 import { z } from "zod";
 
-export const RELAY_PROTOCOL_VERSION = 1 as const;
+export const RELAY_PROTOCOL_VERSION = 2 as const;
 export const MAX_RELAY_FRAME_BYTES = 64 * 1024;
 export const ROOM_ID_REGEX = /^room-[a-f0-9]{24,32}$/;
-export const PEER_ID_REGEX = /^peer-[a-f0-9]{12}$/;
+export const PEER_ID_REGEX = /^peer-[a-f0-9]{32}$/;
 
 export const EncryptedFrameScopeSchema = z.enum(["pairwise", "group"]);
 
@@ -130,7 +130,7 @@ export type RelayWireMessage = z.infer<typeof RelayWireMessageSchema>;
 
 export function derivePeerId(publicKeyB64: string): string {
   const digest = crypto.createHash("sha256").update(publicKeyB64.trim(), "utf8").digest("hex");
-  return `peer-${digest.slice(0, 12)}`;
+  return `peer-${digest.slice(0, 32)}`;
 }
 
 export function verifyCanonicalEd25519(

@@ -9,6 +9,7 @@
  */
 
 import { z } from "zod";
+import { PEER_ID_REGEX } from "./identity";
 import {
   MAX_SIGNALING_MESSAGE_BYTES,
   PROTOCOL_VERSION,
@@ -16,9 +17,8 @@ import {
   SignalingMessageSchema,
 } from "./protocol";
 
-export const RELAY_PROTOCOL_VERSION = 1 as const;
+export const RELAY_PROTOCOL_VERSION = 2 as const;
 export const ROOM_ID_REGEX = /^room-[a-f0-9]{24,32}$/;
-export const PEER_ID_REGEX = /^peer-[a-f0-9]{12}$/;
 
 export const EncryptedFrameScopeSchema = z.enum(["pairwise", "group"]);
 export type EncryptedFrameScope = z.infer<typeof EncryptedFrameScopeSchema>;

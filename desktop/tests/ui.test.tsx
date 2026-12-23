@@ -55,18 +55,18 @@ describe("SwarmSec Desktop UI components", () => {
     render(
       <PeerDetailDrawer
         peer={{
-          peerId: "peer-abcdef123456",
+          peerId: "peer-abcdef12345600000000000000000000",
           publicKeyB64: "A".repeat(44),
           role: "peer",
           joinedAt: new Date().toISOString(),
           lastSeenAt: new Date().toISOString(),
         }}
-        localPeerId="peer-000000000000"
+        localPeerId="peer-00000000000000000000000000000000"
         links={[
           {
-            id: "direct:peer-000000000000<->peer-abcdef123456",
-            sourcePeerId: "peer-000000000000",
-            targetPeerId: "peer-abcdef123456",
+            id: "direct:peer-00000000000000000000000000000000<->peer-abcdef12345600000000000000000000",
+            sourcePeerId: "peer-00000000000000000000000000000000",
+            targetPeerId: "peer-abcdef12345600000000000000000000",
             mode: "direct",
             establishedAt: new Date().toISOString(),
           },
@@ -76,7 +76,7 @@ describe("SwarmSec Desktop UI components", () => {
       />
     );
 
-    expect(screen.getByText("peer-abcdef123456")).toBeInTheDocument();
+    expect(screen.getByText("peer-abcdef12345600000000000000000000")).toBeInTheDocument();
     expect(screen.getByText(/1 Direct/i)).toBeInTheDocument();
     expect(screen.getByText(/Ed25519 Verified/i)).toBeInTheDocument();
   });
@@ -87,7 +87,7 @@ describe("SwarmSec Desktop UI components", () => {
       <ThreatIntelConsole
         storedMessages={[]}
         thresholds={DEFAULT_TRUST_THRESHOLDS}
-        localPeerId="peer-000000000000"
+        localPeerId="peer-00000000000000000000000000000000"
         isConnected={false}
         onPublishReport={onPublish}
         onPublishSighting={vi.fn().mockResolvedValue(undefined)}
@@ -126,7 +126,7 @@ describe("SwarmSec Desktop UI components", () => {
         storageMode: "insecure-test-plaintext",
       }),
       getIdentity: vi.fn().mockResolvedValue({
-        peerId: "peer-111122223333",
+        peerId: "peer-11112222333300000000000000000000",
         publicKeyB64: "A".repeat(44),
         fingerprint: "AA:BB:CC:DD",
         createdAt: new Date().toISOString(),
@@ -335,7 +335,7 @@ describe("SwarmSec Desktop UI components", () => {
         sessionMode="real"
         topologyMode="none"
         peerCount={0}
-        localPeerId="peer-000000000000"
+        localPeerId="peer-00000000000000000000000000000000"
         registrarRecord={null}
         onOpenRegistrar={onOpenRegistrar}
       />
@@ -353,7 +353,7 @@ describe("SwarmSec Desktop UI components", () => {
         sessionMode="real"
         topologyMode="none"
         peerCount={0}
-        localPeerId="peer-000000000000"
+        localPeerId="peer-00000000000000000000000000000000"
         registrarRecord={{
           registrarUrl: "http://127.0.0.1:8000",
           credential: {

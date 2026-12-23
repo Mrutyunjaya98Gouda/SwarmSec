@@ -7,6 +7,7 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { WebSocket } from "ws";
 import { derivePeerId } from "@shared/identity";
+import { RELAY_PROTOCOL_VERSION } from "@shared/relayProtocol";
 import {
   computePayloadHash,
   REPORT_SCHEMA_VERSION,
@@ -92,11 +93,11 @@ describe("hostile participants", () => {
     const real = `[file:hashes.'SHA-256' = '${"a".repeat(64)}']`;
     const other = `[file:hashes.'SHA-256' = '${"b".repeat(64)}']`;
     const id = "indicator--11111111";
-    const records = [record("peer-000000000000", indicator(id, real), "2026-06-01T00:00:01Z")];
+    const records = [record("peer-00000000000000000000000000000000", indicator(id, real), "2026-06-01T00:00:01Z")];
     for (let n = 1; n < 7; n++) {
       records.push(
         record(
-          `peer-00000000000${n}`,
+          `peer-0000000000000000000000000000000${n}`,
           { ...common, type: "opinion", id: `opinion--0000000${n}`, opinion: "agree", object_refs: [id] },
           "2026-06-01T00:00:02Z"
         )
@@ -108,8 +109,8 @@ describe("hostile participants", () => {
     const early = "2026-05-01T00:00:00Z";
     const late = "2026-06-01T00:00:03Z";
     for (const stolen of [
-      record("peer-000000000009", indicator(id, other), late, undefined, early),
-      record("peer-000000000009", indicator("indicator--22222222", other), late, id, early),
+      record("peer-00000000000900000000000000000000", indicator(id, other), late, undefined, early),
+      record("peer-00000000000900000000000000000000", indicator("indicator--22222222", other), late, id, early),
     ]) {
       const all = [stolen, ...records];
       expect(computePatternCorroboration(other, all)).toBeNull();
@@ -121,7 +122,7 @@ describe("hostile participants", () => {
     const db = await SwarmSecDatabase.open(dir);
     const messageId = "msg-contested";
     const make = (value: string) =>
-      record("peer-000000000001", indicator("indicator--33333333", value), "", messageId).message;
+      record("peer-00000000000100000000000000000000", indicator("indicator--33333333", value), "", messageId).message;
     db.saveMessage(make("[forged]"), false, "relayed");
     db.saveMessage(make("[real]"), true, "relayed");
     db.saveMessage(make("[late]"), true, "relayed");
@@ -162,7 +163,7 @@ describe("hostile use of the relay", () => {
         attacker.once("open", () =>
           attacker.send(
             JSON.stringify({
-              v: 1,
+              v: RELAY_PROTOCOL_VERSION,
               type: "relay_join_room",
               roomId: info.roomId,
               peerId: memberKeys.getSummary().peerId,
@@ -201,7 +202,7 @@ describe("hostile use of the relay", () => {
           resolve(type === "relay_pong");
         });
         ws.once("open", () =>
-          ws.send(JSON.stringify({ v: 1, type: "relay_ping", timestamp: common.created }))
+          ws.send(JSON.stringify({ v: RELAY_PROTOCOL_VERSION, type: "relay_ping", timestamp: common.created }))
         );
       });
     try {

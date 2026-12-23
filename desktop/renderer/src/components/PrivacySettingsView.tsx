@@ -172,7 +172,7 @@ export function PrivacySettingsView({
             <div className="space-y-2.5 font-mono text-xs">
               <div className="rounded bg-background/60 p-2.5">
                 <div className="text-[10px] uppercase text-muted-foreground">Pseudonymous Peer ID</div>
-                <div className="mt-0.5 text-sm font-bold text-foreground">{identity.peerId}</div>
+                <div className="mt-0.5 break-all text-sm font-bold text-foreground">{identity.peerId}</div>
               </div>
               <div className="rounded bg-background/60 p-2.5">
                 <div className="text-[10px] uppercase text-muted-foreground">Ed25519 Fingerprint</div>

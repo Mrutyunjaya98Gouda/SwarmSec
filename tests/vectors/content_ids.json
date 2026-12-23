@@ -1,0 +1,72 @@
+{
+  "objects": [
+    {
+      "sender": "MCowBQYDK2VwAyEAGb9ECWmEzf6FQbrBZ9w7lshQhqowtrbLDFw4rXAxZuE=",
+      "object": {
+        "id": "indicator--cee79dab-7d86-836b-878e-ce826df36f77",
+        "type": "indicator",
+        "created": "2026-10-01T00:00:00Z",
+        "modified": "2026-10-01T00:00:00Z",
+        "object_marking_refs": [
+          "marking-definition--34098fce-860f-48ae-8e50-ebd3cc5e41da"
+        ],
+        "name": "Phishing „Häuser“ 🏠",
+        "pattern": "[url:value = 'https://x.example/ä']",
+        "pattern_type": "stix",
+        "valid_from": "2026-10-01T00:00:00Z",
+        "external_references": [
+          {
+            "source_name": "feed",
+            "url": "https://feed.example/1",
+            "external_id": null
+          }
+        ]
+      }
+    },
+    {
+      "sender": "MCowBQYDK2VwAyEAGb9ECWmEzf6FQbrBZ9w7lshQhqowtrbLDFw4rXAxZuE=",
+      "object": {
+        "id": "indicator--20196ccb-4fac-8350-8370-52a09a305a3b",
+        "type": "indicator",
+        "created": "2026-10-01T00:00:00Z",
+        "modified": "2026-10-01T00:00:00Z",
+        "object_marking_refs": [
+          "marking-definition--34098fce-860f-48ae-8e50-ebd3cc5e41da"
+        ],
+        "name": null,
+        "pattern": "[url:value = 'https://x.example/ä']",
+        "pattern_type": "stix",
+        "valid_from": "2026-10-01T00:00:00Z",
+        "external_references": []
+      }
+    },
+    {
+      "sender": "cred-1",
+      "object": {
+        "id": "opinion--9f852121-0319-84ce-ad18-fa0e34471ebe",
+        "type": "opinion",
+        "created": "2026-10-01T00:00:00Z",
+        "modified": "2026-10-01T00:00:00Z",
+        "object_marking_refs": [
+          "marking-definition--34098fce-860f-48ae-8e50-ebd3cc5e41da"
+        ],
+        "opinion": "agree",
+        "object_refs": [
+          "indicator--cee79dab-7d86-836b-878e-ce826df36f77"
+        ]
+      }
+    }
+  ],
+  "messages": [
+    {
+      "envelope": {
+        "schema_version": 2,
+        "credential_id": "cred-1",
+        "sequence_number": 7,
+        "timestamp": "2026-10-01T00:00:00Z",
+        "payload_hash": "8ff96e04736844d65c41044d7b3e5a0088528d67fb94fd1d302633fa1e523143",
+        "message_id": "msg-a6a5ca1f8e510684291e278ef2539ea8f6941e8c9b07a1cd838829b797dd8412"
+      }
+    }
+  ]
+}

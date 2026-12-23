@@ -1,3 +1,4 @@
+import { shortPeerId } from "@shared/identity";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AlertTriangle, KeyRound, ShieldOff } from "lucide-react";
 import type {
@@ -110,9 +111,9 @@ export default function App() {
         setMeshState((prev) => applyTransportEvent(prev, evt));
 
         if (evt.type === "peer_connected" && evt.peer.peerId !== localPeerId) {
-          showToast(`Peer joined: ${evt.peer.peerId}`);
+          showToast(`Peer joined: ${shortPeerId(evt.peer.peerId)}`);
         } else if (evt.type === "peer_disconnected") {
-          showToast(`Peer departed: ${evt.peerId} (${evt.reason})`);
+          showToast(`Peer departed: ${shortPeerId(evt.peerId)} (${evt.reason})`);
         } else if (evt.type === "threat_message_received") {
           const bridge = window.swarmsec;
           if (bridge) {
@@ -253,7 +254,7 @@ export default function App() {
   };
 
   const handleStartSimulation = () => {
-    const peerId = identity?.peerId ?? "peer-000000000000";
+    const peerId = identity?.peerId ?? "peer-00000000000000000000000000000000";
     const pubKey = identity?.publicKeyB64 ?? "SIMULATION_LOCAL_KEY_PLACEHOLDER_000000000000";
     const sim = new OfflineSimulationAdapter(peerId, pubKey);
     attachAdapter(sim, peerId);

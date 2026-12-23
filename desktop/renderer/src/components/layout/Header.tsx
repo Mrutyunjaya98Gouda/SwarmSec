@@ -1,3 +1,4 @@
+import { shortPeerId } from "@shared/identity";
 import {
   Network,
   Radio,
@@ -165,7 +166,7 @@ export function Header({
               className="hidden rounded border border-border/70 bg-background/70 px-2 py-1 font-mono text-[11px] text-muted-foreground xl:inline"
               title="Your local pseudonymous peer ID (derived from Ed25519 public key)"
             >
-              {localPeerId}
+              {shortPeerId(localPeerId)}
             </span>
           )}
         </div>

@@ -1,7 +1,6 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import crypto from "node:crypto";
 import { afterEach, describe, expect, it } from "vitest";
 import { WebSocket } from "ws";
 import {
@@ -12,14 +11,13 @@ import {
 } from "@shared/protocol";
 import { RELAY_PROTOCOL_VERSION } from "@shared/relayProtocol";
 import {
-  computePayloadHash,
-  REPORT_SCHEMA_VERSION,
   tlpLabelToMarkingRef,
   type SignedThreatMessage,
   type StixIndicator,
 } from "@shared/reports";
 import { SwarmSecRelayServer } from "../../relay/src/server";
 import { IdentityKeyStore, verifyCanonicalSignature } from "../main/keyStore";
+import { createSignedMessage } from "../main/messages";
 import { InternetRelayClient } from "../main/relayClient";
 import { InternetRelayHost } from "../main/relayHost";
 import { generateEphemeralTlsIdentity } from "../main/tlsCert";
@@ -33,12 +31,10 @@ function makeTempKeyStore(): IdentityKeyStore {
 }
 
 function makeSignedIndicator(keyStore: IdentityKeyStore, ip: string): SignedThreatMessage {
-  const id = keyStore.getSummary();
   const now = new Date().toISOString();
-  const payload: StixIndicator = {
+  const payload: Omit<StixIndicator, "id"> = {
     type: "indicator",
     spec_version: "2.1",
-    id: `indicator--${crypto.randomUUID()}`,
     created: now,
     modified: now,
     name: `Malicious C2 ${ip}`,
@@ -50,17 +46,7 @@ function makeSignedIndicator(keyStore: IdentityKeyStore, ip: string): SignedThre
     object_marking_refs: [tlpLabelToMarkingRef("GREEN")],
     external_references: [],
   };
-  const envelope = {
-    schema_version: REPORT_SCHEMA_VERSION,
-    credential_id: id.peerId,
-    sender_public_key_b64: id.publicKeyB64,
-    sequence_number: 1,
-    timestamp: now,
-    message_id: `msg-${crypto.randomUUID()}`,
-    payload_hash: computePayloadHash(payload),
-  };
-  const signature = keyStore.signCanonical(envelope);
-  return { envelope, signature, payload };
+  return createSignedMessage(keyStore, payload, { sequenceNumber: 1, timestamp: now });
 }
 
 async function waitFor(predicate: () => boolean, timeoutMs = 4_000): Promise<void> {
@@ -306,7 +292,7 @@ describe("Host-Blind Internet Relay E2EE End-to-End", () => {
               v: RELAY_PROTOCOL_VERSION,
               type: "relay_join_room",
               roomId: hostInfo.roomId,
-              peerId: "peer-deadbeefcafe",
+              peerId: "peer-deadbeefcafe00000000000000000000",
               peerX25519PubB64: "A".repeat(44),
             })
           );
@@ -316,7 +302,7 @@ describe("Host-Blind Internet Relay E2EE End-to-End", () => {
               v: RELAY_PROTOCOL_VERSION,
               type: "relay_encrypted_frame",
               roomId: hostInfo.roomId,
-              fromPeerId: "peer-deadbeefcafe",
+              fromPeerId: "peer-deadbeefcafe00000000000000000000",
               scope: "group",
               keyEpoch: 1,
               ivB64: "AAAAAAAAAAAAAAAA",

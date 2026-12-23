@@ -1,3 +1,4 @@
+import { shortPeerId } from "@shared/identity";
 import { useMemo, useState } from "react";
 import {
   ShieldAlert,
@@ -519,7 +520,7 @@ export function ThreatIntelConsole({
 
                         <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
                           <div className="text-[11px] text-muted-foreground">
-                            Reporters: {item.reporters.join(", ")}
+                            Reporters: {item.reporters.map(shortPeerId).join(", ")}
                           </div>
                           <div className="flex gap-2">
                             <Button

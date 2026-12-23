@@ -58,11 +58,18 @@ Feedback uses STIX 2.1 Opinion objects (`StixOpinion`) with values `strongly-agr
 
 Senders choose their own timestamps, so vesting also uses the receiver's clock. A report counts as no older than the moment this node received it, and an opinion as no later. Messages dated more than five minutes ahead are refused. The trade-off is that a node that joins late gives less vesting weight than one that was there from the start, so two honest nodes can show slightly different scores.
 
-### IDs Are Used Once
+### IDs Come From the Content
 
-Opinions and sightings name a report by its ID. If a second report could use the same ID, it would inherit every endorsement of the first, so one credential could make any indicator look confirmed. A node refuses a message whose message ID or STIX object ID is already in use, and the desktop scorer ignores all but the first that arrived. This also means that STIX updates under the same ID are not supported.
+Opinions and sightings name a report by its ID. Until version 2 of the message format the sender chose that ID. A peer who received a report first could send a different one with the same ID to peers who had not seen it, and the endorsements then counted for the wrong report there.
 
-**Known limit:** the sender chooses the ID. A credentialed peer who receives a report first can forward a different one with the same ID to nodes that have not seen it, and those nodes then refuse the original. Deriving the ID from the content would close this, but it changes the message format.
+Now a receiver calculates both IDs itself and refuses any other:
+
+- **Object ID:** `<type>--` and a UUID of version 8, made from the first 16 bytes of the SHA-256 of the canonical JSON `{"type": "swarmsec-object-v2", "sender": …, "object": …}`. `object` is the STIX object without its ID. `sender` is the public key in the desktop app and the credential ID in the Python node. With the sender in it, a copy of a report under another key gets another ID and can't collect its endorsements.
+- **Message ID:** `msg-` and the SHA-256 of the canonical envelope without its message ID.
+
+`tests/vectors/content_ids.json` has examples that both implementations check. STIX updates under the same ID are not possible: a changed object is another object.
+
+Version 1 and version 2 do not talk to each other. After the update, a node or app still shows the reports it had, but peers refuse them, so publish those that still matter again.
 
 ### Correlated-Evidence Down-Weighting Formula
 

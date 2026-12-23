@@ -125,7 +125,7 @@ function makeOpinion(opts: {
 describe("Deterministic local corroboration scoring (STIX 2.1)", () => {
   it("marks single-source reports as UNCONFIRMED and ignores expired indicators", () => {
     const r1 = makeIndicator({
-      credId: "peer-000000000001",
+      credId: "peer-00000000000100000000000000000000",
       type: "ipv4",
       value: "203.0.113.10",
       id: "indicator--00000001",
@@ -137,7 +137,7 @@ describe("Deterministic local corroboration scoring (STIX 2.1)", () => {
     expect(res!.independentSources).toBe(1);
 
     const expired = makeIndicator({
-      credId: "peer-000000000001",
+      credId: "peer-00000000000100000000000000000000",
       type: "ipv4",
       value: "203.0.113.99",
       id: "indicator--00000099",
@@ -153,27 +153,27 @@ describe("Deterministic local corroboration scoring (STIX 2.1)", () => {
   it("counts independent STIX Sightings toward corroboration and deduplicates same-peer repeats", () => {
     const hash = "a".repeat(64);
     const ind1 = makeIndicator({
-      credId: "peer-000000000001",
+      credId: "peer-00000000000100000000000000000000",
       type: "sha256",
       value: hash,
       id: "indicator--00000001",
       externalRef: "https://org1.example/a",
     });
     const ind1Dup = makeIndicator({
-      credId: "peer-000000000001",
+      credId: "peer-00000000000100000000000000000000",
       type: "sha256",
       value: hash,
       id: "indicator--00000002",
     });
     const badSig = makeIndicator({
-      credId: "peer-000000000002",
+      credId: "peer-00000000000200000000000000000000",
       type: "sha256",
       value: hash,
       id: "indicator--00000003",
       signatureValid: false,
     });
     const s2 = makeSighting({
-      credId: "peer-000000000003",
+      credId: "peer-00000000000300000000000000000000",
       sightingOfRef: "indicator--00000001",
       id: "sighting--00000003",
     });
@@ -192,10 +192,10 @@ describe("Deterministic local corroboration scoring (STIX 2.1)", () => {
 
   it("triggers correlated-evidence down-weighting on a dense mutually-endorsing cluster", () => {
     const colluders = [
-      "peer-cccc00000001",
-      "peer-cccc00000002",
-      "peer-cccc00000003",
-      "peer-cccc00000004",
+      "peer-cccc0000000100000000000000000000",
+      "peer-cccc0000000200000000000000000000",
+      "peer-cccc0000000300000000000000000000",
+      "peer-cccc0000000400000000000000000000",
     ];
     const records: VerifiedThreatRecord[] = [];
     const indIds: string[] = [];

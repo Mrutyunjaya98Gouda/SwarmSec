@@ -33,7 +33,7 @@ function sampleIndicatorMessage(id: string): SignedThreatMessage {
   return {
     envelope: {
       schema_version: REPORT_SCHEMA_VERSION,
-      credential_id: "peer-111122223333",
+      credential_id: "peer-11112222333300000000000000000000",
       sender_public_key_b64: "A".repeat(44),
       sequence_number: 1,
       timestamp: now.toISOString(),
@@ -61,7 +61,7 @@ function sampleSightingMessage(id: string, targetIndicatorId: string): SignedThr
   return {
     envelope: {
       schema_version: REPORT_SCHEMA_VERSION,
-      credential_id: "peer-444455556666",
+      credential_id: "peer-44445555666600000000000000000000",
       sender_public_key_b64: "C".repeat(44),
       sequence_number: 1,
       timestamp: now.toISOString(),
@@ -80,8 +80,8 @@ describe("SwarmSecDatabase SQLite persistence (v3 STIX 2.1 + Registrar)", () => 
       const db1 = await SwarmSecDatabase.open(tmpDir);
       expect(db1.getStatus().schemaVersion).toBe(3);
       expect(db1.getSettings().internetRelayUrl).toBe("wss://swarmsec.onrender.com");
-      expect(db1.nextSequenceNumber("peer-111122223333")).toBe(1);
-      expect(db1.nextSequenceNumber("peer-111122223333")).toBe(2);
+      expect(db1.nextSequenceNumber("peer-11112222333300000000000000000000")).toBe(1);
+      expect(db1.nextSequenceNumber("peer-11112222333300000000000000000000")).toBe(2);
 
       const ind = sampleIndicatorMessage("00000001");
       db1.saveMessage(ind, true, "direct", "verified");
@@ -122,7 +122,7 @@ describe("SwarmSecDatabase SQLite persistence (v3 STIX 2.1 + Registrar)", () => 
       expect(msgs[1].registrarStatus).toBe("unregistered");
       expect(db2.getRegistrarRecord()?.credential.credential_id).toBe("cred-1234");
       expect(db2.getSettings().retentionDays).toBe(14);
-      expect(db2.nextSequenceNumber("peer-111122223333")).toBe(3);
+      expect(db2.nextSequenceNumber("peer-11112222333300000000000000000000")).toBe(3);
 
       const wiped = db2.wipeAllData();
       expect(db2.getRegistrarRecord()).toBeNull();

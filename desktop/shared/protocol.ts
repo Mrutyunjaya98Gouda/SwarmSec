@@ -6,10 +6,12 @@
  */
 
 import { z } from "zod";
+import { PEER_ID_REGEX } from "./identity";
 import { PeerRegistrarStatusSchema, RegistrarCredentialSchema } from "./registrar";
 import { SignedThreatMessageSchema } from "./reports";
 
-export const PROTOCOL_VERSION = 1 as const;
+/** 2: message IDs are derived from their content, peer IDs have 128 bits, joining signs the channel. */
+export const PROTOCOL_VERSION = 2 as const;
 export const MAX_SIGNALING_MESSAGE_BYTES = 64 * 1024; // 64 KiB
 /**
  * Maximum total participants INCLUDING the host in the direct WebRTC full mesh
@@ -275,7 +277,7 @@ export const PeerRoleSchema = z.enum(["host", "peer"]);
 export type PeerRole = z.infer<typeof PeerRoleSchema>;
 
 export const SessionPeerSchema = z.object({
-  peerId: z.string().regex(/^peer-[a-f0-9]{12}$/),
+  peerId: z.string().regex(PEER_ID_REGEX),
   publicKeyB64: z.string().min(32).max(128),
   role: PeerRoleSchema,
   joinedAt: z.string().datetime({ offset: true }),
@@ -292,7 +294,7 @@ export const SignalingMessageSchema = z.discriminatedUnion("type", [
     type: z.literal("auth_challenge"),
     nonce: z.string().min(16).max(128),
     sessionId: z.string().min(8).max(64),
-    hostPeerId: z.string().regex(/^peer-[a-f0-9]{12}$/),
+    hostPeerId: z.string().regex(PEER_ID_REGEX),
     hostPublicKeyB64: z.string().min(32).max(128),
   }),
   // Joiner -> Host: invite token (secret + pin) + Ed25519 signature over canonical(nonce, sessionId, peerId)
@@ -300,7 +302,7 @@ export const SignalingMessageSchema = z.discriminatedUnion("type", [
     v: z.literal(PROTOCOL_VERSION),
     type: z.literal("auth_response"),
     inviteCode: z.string().min(8).max(512),
-    peerId: z.string().regex(/^peer-[a-f0-9]{12}$/),
+    peerId: z.string().regex(PEER_ID_REGEX),
     publicKeyB64: z.string().min(32).max(128),
     nonceSignature: z.string().min(64).max(256),
     registrarCredential: RegistrarCredentialSchema.optional(),
@@ -310,7 +312,7 @@ export const SignalingMessageSchema = z.discriminatedUnion("type", [
     v: z.literal(PROTOCOL_VERSION),
     type: z.literal("auth_ok"),
     sessionId: z.string().min(8).max(64),
-    hostPeerId: z.string().regex(/^peer-[a-f0-9]{12}$/),
+    hostPeerId: z.string().regex(PEER_ID_REGEX),
     peers: z.array(SessionPeerSchema).max(64),
     maxDirectMeshPeers: z.number().int().positive(),
   }),
@@ -346,7 +348,7 @@ export const SignalingMessageSchema = z.discriminatedUnion("type", [
   z.object({
     v: z.literal(PROTOCOL_VERSION),
     type: z.literal("peer_left"),
-    peerId: z.string().regex(/^peer-[a-f0-9]{12}$/),
+    peerId: z.string().regex(PEER_ID_REGEX),
     reason: z.enum(["graceful", "timeout", "disconnect", "kicked"]),
     timestamp: z.string().datetime({ offset: true }),
   }),
@@ -354,22 +356,22 @@ export const SignalingMessageSchema = z.discriminatedUnion("type", [
   z.object({
     v: z.literal(PROTOCOL_VERSION),
     type: z.literal("rtc_offer"),
-    fromPeerId: z.string().regex(/^peer-[a-f0-9]{12}$/),
-    toPeerId: z.string().regex(/^peer-[a-f0-9]{12}$/),
+    fromPeerId: z.string().regex(PEER_ID_REGEX),
+    toPeerId: z.string().regex(PEER_ID_REGEX),
     sdp: z.string().min(10).max(32_000),
   }),
   z.object({
     v: z.literal(PROTOCOL_VERSION),
     type: z.literal("rtc_answer"),
-    fromPeerId: z.string().regex(/^peer-[a-f0-9]{12}$/),
-    toPeerId: z.string().regex(/^peer-[a-f0-9]{12}$/),
+    fromPeerId: z.string().regex(PEER_ID_REGEX),
+    toPeerId: z.string().regex(PEER_ID_REGEX),
     sdp: z.string().min(10).max(32_000),
   }),
   z.object({
     v: z.literal(PROTOCOL_VERSION),
     type: z.literal("rtc_ice"),
-    fromPeerId: z.string().regex(/^peer-[a-f0-9]{12}$/),
-    toPeerId: z.string().regex(/^peer-[a-f0-9]{12}$/),
+    fromPeerId: z.string().regex(PEER_ID_REGEX),
+    toPeerId: z.string().regex(PEER_ID_REGEX),
     candidate: z.string().max(2048),
     sdpMid: z.string().max(64).nullable().optional(),
     sdpMLineIndex: z.number().int().min(0).max(32).nullable().optional(),
@@ -378,15 +380,15 @@ export const SignalingMessageSchema = z.discriminatedUnion("type", [
   z.object({
     v: z.literal(PROTOCOL_VERSION),
     type: z.literal("relay_threat_message"),
-    fromPeerId: z.string().regex(/^peer-[a-f0-9]{12}$/),
-    toPeerId: z.string().regex(/^peer-[a-f0-9]{12}$/).optional(), // omitted = broadcast
+    fromPeerId: z.string().regex(PEER_ID_REGEX),
+    toPeerId: z.string().regex(PEER_ID_REGEX).optional(), // omitted = broadcast
     message: SignedThreatMessageSchema,
   }),
   // Heartbeat keep-alive
   z.object({
     v: z.literal(PROTOCOL_VERSION),
     type: z.literal("heartbeat"),
-    peerId: z.string().regex(/^peer-[a-f0-9]{12}$/),
+    peerId: z.string().regex(PEER_ID_REGEX),
     timestamp: z.string().datetime({ offset: true }),
   }),
   z.object({
@@ -424,6 +426,20 @@ export const DirectChannelMessageSchema = z.discriminatedUnion("type", [
   }),
 ]);
 export type DirectChannelMessage = z.infer<typeof DirectChannelMessageSchema>;
+
+/**
+ * What a joiner signs to prove its key. The channel is the certificate pin of a LAN host or the
+ * room of a relay, so a host can't use the answer to join somewhere else as this peer.
+ */
+export function joinProof(fields: {
+  nonce: string;
+  sessionId: string;
+  peerId: string;
+  hostPeerId: string;
+  channel: string;
+}): Record<string, string> {
+  return { type: "swarmsec-join-v2", ...fields };
+}
 
 export function parseSignalingMessage(
   raw: string | Uint8Array

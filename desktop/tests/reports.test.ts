@@ -4,10 +4,8 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { canonicalizeJson } from "@shared/canonicalize";
 import {
-  computePayloadHash,
   formatAsStixPattern,
   normalizeIndicator,
-  REPORT_SCHEMA_VERSION,
   StixIndicatorSchema,
   StixSightingSchema,
   TLP_CLEAR_MARKING_ID,
@@ -20,6 +18,7 @@ import {
   type StixSighting,
 } from "@shared/reports";
 import { IdentityKeyStore, verifyCanonicalSignature } from "../main/keyStore";
+import { createSignedMessage } from "../main/messages";
 
 describe("Constrained STIX 2.1 profile & RFC 8785 signing", () => {
   it("normalizes IPv4, IPv6, domain, URL, and SHA-256 indicators", () => {
@@ -64,10 +63,9 @@ describe("Constrained STIX 2.1 profile & RFC 8785 signing", () => {
       const ks = new IdentityKeyStore(tmpDir, { allowInsecurePlaintext: true });
       const id = ks.getSummary();
       const now = new Date();
-      const indPayload: StixIndicator = {
+      const content: Omit<StixIndicator, "id"> = {
         spec_version: "2.1",
         type: "indicator",
-        id: "indicator--00000001-0000-4000-8000-000000000001",
         created: now.toISOString(),
         modified: now.toISOString(),
         pattern: formatAsStixPattern("ipv4", "203.0.113.42"),
@@ -77,22 +75,14 @@ describe("Constrained STIX 2.1 profile & RFC 8785 signing", () => {
         object_marking_refs: [TLP_GREEN_MARKING_ID],
         external_references: [],
       };
-      expect(StixIndicatorSchema.safeParse(indPayload).success).toBe(true);
-
-      const envelope = {
-        schema_version: REPORT_SCHEMA_VERSION,
-        credential_id: id.peerId,
-        sender_public_key_b64: id.publicKeyB64,
-        sequence_number: 1,
+      const msg = createSignedMessage(ks, content, {
+        sequenceNumber: 1,
         timestamp: now.toISOString(),
-        message_id: "msg-test-0001",
-        payload_hash: computePayloadHash(indPayload),
-      };
-      const signature = ks.signCanonical(envelope);
-      const msg: SignedThreatMessage = { envelope, signature, payload: indPayload };
-
+      });
+      const indPayload = msg.payload as StixIndicator;
+      expect(StixIndicatorSchema.safeParse(indPayload).success).toBe(true);
       expect(validateSignedMessageStructure(msg).ok).toBe(true);
-      expect(verifyCanonicalSignature(id.publicKeyB64, envelope, signature)).toBe(true);
+      expect(verifyCanonicalSignature(id.publicKeyB64, msg.envelope, msg.signature)).toBe(true);
 
       // Sighting object targeting the Indicator
       const sightingPayload: StixSighting = {

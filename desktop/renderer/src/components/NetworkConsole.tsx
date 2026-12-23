@@ -1,3 +1,4 @@
+import { shortPeerId } from "@shared/identity";
 import { useMemo, useState } from "react";
 import {
   Users,
@@ -234,7 +235,7 @@ export function NetworkConsole({
                         p.role === "host" ? "bg-primary-light" : "bg-success"
                       }`}
                     />
-                    <span>{p.peerId}</span>
+                    <span title={p.peerId}>{shortPeerId(p.peerId)}</span>
                     {p.role === "host" && <Badge variant="default">HOST</Badge>}
                     {p.peerId === localPeerId && <Badge variant="info">YOU</Badge>}
                   </button>

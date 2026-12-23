@@ -15,6 +15,7 @@ import type { ConnectionState } from "../shared/events";
 import {
   HEARTBEAT_INTERVAL_MS,
   HEARTBEAT_TIMEOUT_MS,
+  joinProof,
   parseInviteToken,
   parseSignalingMessage,
   PROTOCOL_VERSION,
@@ -190,11 +191,15 @@ export class LanSignalingClient {
         const msg = parsed.data;
 
         if (msg.type === "auth_challenge") {
-          const nonceSignature = this.keyStore.signCanonical({
-            nonce: msg.nonce,
-            sessionId: msg.sessionId,
-            peerId: identity.peerId,
-          });
+          const nonceSignature = this.keyStore.signCanonical(
+            joinProof({
+              nonce: msg.nonce,
+              sessionId: msg.sessionId,
+              peerId: identity.peerId,
+              hostPeerId: msg.hostPeerId,
+              channel: parsedInvite.certFingerprintHex,
+            })
+          );
           const registrarCredential = this.callbacks.getLocalRegistrarCredential?.();
           this.safeSend({
             v: PROTOCOL_VERSION,

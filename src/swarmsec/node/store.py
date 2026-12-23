@@ -54,8 +54,10 @@ class NodeStore:
         messages = []
         for body, seen in rows:
             try:
-                messages.append((SwarmSecMessage.model_validate_json(body), seen))
-            except ValueError as e:
+                raw = json.loads(body)
+                raw["envelope"].setdefault("schema_version", 1)  # stored before version 2
+                messages.append((SwarmSecMessage.model_validate(raw), seen))
+            except (ValueError, KeyError, TypeError, AttributeError) as e:
                 # One bad row must not keep the node from starting.
                 logger.error("Skipped a stored message that is not valid: %s", e)
         return messages

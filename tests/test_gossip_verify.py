@@ -8,7 +8,6 @@ import pytest
 from swarmsec.crypto.keys import (
     generate_keypair,
     serialize_public_key,
-    sign,
 )
 from swarmsec.node.models import (
     SignableEnvelopeFields,
@@ -50,12 +49,7 @@ def valid_message(mock_keys):
         payload_hash=""
     )
     msg = SwarmSecMessage(envelope=envelope, payload=payload)
-    msg.envelope.payload_hash = msg.compute_payload_hash()
-
-    from swarmsec.crypto.canonicalize import canonicalize
-    signable_bytes = canonicalize(msg.envelope.model_dump_for_signature())
-    sig_bytes = sign(priv, signable_bytes)
-    msg.signature = base64.b64encode(sig_bytes).decode("ascii")
+    msg.seal(priv)
 
     return msg
 
@@ -179,10 +173,7 @@ async def test_reject_exhausted_ticket(mock_verifier, mock_keys):
             payload_hash="",
         )
         msg = SwarmSecMessage(envelope=envelope, payload=payload)
-        msg.envelope.payload_hash = msg.compute_payload_hash()
-        from swarmsec.crypto.canonicalize import canonicalize
-        sig_bytes = sign(priv, canonicalize(msg.envelope.model_dump_for_signature()))
-        msg.signature = base64.b64encode(sig_bytes).decode("ascii")
+        msg.seal(priv)
         return msg
 
     # Send 5 distinct messages — each should be accepted
@@ -215,10 +206,7 @@ async def test_reject_replayed_message_id(mock_verifier, mock_keys):
             payload_hash="",
         )
         msg = SwarmSecMessage(envelope=envelope, payload=payload)
-        msg.envelope.payload_hash = msg.compute_payload_hash()
-        from swarmsec.crypto.canonicalize import canonicalize
-        sig_bytes = sign(priv, canonicalize(msg.envelope.model_dump_for_signature()))
-        msg.signature = base64.b64encode(sig_bytes).decode("ascii")
+        msg.seal(priv)
         return msg
 
     msg1 = _make_msg("[ipv4-addr:value = '1.2.3.4']")
@@ -251,10 +239,7 @@ async def test_feedback_before_target_indicator_handled_gracefully(mock_verifier
         payload_hash="",
     )
     msg = SwarmSecMessage(envelope=envelope, payload=feedback_payload)
-    msg.envelope.payload_hash = msg.compute_payload_hash()
-    from swarmsec.crypto.canonicalize import canonicalize
-    sig_bytes = sign(priv, canonicalize(msg.envelope.model_dump_for_signature()))
-    msg.signature = base64.b64encode(sig_bytes).decode("ascii")
+    msg.seal(priv)
 
     is_valid, reason = await mock_verifier.verify(msg)
     assert is_valid is True, (

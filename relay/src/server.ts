@@ -634,6 +634,9 @@ export class SwarmSecRelayServer {
   }
 
   private sweepIdleRooms(): void {
+    for (const [ip, attempts] of this.connAttemptsByIp) {
+      if (attempts.every((ts) => Date.now() - ts >= 60_000)) this.connAttemptsByIp.delete(ip);
+    }
     const now = Date.now();
     for (const [ip, attempts] of this.connAttemptsByIp) {
       if (attempts.every((ts) => now - ts >= 60_000)) this.connAttemptsByIp.delete(ip);

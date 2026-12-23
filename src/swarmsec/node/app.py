@@ -15,8 +15,7 @@ import httpx
 from fastapi import Depends, FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel, Field
 
-from swarmsec.crypto.canonicalize import canonicalize
-from swarmsec.crypto.keys import load_private_key, serialize_public_key, sign
+from swarmsec.crypto.keys import load_private_key, serialize_public_key
 from swarmsec.node.access import (
     load_or_create_token,
     require_operator,
@@ -25,6 +24,7 @@ from swarmsec.node.access import (
 )
 from swarmsec.node.feedback_graph import build_endorsement_graph, get_feedback_weight
 from swarmsec.node.models import (
+    MESSAGE_VERSION,
     SignableEnvelopeFields,
     StixIndicator,
     StixOpinion,
@@ -48,7 +48,6 @@ REVOCATION_POLL_SECONDS = 60
 # State. The store holds the durable copy.
 _PEERS: list[str] = []
 _MESSAGES: dict[str, SwarmSecMessage] = {}
-_OBJECT_IDS: set[str] = set()  # every message ID and STIX object ID in use
 _FIRST_SEEN: dict[str, str] = {}  # message_id -> when this node received it
 _INDICATORS: dict[str, list[str]] = {}  # indicator pattern -> message_ids
 _FEEDBACKS: dict[str, list[str]] = {}  # indicator_id -> message_ids
@@ -73,7 +72,6 @@ def _index(message: SwarmSecMessage, first_seen: str) -> set[str]:
     mid = message.envelope.message_id
     cred = message.envelope.credential_id
     _MESSAGES[mid] = message
-    _OBJECT_IDS.update((mid, message.payload.id))
     _FIRST_SEEN[mid] = first_seen
     _SEQ_NUMS[cred] = max(_SEQ_NUMS.get(cred, 0), message.envelope.sequence_number)
 
@@ -89,11 +87,6 @@ def _index(message: SwarmSecMessage, first_seen: str) -> set[str]:
         for pattern, mids in _INDICATORS.items()
         if any(m in targets or _MESSAGES[m].payload.id in targets for m in mids if m in _MESSAGES)
     }
-
-
-def _reuses_an_id(message: SwarmSecMessage) -> bool:
-    """Opinions name a report by its ID. A second report with that ID would inherit them."""
-    return bool(_OBJECT_IDS & {message.envelope.message_id, message.payload.id})
 
 
 def _accept(message: SwarmSecMessage) -> set[str]:
@@ -153,7 +146,7 @@ async def _sync_history(client: httpx.AsyncClient, peer: str) -> None:
             continue
         # Old messages arrive together, so the live rate limit does not apply.
         valid, _ = await _VERIFIER.verify(message, live=False)
-        if valid and not _reuses_an_id(message):
+        if valid:
             _accept(message)
         else:
             refused += 1
@@ -173,7 +166,7 @@ async def lifespan(app: FastAPI):
     if not os.environ.get("SWARMSEC_NODE_TOKEN"):
         logger.info(f"Operator token: {os.path.abspath(token_path())}")
 
-    for state in (_MESSAGES, _OBJECT_IDS, _FIRST_SEEN, _INDICATORS, _FEEDBACKS, _SEQ_NUMS):
+    for state in (_MESSAGES, _FIRST_SEEN, _INDICATORS, _FEEDBACKS, _SEQ_NUMS):
         state.clear()
     for message, first_seen in _STORE.load_messages():
         _index(message, first_seen)
@@ -225,8 +218,13 @@ def register_peer(req: PeerRegisterRequest):
 
 @app.get("/messages")
 def get_all_messages():
-    """Return all gossiped messages held by this node for full history sync."""
-    return [m.model_dump(mode="json") for m in list(_MESSAGES.values())]
+    """Return the messages held by this node for full history sync."""
+    # Peers refuse messages of version 1, which stay here only as this node's own history.
+    return [
+        m.model_dump(mode="json")
+        for m in list(_MESSAGES.values())
+        if m.envelope.schema_version == MESSAGE_VERSION
+    ]
 
 
 async def _send_to_peers(path: str, body: dict) -> None:
@@ -261,9 +259,6 @@ async def receive_gossip(message: SwarmSecMessage):
         raise HTTPException(status_code=400, detail=f"Rejected: {reason}")
     if message.envelope.message_id in _MESSAGES:  # another copy arrived meanwhile
         return {"status": "already_seen"}
-    if _reuses_an_id(message):
-        logger.warning(f"Message rejected: {message.payload.id} is already in use")
-        raise HTTPException(status_code=400, detail="Rejected: ID already in use")
 
     _announce(message, _accept(message))
     return {"status": "accepted"}
@@ -326,18 +321,14 @@ def _sign_as_this_node(payload: StixIndicator | StixOpinion) -> SwarmSecMessage:
             status_code=409, detail="The node's credential is revoked or expired. Register again."
         )
 
-    message = SwarmSecMessage(
+    return SwarmSecMessage(
         envelope=SignableEnvelopeFields(
             credential_id=credential.credential_id,
             sequence_number=_SEQ_NUMS.get(credential.credential_id, 0) + 1,
             payload_hash="",
         ),
         payload=payload,
-    )
-    message.envelope.payload_hash = message.compute_payload_hash()
-    signature = sign(key, canonicalize(message.envelope.model_dump_for_signature()))
-    message.signature = base64.b64encode(signature).decode("ascii")
-    return message
+    ).seal(key)
 
 
 @app.post("/publish", dependencies=operator)

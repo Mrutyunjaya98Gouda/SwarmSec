@@ -6,9 +6,7 @@ import type { TransportEvent } from "@shared/events";
 import { derivePeerId } from "@shared/identity";
 import { MAX_DIRECT_MESH_PEERS, PROTOCOL_VERSION, type SignalingMessage } from "@shared/protocol";
 import {
-  computePayloadHash,
   formatAsStixPattern,
-  REPORT_SCHEMA_VERSION,
   TLP_GREEN_MARKING_ID,
   type SignedThreatMessage,
   type StixIndicator,
@@ -16,6 +14,7 @@ import {
 import { HybridLanTransportAdapter } from "@renderer/lib/transportAdapter";
 import { IdentityKeyStore } from "../main/keyStore";
 import { LanSignalingClient } from "../main/lanClient";
+import { createSignedMessage } from "../main/messages";
 import { LanSignalingServer } from "../main/signalingServer";
 
 /**
@@ -148,12 +147,10 @@ describe("HybridLanTransportAdapter: Direct WebRTC & Encrypted WSS Relay Fallbac
   });
 
   const makeSignedIndicator = (ks: IdentityKeyStore, ip: string): SignedThreatMessage => {
-    const id = ks.getSummary();
     const now = new Date().toISOString();
-    const payload: StixIndicator = {
+    const payload: Omit<StixIndicator, "id"> = {
       spec_version: "2.1",
       type: "indicator",
-      id: `indicator--${cryptoRandomSuffix()}`,
       created: now,
       modified: now,
       pattern: formatAsStixPattern("ipv4", ip),
@@ -162,21 +159,8 @@ describe("HybridLanTransportAdapter: Direct WebRTC & Encrypted WSS Relay Fallbac
       object_marking_refs: [TLP_GREEN_MARKING_ID],
       external_references: [],
     };
-    const envelope = {
-      schema_version: REPORT_SCHEMA_VERSION,
-      credential_id: id.peerId,
-      sender_public_key_b64: id.publicKeyB64,
-      sequence_number: 1,
-      timestamp: now,
-      message_id: `msg-${cryptoRandomSuffix()}`,
-      payload_hash: computePayloadHash(payload),
-    };
-    return { envelope, signature: ks.signCanonical(envelope), payload };
+    return createSignedMessage(ks, payload, { sequenceNumber: 1, timestamp: now });
   };
-
-  function cryptoRandomSuffix(): string {
-    return `${Date.now().toString(16)}-${Math.random().toString(16).slice(2, 10)}`;
-  }
 
   function makeMiniBridge(
     onMsgListeners: Set<(m: SignalingMessage) => void>,
@@ -346,7 +330,7 @@ describe("HybridLanTransportAdapter: Direct WebRTC & Encrypted WSS Relay Fallbac
     capAdapter.onEvent((e) => capEvents.push(e));
 
     const ninePeers = Array.from({ length: MAX_DIRECT_MESH_PEERS + 1 }, (_, idx) => ({
-      peerId: idx === 0 ? localId : `peer-00000000000${idx}`,
+      peerId: idx === 0 ? localId : `peer-0000000000000000000000000000000${idx}`,
       publicKeyB64: "K".repeat(44),
       role: (idx === 0 ? "host" : "peer") as "host" | "peer",
       joinedAt: new Date().toISOString(),
@@ -387,8 +371,8 @@ describe("HybridLanTransportAdapter: Direct WebRTC & Encrypted WSS Relay Fallbac
     globalThis.RTCPeerConnection = RecordingRtc as unknown as typeof RTCPeerConnection;
 
     const listeners = new Set<(m: SignalingMessage) => void>();
-    const localId = "peer-aaaaaaaaaaaa";
-    const remoteId = "peer-bbbbbbbbbbbb";
+    const localId = "peer-aaaaaaaaaaaa00000000000000000000";
+    const remoteId = "peer-bbbbbbbbbbbb00000000000000000000";
 
     const lanAdapter = new HybridLanTransportAdapter(
       makeMiniBridge(listeners, () => {}) as never,

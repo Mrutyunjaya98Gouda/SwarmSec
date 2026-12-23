@@ -5,17 +5,12 @@
  * propagation, local corroboration scoring, SQLite durability, leave, and shutdown.
  */
 
-import crypto from "node:crypto";
 import readline from "node:readline";
 import { PROTOCOL_VERSION, type SignalingMessage } from "../../shared/protocol";
 import {
-  computePayloadHash,
   formatAsStixPattern,
   normalizeIndicator,
-  REPORT_SCHEMA_VERSION,
   TLP_GREEN_MARKING_ID,
-  validateSignedMessageStructure,
-  type CtiPayload,
   type SignedThreatMessage,
   type StixIndicator,
   type StixOpinion,
@@ -23,8 +18,9 @@ import {
 } from "../../shared/reports";
 import { computeAllIndicatorTrust } from "../../shared/trust";
 import { SwarmSecDatabase } from "../../main/database";
-import { IdentityKeyStore, verifyCanonicalSignature } from "../../main/keyStore";
+import { IdentityKeyStore } from "../../main/keyStore";
 import { LanSignalingClient } from "../../main/lanClient";
+import { createSignedMessage, verifyMessage, type NewObject } from "../../main/messages";
 import { LanSignalingServer } from "../../main/signalingServer";
 
 interface CommandMessage {
@@ -50,14 +46,7 @@ async function main(): Promise<void> {
   let sequence = 0;
 
   const verifyAndPersist = (msg: SignedThreatMessage): boolean => {
-    const struct = validateSignedMessageStructure(msg);
-    if (!struct.ok) return false;
-    const sigOk = verifyCanonicalSignature(
-      msg.envelope.sender_public_key_b64,
-      msg.envelope,
-      msg.signature
-    );
-    if (!sigOk) return false;
+    if (!verifyMessage(msg).ok) return false;
     db.saveMessage(msg, true, "relayed");
     return true;
   };
@@ -81,20 +70,9 @@ async function main(): Promise<void> {
     }
   };
 
-  const signPayload = (payload: CtiPayload, createdIso: string): SignedThreatMessage => {
-    const summary = keyStore.getSummary();
+  const signPayload = (payload: NewObject, timestamp: string): SignedThreatMessage => {
     sequence += 1;
-    const envelope = {
-      schema_version: REPORT_SCHEMA_VERSION,
-      credential_id: summary.peerId,
-      sender_public_key_b64: summary.publicKeyB64,
-      sequence_number: sequence,
-      timestamp: createdIso,
-      message_id: `msg-${crypto.randomUUID()}`,
-      payload_hash: computePayloadHash(payload),
-    };
-    const signature = keyStore.signCanonical(envelope);
-    return { envelope, signature, payload };
+    return createSignedMessage(keyStore, payload, { sequenceNumber: sequence, timestamp });
   };
 
   const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
@@ -142,10 +120,9 @@ async function main(): Promise<void> {
           const now = Date.now();
           const nowIso = new Date(now).toISOString();
           const pattern = formatAsStixPattern("domain", norm.value);
-          const payload: StixIndicator = {
+          const payload: Omit<StixIndicator, "id"> = {
             spec_version: "2.1",
             type: "indicator",
-            id: `indicator--${crypto.randomUUID()}`,
             created: nowIso,
             modified: nowIso,
             pattern,
@@ -172,7 +149,7 @@ async function main(): Promise<void> {
             id: req.id,
             ok: true,
             result: {
-              indicatorId: payload.id,
+              indicatorId: signed.payload.id,
               pattern,
               messageId: signed.envelope.message_id,
             },
@@ -181,10 +158,9 @@ async function main(): Promise<void> {
         }
         case "send_sighting": {
           const nowIso = new Date().toISOString();
-          const payload: StixSighting = {
+          const payload: Omit<StixSighting, "id"> = {
             spec_version: "2.1",
             type: "sighting",
-            id: `sighting--${crypto.randomUUID()}`,
             created: nowIso,
             modified: nowIso,
             sighting_of_ref: String(req.args?.targetIndicatorId ?? ""),
@@ -209,7 +185,7 @@ async function main(): Promise<void> {
             id: req.id,
             ok: true,
             result: {
-              sightingId: payload.id,
+              sightingId: signed.payload.id,
               messageId: signed.envelope.message_id,
             },
           });
@@ -217,10 +193,9 @@ async function main(): Promise<void> {
         }
         case "send_opinion": {
           const nowIso = new Date().toISOString();
-          const payload: StixOpinion = {
+          const payload: Omit<StixOpinion, "id"> = {
             spec_version: "2.1",
             type: "opinion",
-            id: `opinion--${crypto.randomUUID()}`,
             created: nowIso,
             modified: nowIso,
             opinion: "strongly-agree",
@@ -237,7 +212,7 @@ async function main(): Promise<void> {
               message: signed,
             });
           }
-          sendLine({ id: req.id, ok: true, result: { opinionId: payload.id } });
+          sendLine({ id: req.id, ok: true, result: { opinionId: signed.payload.id } });
           break;
         }
         case "trust_summaries": {

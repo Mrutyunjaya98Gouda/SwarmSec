@@ -9,14 +9,14 @@ import {
 
 describe("Mesh peer join/leave and honest link state machine", () => {
   const peerA = {
-    peerId: "peer-aaaaaaaaaaaa",
+    peerId: "peer-aaaaaaaaaaaa00000000000000000000",
     publicKeyB64: "A".repeat(44),
     role: "host" as const,
     joinedAt: new Date().toISOString(),
     lastSeenAt: new Date().toISOString(),
   };
   const peerB = {
-    peerId: "peer-bbbbbbbbbbbb",
+    peerId: "peer-bbbbbbbbbbbb00000000000000000000",
     publicKeyB64: "B".repeat(44),
     role: "peer" as const,
     joinedAt: new Date().toISOString(),
