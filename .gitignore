@@ -58,3 +58,5 @@ relay/dist/
 release/
 *.tgz
 coverage/
+.coverage.*
+coverage.json

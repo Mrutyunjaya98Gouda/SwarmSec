@@ -114,10 +114,12 @@ jobs:
           cache: pip
           cache-dependency-path: requirements-dev.txt
       - run: "pip install --only-binary :all: --require-hashes -r requirements-dev.txt"
-      - run: ruff check src tests
-      - run: pytest -v
+      - run: ruff check src tests scripts
+      - run: pytest -v --cov --cov-report=json:coverage.json
         env:
           PYTHONPATH: src
+      - name: At least 85 % of the branches in every critical file
+        run: python scripts/check_coverage.py coverage.json
       - name: Repeat the collusion study and compare it with the published numbers
         env:
           PYTHONPATH: src
