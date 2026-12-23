@@ -160,6 +160,8 @@ const MIGRATIONS: { version: number; sql: string }[] = [
   },
 ];
 
+const NEWEST_VERSION = Math.max(...MIGRATIONS.map((m) => m.version));
+
 function extractTargetRef(message: SignedThreatMessage): string {
   const p = message.payload;
   if (p.type === "indicator") return p.pattern;
@@ -218,13 +220,12 @@ export class SwarmSecDatabase {
     );
     const res = this.db.exec("SELECT MAX(version) FROM schema_migrations;");
     const current = Number(res[0]?.values?.[0]?.[0] ?? 0);
-    const newest = MIGRATIONS[MIGRATIONS.length - 1].version;
-    if (current > newest) {
+    if (current > NEWEST_VERSION) {
       throw new Error(
         `A newer version of SwarmSec wrote ${this.dbPath}. Install that version again, or put back the copy that it made of the old file.`
       );
     }
-    if (current > 0 && current < newest) {
+    if (current > 0 && current < NEWEST_VERSION) {
       // The way back: an older app can use this copy, but not the file after the update.
       fs.copyFileSync(this.dbPath, `${this.dbPath}.v${current}.bak`);
     }
@@ -480,7 +481,7 @@ export class SwarmSecDatabase {
     }
     return {
       dbPath: this.dbPath,
-      schemaVersion: MIGRATIONS[MIGRATIONS.length - 1].version,
+      schemaVersion: NEWEST_VERSION,
       reportCount,
       sightingCount,
       opinionCount,

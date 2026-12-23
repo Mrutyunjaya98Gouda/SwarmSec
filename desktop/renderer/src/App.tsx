@@ -137,7 +137,7 @@ export default function App() {
       const mergedCfg: AppSettings = {
         ...DEFAULT_APP_SETTINGS,
         ...cfg,
-        thresholds: { ...DEFAULT_APP_SETTINGS.thresholds, ...(cfg.thresholds ?? {}) },
+        thresholds: { ...DEFAULT_APP_SETTINGS.thresholds, ...cfg.thresholds },
         iceServers: Array.isArray(cfg.iceServers) ? cfg.iceServers : DEFAULT_APP_SETTINGS.iceServers,
       };
       settingsRef.current = mergedCfg;

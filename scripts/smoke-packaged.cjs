@@ -43,7 +43,8 @@ async function waitFor(what, check, seconds = 30) {
     }
     await new Promise((resolve) => setTimeout(resolve, 200));
   }
-  throw new Error(`Timed out waiting for ${what}${last ? ` (${last.message})` : ""}`);
+  const cause = last ? ` (${last.message})` : "";
+  throw new Error(`Timed out waiting for ${what}${cause}`);
 }
 
 async function start(name) {
@@ -65,10 +66,13 @@ async function start(name) {
   app.process.on("error", (error) => (app.log += error.message));
   apps.push(app);
 
+  app.pages = async () => {
+    const targets = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json();
+    return targets.filter((target) => target.type === "page");
+  };
   const page = await waitFor(`the window of ${name}`, async () => {
     if (app.process.exitCode !== null) throw new Error(`exited with ${app.process.exitCode}`);
-    const pages = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json();
-    return pages.find((p) => p.type === "page");
+    return (await app.pages())[0];
   });
   const ws = new WebSocket(page.webSocketDebuggerUrl);
   await new Promise((resolve, reject) => ws.once("open", resolve).once("error", reject));
@@ -143,19 +147,20 @@ async function main() {
   const page = await host.run(async () => {
     const outcome = (promise) => promise.then(() => "allowed", () => "blocked");
     const settings = await window.swarmsec.getSettings();
+    window.open("https://example.invalid/", "_blank", "noopener");
     return {
       url: location.href,
       fetch: await outcome(fetch("https://example.invalid/")),
-      eval: await outcome(new Promise((resolve) => resolve(window.eval("1")))),
+      eval: await outcome((async () => window.eval("1"))()),
       node: typeof window.require + typeof window.process,
       relay: settings.internetRelayUrl,
       stun: settings.enableStun,
-      popup: window.open("https://example.invalid/") === null,
     };
   });
   assert(page.url === "app://swarmsec/", "the page has its own origin");
   assert(page.eval === "blocked" && page.fetch === "blocked", "the page can't eval or fetch");
-  assert(page.node === "undefinedundefined" && page.popup, "the page has no Node and no pop-ups");
+  assert(page.node === "undefinedundefined", "the page has no Node");
+  assert((await host.pages()).length === 1, "the page can't open a window");
   assert(page.relay === "" && page.stun === false, "no outside server is configured");
 
   const port = await freePort();
@@ -192,7 +197,7 @@ function stopAll() {
   for (const app of apps) {
     try {
       if (process.platform === "win32") {
-        spawn("taskkill", ["/pid", String(app.process.pid), "/t", "/f"], { stdio: "ignore" });
+        spawn(String.raw`C:\Windows\System32\taskkill.exe`, ["/pid", String(app.process.pid), "/t", "/f"], { stdio: "ignore" });
       } else {
         process.kill(-app.process.pid, "SIGTERM");
       }
