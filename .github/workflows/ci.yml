@@ -32,7 +32,8 @@ jobs:
       - run: npm run typecheck
       - name: Python environment for the tests with a real registrar
         run: "python -m venv .venv && .venv/bin/pip install --only-binary :all: --require-hashes -r requirements.txt"
-      - run: npm test
+      # Fails if a critical file has less than 85 % of its branches tested.
+      - run: npm run test:coverage
       # The app runs on Electron, whose TLS and crypto library is not the one in Node.
       - run: node node_modules/electron/install.js
       - run: npm run test:electron

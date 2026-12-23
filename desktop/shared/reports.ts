@@ -94,7 +94,7 @@ export function normalizeIndicator(
       return { ok: true, value: trimmed };
     }
     case "ipv6": {
-      if (!IPV6_REGEX.test(trimmed) || !trimmed.includes(":")) {
+      if (!IPV6_REGEX.test(trimmed)) {
         return { ok: false, error: "Invalid IPv6 address." };
       }
       return { ok: true, value: trimmed.toLowerCase() };
@@ -128,7 +128,7 @@ export function normalizeIndicator(
 }
 
 export function formatAsStixPattern(indicatorType: IndicatorType, normalizedValue: string): string {
-  const escaped = normalizedValue.replace(/'/g, "\\'");
+  const escaped = normalizedValue.replace(/[\\']/g, "\\$&");
   switch (indicatorType) {
     case "ipv4":
       return `[ipv4-addr:value = '${escaped}']`;
@@ -148,8 +148,8 @@ export function extractDisplayFromPattern(pattern: string): {
   indicatorValue: string;
 } {
   const lower = pattern.toLowerCase();
-  const valMatch = pattern.match(/=\s*'([^']+)'/);
-  const val = valMatch?.[1] ?? pattern;
+  const quoted = /=\s*'((?:[^'\\]|\\.)+)'/.exec(pattern);
+  const val = quoted ? quoted[1].replace(/\\(.)/g, "$1") : pattern;
   if (lower.includes("file:hashes") || lower.includes("sha-256")) {
     return { indicatorTypeLabel: "SHA-256", indicatorValue: val };
   }
@@ -364,7 +364,7 @@ export function validateSignedMessageStructure(
   if (!parsed.success) {
     return {
       ok: false,
-      reason: `STIX/Envelope schema validation failed: ${parsed.error.issues[0]?.message ?? "invalid"}`,
+      reason: `STIX/Envelope schema validation failed: ${parsed.error.issues[0].message}`,
     };
   }
 

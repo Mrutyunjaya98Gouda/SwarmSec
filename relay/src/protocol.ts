@@ -177,7 +177,7 @@ export function parseRelayWireMessage(
   if (!res.success) {
     return {
       ok: false,
-      error: `Invalid relay frame: ${res.error.issues[0]?.message ?? "schema mismatch"}`,
+      error: `Invalid relay frame: ${res.error.issues[0].message}`,
     };
   }
   return { ok: true, data: res.data };

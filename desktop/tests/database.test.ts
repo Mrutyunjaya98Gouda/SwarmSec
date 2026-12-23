@@ -14,7 +14,7 @@ import {
   type StixSighting,
 } from "@shared/reports";
 import { computeAllIndicatorTrust } from "@shared/trust";
-import { SwarmSecDatabase } from "../main/database";
+import { MAX_STORED_MESSAGES, SwarmSecDatabase } from "../main/database";
 
 function sampleIndicatorMessage(id: string): SignedThreatMessage {
   const now = new Date();
@@ -207,6 +207,99 @@ describe("SwarmSecDatabase SQLite persistence (v3 STIX 2.1 + Registrar)", () => 
       );
     } finally {
       vi.useRealTimers();
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("keeps every saved message when the disk is full, and saves the later ones when it has room", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "swarmsec-full-"));
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const db = await SwarmSecDatabase.open(tmpDir);
+      db.saveMessage(sampleIndicatorMessage("00000001"), "local");
+      const file = path.join(tmpDir, "swarmsec.sqlite");
+      const before = fs.readFileSync(file);
+      const full = vi.spyOn(fs, "writeFileSync").mockImplementation((target) => {
+        fs.writeSync(target as number, "half of the ");
+        throw new Error("ENOSPC: no space left on device");
+      });
+      expect(() => db.saveMessage(sampleIndicatorMessage("00000002"), "local")).toThrow(/ENOSPC/);
+      db.saveMessage(sampleIndicatorMessage("00000003"), "relayed");
+      vi.advanceTimersByTime(600);
+      expect(full).toHaveBeenCalledTimes(2);
+      expect(fs.readFileSync(file)).toEqual(before);
+      full.mockRestore();
+      vi.advanceTimersByTime(600); // it tries again by itself
+      const again = await SwarmSecDatabase.open(tmpDir);
+      expect(again.getStatus()).toMatchObject({ reportCount: 3, recoveredFromCorruption: false });
+    } finally {
+      vi.restoreAllMocks();
+      vi.useRealTimers();
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("moves a file with a damaged page away, and forgets what is older than the user wants", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "swarmsec-damaged-"));
+    try {
+      const db = await SwarmSecDatabase.open(tmpDir);
+      for (let i = 0; i < 40; i++) db.saveMessage(sampleIndicatorMessage(`${10_000_000 + i}`), "direct");
+      db.updateSettings({
+        iceServers: [{ urls: "stun:stun.example:3478" }],
+        thresholds: { mediumCorroboration: 1, highCorroboration: 5 },
+      });
+      expect(db.getSettings()).toMatchObject({
+        iceServers: [{ urls: "stun:stun.example:3478" }],
+        thresholds: { highCorroboration: 5 },
+      });
+      const inTwoYears = Date.now() + 730 * 86_400_000;
+      expect(db.pruneExpired(Date.now())).toBe(0);
+      db.close();
+      const file = path.join(tmpDir, "swarmsec.sqlite");
+      const bytes = fs.readFileSync(file);
+      const pages = bytes.length / 4096;
+      for (let page = 2; page < pages; page++) bytes.fill(0xff, page * 4096, page * 4096 + 16);
+      const copy = path.join(tmpDir, "good");
+      fs.copyFileSync(file, copy);
+      fs.writeFileSync(file, bytes);
+      const damaged = await SwarmSecDatabase.open(tmpDir);
+      expect(damaged.getStatus()).toMatchObject({ reportCount: 0, recoveredFromCorruption: true });
+      damaged.close();
+      const kept = fs.readdirSync(tmpDir).find((name) => name.includes(".corrupt."));
+      expect(fs.readFileSync(path.join(tmpDir, kept!))).toEqual(bytes);
+
+      fs.copyFileSync(copy, file);
+      const good = await SwarmSecDatabase.open(tmpDir);
+      expect(good.pruneExpired(inTwoYears)).toBe(40);
+      expect(good.getStatus().reportCount).toBe(0);
+      good.close();
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("refuses what is too old, and more than it can hold, but keeps our own", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "swarmsec-limits-"));
+    try {
+      const db = await SwarmSecDatabase.open(tmpDir);
+      const later = (days: number) => Date.now() + days * 86_400_000;
+      const message = sampleIndicatorMessage("00000001");
+      const from = (credential: string, id: string): SignedThreatMessage => {
+        const m = sampleIndicatorMessage(id);
+        return { ...m, envelope: { ...m.envelope, credential_id: credential } };
+      };
+      expect(db.refusal(message)).toBeNull();
+      expect(db.refusal(message, later(800))).toMatch(/older/);
+      const expired = { ...message, payload: { ...message.payload, valid_until: "2020-01-01T00:00:00Z" } };
+      expect(db.refusal(expired as SignedThreatMessage)).toMatch(/expired/);
+      for (let i = 0; i < MAX_STORED_MESSAGES; i++) {
+        db.saveMessage(from(`peer-${i % 10}`, `${10_000_000 + i}`), "relayed");
+        if (i === MAX_STORED_MESSAGES - 2) expect(db.refusal(from("peer-0", "1"))).toMatch(/sender/);
+      }
+      expect(db.refusal(from("new", "1"))).toMatch(/full/);
+      db.saveMessage(message, "local");
+      expect(db.getStatus().reportCount).toBe(MAX_STORED_MESSAGES + 1);
+    } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });

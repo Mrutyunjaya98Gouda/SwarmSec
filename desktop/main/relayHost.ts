@@ -286,13 +286,8 @@ export class InternetRelayHost {
       });
 
       ws.on("message", (raw) => {
-        const buf = Buffer.isBuffer(raw)
-          ? raw
-          : Array.isArray(raw)
-            ? Buffer.concat(raw)
-            : Buffer.from(raw as ArrayBuffer);
         this.lastHeardFromRelayMs = Date.now();
-        const parsed = parseRelayWireMessage(buf);
+        const parsed = parseRelayWireMessage(raw as Buffer);
         if (!parsed.ok) return;
         const wire = parsed.data;
 
