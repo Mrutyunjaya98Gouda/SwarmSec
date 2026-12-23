@@ -68,11 +68,9 @@ def known_address(pattern: str, own: Iterable[str] = ()) -> str | None:
     is_text = "[" not in pattern  # an address without any STIX around it
     about_addresses = is_text or bool(_ADDRESS.search(structure))
     values = [m[2] for m in LITERAL.finditer(pattern) if m[2] is not None and not m[1]]
-    for quoted in [pattern] if is_text else values:
-        target = _target(quoted, "url:value" in structure)
-        if target and (about_addresses or not isinstance(target, str)):
-            for address, name in known:
-                if _overlap(target, address):
-                    return name
+    targets = (_target(v, "url:value" in structure) for v in ([pattern] if is_text else values))
+    named = (t for t in targets if t and (about_addresses or not isinstance(t, str)))
+    if match := next((name for t in named for address, name in known if _overlap(t, address)), None):
+        return match
     is_open = _NEGATION.search(structure) or (about_addresses and _WILDCARD.search(structure))
     return MORE if is_open and not is_text else None
