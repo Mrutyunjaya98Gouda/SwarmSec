@@ -117,7 +117,9 @@ async function lan() {
   process.kill(-a.process.pid, "SIGKILL");
   await becomes(b, ["disconnected", "reconnecting"], NOTICE_SECONDS);
   a = await start("a", one);
-  for (const report of ["198.18.0.1", "198.18.0.2", "198.18.1.1", "198.18.1.2"]) await has(a, report);
+  for (const address of ["198.18.0.1", "198.18.0.2", "198.18.1.1", "198.18.1.2"]) {
+    await has(a, address);
+  }
   report("the host's app is killed, and starts again with all reports");
 }
 
@@ -146,7 +148,7 @@ async function loss() {
 
 function makeCertificate(address) {
   const file = (name) => path.join(root, name);
-  const openssl = (...args) => execFileSync("openssl", args, { stdio: "pipe" });
+  const openssl = (...args) => execFileSync("/usr/bin/openssl", args, { stdio: "pipe" });
   const ec = ["-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes"];
   openssl("req", "-x509", ...ec, "-keyout", file("ca.key"), "-out", file("ca.pem"),
     "-subj", "/CN=network test CA", "-days", "2");
@@ -236,11 +238,17 @@ async function main() {
   });
 }
 
-main().finally(() => {
+function cleanUp() {
   stopApps();
   setTimeout(() => {
     for (const network of networks) network.remove();
     fs.rmSync(root, { recursive: true, force: true, maxRetries: 5 });
     process.exit();
   }, 2000);
+}
+
+main().then(cleanUp, (error) => {
+  console.error(error);
+  process.exitCode = 1;
+  cleanUp();
 });

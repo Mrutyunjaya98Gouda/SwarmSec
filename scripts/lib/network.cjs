@@ -5,24 +5,26 @@
 
 const { execFileSync, spawn } = require("node:child_process");
 
-const run = (command, ...args) => execFileSync(command, args, { stdio: ["ignore", "pipe", "pipe"] });
+const IP = "/usr/sbin/ip";
+const ip = (...args) => execFileSync(IP, args, { stdio: ["ignore", "pipe", "pipe"] });
 
 class Network {
+  machines = [];
+  links = 0;
+
   constructor(name) {
     this.prefix = `swarm-${name}-`;
-    this.machines = [];
-    this.links = 0;
   }
 
   /** A machine without any connection. */
   machine(name) {
     const id = this.prefix + name;
-    run("ip", "netns", "add", id);
+    ip("netns", "add", id);
     this.machines.push(id);
-    const ip = (...args) => run("ip", "-n", id, ...args);
-    const nft = (rules) => run("ip", "netns", "exec", id, "nft", rules);
-    ip("link", "set", "lo", "up");
-    return { id, ip, nft, command: ["ip", "netns", "exec", id] };
+    const inside = (...args) => ip("-n", id, ...args);
+    const nft = (rules) => ip("netns", "exec", id, "nft", rules);
+    inside("link", "set", "lo", "up");
+    return { id, ip: inside, nft, command: [IP, "netns", "exec", id] };
   }
 
   switch(name) {
@@ -47,7 +49,7 @@ class Network {
   /** Connects a machine to a switch. The cable can be pulled and put back. */
   plug(machine, port, address, device) {
     const cable = `v${process.pid % 10000}x${this.machines.length}x${++this.links}`.slice(0, 13);
-    run("ip", "link", "add", `${cable}a`, "netns", machine.id, "type", "veth", "peer", "name",
+    ip("link", "add", `${cable}a`, "netns", machine.id, "type", "veth", "peer", "name",
       `${cable}b`, "netns", device.id);
     machine.ip("link", "set", `${cable}a`, "name", port);
     machine.ip("addr", "add", address, "dev", port);
@@ -67,7 +69,7 @@ class Network {
     this.plug(router, "wan", wanAddress, wanSwitch);
     const home = this.switch(`${name}-home`);
     this.plug(router, "home", "192.168.1.1/24", home);
-    run("ip", "netns", "exec", router.id, "sysctl", "-qw", "net.ipv4.ip_forward=1");
+    ip("netns", "exec", router.id, "sysctl", "-qw", "net.ipv4.ip_forward=1");
     router.nft(`
       table ip home {
         chain nat { type nat hook postrouting priority 100; oifname "wan" masquerade; }
@@ -96,7 +98,7 @@ class Network {
   }
 
   static lost(machine) {
-    const rules = run("ip", "netns", "exec", machine.id, "nft", "list", "table", "inet", "loss");
+    const rules = ip("netns", "exec", machine.id, "nft", "list", "table", "inet", "loss");
     return Number(/packets (\d+)/.exec(rules)[1]);
   }
 
@@ -106,7 +108,7 @@ class Network {
       .on("connect", () => process.exit(0)).on("error", () => process.exit(1));
       setTimeout(() => process.exit(1), 2000)`;
     try {
-      run("ip", "netns", "exec", machine.id, process.execPath, "-e", script);
+      ip("netns", "exec", machine.id, process.execPath, "-e", script);
       return true;
     } catch {
       return false;
@@ -114,7 +116,7 @@ class Network {
   }
 
   static start(machine, args, env = {}) {
-    return spawn("ip", ["netns", "exec", machine.id, process.execPath, ...args], {
+    return spawn(IP, ["netns", "exec", machine.id, process.execPath, ...args], {
       stdio: ["ignore", "inherit", "inherit"],
       env: { ...process.env, ...env },
     });
@@ -123,7 +125,7 @@ class Network {
   remove() {
     for (const id of this.machines) {
       try {
-        run("ip", "netns", "del", id);
+        ip("netns", "del", id);
       } catch {
         // It is already gone.
       }

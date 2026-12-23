@@ -970,7 +970,7 @@ export class InternetRelayHost {
   private handleRelayLost(): void {
     this.stopTimers();
     this.ws = null;
-    for (const peerId of [...this.admitted.keys()]) this.handlePeerRemoved(peerId, "disconnect");
+    for (const peerId of this.admitted.keys()) this.handlePeerRemoved(peerId, "disconnect");
     this.clearPeerMaps();
     this.reconnect(0);
   }
