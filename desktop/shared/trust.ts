@@ -280,67 +280,73 @@ export function withoutReusedIds(records: VerifiedThreatRecord[]): VerifiedThrea
   return records.filter((r) => !refused.has(r));
 }
 
+/** What the ranking looks up. Without it, each indicator would need a pass over all records. */
+interface RecordIndex {
+  indicators: Map<string, { message: SignedThreatMessage; payload: StixIndicator }[]>; // by pattern
+  sightings: Map<string, { message: SignedThreatMessage; payload: StixSighting }[]>; // by indicator ID
+  opinions: Map<string, { message: SignedThreatMessage; payload: StixOpinion }[]>; // by target ID
+  receivedAt: Map<string, number>; // by message ID
+  graph: EndorsementGraph;
+}
+
+function indexRecords(records: VerifiedThreatRecord[]): RecordIndex {
+  const index: Omit<RecordIndex, "graph"> = {
+    indicators: new Map(),
+    sightings: new Map(),
+    opinions: new Map(),
+    receivedAt: new Map(),
+  };
+  const add = <T>(map: Map<string, T[]>, key: string, value: T) => {
+    const list = map.get(key);
+    if (list) list.push(value);
+    else map.set(key, [value]);
+  };
+  const used = withoutReusedIds(records);
+  for (const { message, counts, receivedAt } of used) {
+    if (receivedAt) index.receivedAt.set(message.envelope.message_id, Date.parse(receivedAt));
+    if (!counts) continue;
+    const { payload } = message;
+    if (payload.type === "indicator") add(index.indicators, payload.pattern, { message, payload });
+    if (payload.type === "sighting") add(index.sightings, payload.sighting_of_ref, { message, payload });
+    if (payload.type === "opinion") {
+      const opinion = { message, payload };
+      for (const ref of payload.object_refs) add(index.opinions, ref, opinion);
+    }
+  }
+  return { ...index, graph: buildEndorsementGraph(used) };
+}
+
 export function computePatternCorroboration(
   pattern: string,
   records: VerifiedThreatRecord[],
-  options: {
-    nowMs?: number;
-    thresholds?: TrustThresholds;
-  } = {}
+  options: { nowMs?: number; thresholds?: TrustThresholds } = {}
 ): CorroborationSummary | null {
-  const allRecords = withoutReusedIds(records);
+  return summarize(pattern, indexRecords(records), options);
+}
+
+function summarize(
+  pattern: string,
+  index: RecordIndex,
+  options: { nowMs?: number; thresholds?: TrustThresholds }
+): CorroborationSummary | null {
   const nowMs = options.nowMs ?? Date.now();
   const thresholds = options.thresholds ?? DEFAULT_TRUST_THRESHOLDS;
 
-  const indicatorRecords: { message: SignedThreatMessage; payload: StixIndicator }[] = [];
-  const indicatorIds = new Set<string>();
-  const indicatorMsgIds = new Set<string>();
-
-  for (const rec of allRecords) {
-    if (!rec.counts) continue;
-    if (rec.message.payload.type === "indicator" && rec.message.payload.pattern === pattern) {
-      indicatorRecords.push({ message: rec.message, payload: rec.message.payload });
-      indicatorIds.add(rec.message.payload.id);
-      indicatorMsgIds.add(rec.message.envelope.message_id);
-    }
-  }
-
+  const indicatorRecords = [...(index.indicators.get(pattern) ?? [])];
   if (indicatorRecords.length === 0) return null;
 
-  // Collect verified Sightings referencing any matching Indicator ID
-  const sightingRecords: { message: SignedThreatMessage; payload: StixSighting }[] = [];
-  const sightingIds = new Set<string>();
-  const sightingMsgIds = new Set<string>();
-
-  for (const rec of allRecords) {
-    if (!rec.counts) continue;
-    if (
-      rec.message.payload.type === "sighting" &&
-      indicatorIds.has(rec.message.payload.sighting_of_ref)
-    ) {
-      sightingRecords.push({ message: rec.message, payload: rec.message.payload });
-      sightingIds.add(rec.message.payload.id);
-      sightingMsgIds.add(rec.message.envelope.message_id);
-    }
-  }
-
-  // Collect verified Opinions referencing any Indicator, Sighting, or Message ID in this group
-  const relevantOpinions: { message: SignedThreatMessage; payload: StixOpinion }[] = [];
-  for (const rec of allRecords) {
-    if (!rec.counts) continue;
-    if (rec.message.payload.type === "opinion") {
-      const targetsGroup = rec.message.payload.object_refs.some(
-        (ref) =>
-          indicatorIds.has(ref) ||
-          indicatorMsgIds.has(ref) ||
-          sightingIds.has(ref) ||
-          sightingMsgIds.has(ref)
-      );
-      if (targetsGroup) {
-        relevantOpinions.push({ message: rec.message, payload: rec.message.payload });
-      }
-    }
-  }
+  const sightingRecords = indicatorRecords.flatMap(
+    ({ payload }) => index.sightings.get(payload.id) ?? []
+  );
+  // An opinion may name an indicator or a sighting, by the ID of the object or of its message.
+  const relevantOpinions = [
+    ...new Set(
+      [...indicatorRecords, ...sightingRecords].flatMap(({ message, payload }) => [
+        ...(index.opinions.get(payload.id) ?? []),
+        ...(index.opinions.get(message.envelope.message_id) ?? []),
+      ])
+    ),
+  ];
 
   indicatorRecords.sort(bySendingTime);
   const firstIndicator = indicatorRecords[0];
@@ -477,17 +483,11 @@ export function computePatternCorroboration(
 
   // Process Opinions using exact Python graph-based correlated-evidence down-weighting + vesting + burst
   if (relevantOpinions.length > 0) {
-    const graph = buildEndorsementGraph(allRecords);
-
+    const { graph, receivedAt } = index;
     relevantOpinions.sort(bySendingTime);
 
     // A report is not older than the moment we got it, and an opinion was not given
     // after we got it, whatever the sender claims. Otherwise a changed date skips vesting.
-    const receivedAt = new Map(
-      allRecords.flatMap((r) =>
-        r.receivedAt ? [[r.message.envelope.message_id, Date.parse(r.receivedAt)]] : []
-      )
-    );
     const publishMs = Math.min(
       ...sortedObservations.map(({ message: { envelope } }) =>
         Math.max(Date.parse(envelope.timestamp), receivedAt.get(envelope.message_id) ?? -Infinity)
@@ -614,18 +614,10 @@ export function computeAllIndicatorTrust(
   allRecords: VerifiedThreatRecord[],
   options: { nowMs?: number; thresholds?: TrustThresholds } = {}
 ): CorroborationSummary[] {
-  const patterns = new Set<string>();
-  for (const rec of allRecords) {
-    if (rec.counts && rec.message.payload.type === "indicator") {
-      patterns.add(rec.message.payload.pattern);
-    }
-  }
-
-  const summaries: CorroborationSummary[] = [];
-  for (const pat of patterns) {
-    const s = computePatternCorroboration(pat, allRecords, options);
-    if (s) summaries.push(s);
-  }
+  const index = indexRecords(allRecords);
+  const summaries = [...index.indicators.keys()]
+    .map((pattern) => summarize(pattern, index, options))
+    .filter((summary) => summary !== null);
 
   summaries.sort((a, b) => {
     if (b.localCorroborationScore !== a.localCorroborationScore) {
