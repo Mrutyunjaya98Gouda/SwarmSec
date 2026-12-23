@@ -262,6 +262,17 @@ export class LanSignalingServer {
     logger.info("Revoked session invite code", { sessionId: this.sessionId });
   }
 
+  /** Ends the connections of members that may no longer take part, such as revoked ones. */
+  public removeMembers(mayStay: (peer: SessionPeer) => boolean): void {
+    for (const [peerId, { ws, peer }] of [...this.clients]) {
+      if (mayStay(peer)) continue;
+      this.clients.delete(peerId);
+      this.members.delete(peerId);
+      this.sendAuthErrorAndClose(ws, "REVOKED_CREDENTIAL", "Your credential is no longer valid.");
+      this.broadcastPeerLeft(peerId, "kicked");
+    }
+  }
+
   public getPeers(): SessionPeer[] {
     return [this.hostPeer, ...Array.from(this.clients.values()).map((c) => c.peer)];
   }

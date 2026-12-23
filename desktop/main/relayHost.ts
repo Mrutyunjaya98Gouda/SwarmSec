@@ -364,6 +364,20 @@ export class InternetRelayHost {
     };
   }
 
+  /** Removes members that may no longer take part, such as revoked ones, and changes the key. */
+  public removeMembers(mayStay: (peer: SessionPeer) => boolean): void {
+    for (const [peerId, { peer }] of [...this.admitted]) {
+      if (mayStay(peer)) continue;
+      this.members.delete(peerId);
+      this.evict(peerId, "Your credential is no longer valid.");
+      this.handlePeerRemoved(peerId, "kicked");
+    }
+  }
+
+  private evict(peerId: string, reason: string): void {
+    this.sendWire({ v: RELAY_PROTOCOL_VERSION, type: "relay_evict_peer", roomId: this.roomId, peerId, reason });
+  }
+
   public revokeInvite(): void {
     this.inviteRevoked = true;
   }
@@ -943,13 +957,7 @@ export class InternetRelayHost {
     const now = Date.now();
     for (const [peerId, entry] of this.admitted.entries()) {
       if (now - entry.lastHeartbeatMs > HEARTBEAT_TIMEOUT_MS) {
-        this.sendWire({
-          v: RELAY_PROTOCOL_VERSION,
-          type: "relay_evict_peer",
-          roomId: this.roomId,
-          peerId,
-          reason: "Heartbeat timeout",
-        });
+        this.evict(peerId, "Heartbeat timeout");
         this.handlePeerRemoved(peerId, "timeout");
       }
     }

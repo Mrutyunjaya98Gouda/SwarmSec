@@ -10,6 +10,7 @@ import {
   parseInternetInviteToken,
   SignalingMessageSchema,
   type PeerRole,
+  type SessionPeer,
   type SignalingMessage,
 } from "../shared/protocol";
 import { normalizeRelayWssUrl } from "../shared/relayProtocol";
@@ -661,7 +662,21 @@ export function registerIpcHandlers(deps: {
       });
     }
   };
-  const registrarTimer = setInterval(() => void syncRegistrar(), REGISTRAR_SYNC_INTERVAL_MS);
+  /** A member whose credential was revoked or has expired must not go on reading. */
+  const removeInvalidMembers = () => {
+    if (!database.getSettings().requireRegistrarCredential) return;
+    const mayStay = (peer: SessionPeer) => {
+      const url = effectiveRegistrarUrl();
+      const status = registrarClient.knownStatus(peer.registrarCredential?.credential_id, peer.publicKeyB64, url);
+      return status === "verified" || status === "unchecked";
+    };
+    server.removeMembers(mayStay);
+    relayHost?.removeMembers(mayStay);
+  };
+  const registrarTimer = setInterval(
+    () => void syncRegistrar().then(removeInvalidMembers),
+    REGISTRAR_SYNC_INTERVAL_MS
+  );
   const pruneTimer = setInterval(() => {
     if (database.pruneExpired() > 0) pushToRenderer("swarmsec:store-changed", null);
   }, PRUNE_INTERVAL_MS);

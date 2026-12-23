@@ -223,6 +223,20 @@ describe("a hostile joiner", () => {
     expect(await refusal("in time")).toBe("e2ee_auth_ok");
   });
 
+  it("is removed when its credential is revoked during the session, and the others get a new key", async () => {
+    const { inviteCode, roomId, host, events } = await appHost();
+    const bad = await rawJoiner("bad", roomId);
+    await bad.admitted(inviteCode);
+    const good = appMember("good");
+    await good.client.connect(inviteCode);
+    const { peerId } = keyStore("bad").getSummary();
+    host.removeMembers((peer) => peer.peerId !== peerId);
+    await vi.waitFor(() => expect(bad.closed).toBe(true));
+    await vi.waitFor(() => expect(good.client.getGroupKeyEpoch()).toBe(2));
+    expect(events.at(-1)).toMatchObject({ type: "peer_left", peerId, reason: "kicked" });
+    expect(good.client.isConnected()).toBe(true);
+  });
+
   it("that never answers is thrown out, and so is a member that falls silent", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "setInterval", "clearTimeout", "clearInterval", "Date"] });
     const { events, inviteCode, roomId } = await appHost();

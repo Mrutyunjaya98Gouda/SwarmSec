@@ -891,6 +891,171 @@
       }
     },
     {
+      "name": "one_member_names_the_sources_of_all_others",
+      "target_pattern": "[file:hashes.'SHA-256' = 'aa']",
+      "messages": [
+        {
+          "kind": "indicator",
+          "credential_id": "peer-hostile",
+          "timestamp": "2026-05-01T00:00:00Z",
+          "message_id": "msg-1",
+          "payload": {
+            "id": "indicator--00000001",
+            "tlp": "GREEN",
+            "pattern": "[file:hashes.'SHA-256' = 'aa']",
+            "external_references": [
+              {
+                "source_name": "x",
+                "url": "https://blog0.net/r"
+              },
+              {
+                "source_name": "x",
+                "url": "https://blog1.net/r"
+              },
+              {
+                "source_name": "x",
+                "url": "https://blog2.net/r"
+              },
+              {
+                "source_name": "x",
+                "url": "https://blog3.net/r"
+              }
+            ]
+          }
+        },
+        {
+          "kind": "indicator",
+          "credential_id": "peer-honest0",
+          "timestamp": "2026-05-02T00:00:00Z",
+          "message_id": "msg-2",
+          "payload": {
+            "id": "indicator--00000002",
+            "tlp": "GREEN",
+            "pattern": "[file:hashes.'SHA-256' = 'aa']",
+            "external_references": [
+              {
+                "source_name": "x",
+                "url": "https://blog0.net/r"
+              }
+            ]
+          }
+        },
+        {
+          "kind": "indicator",
+          "credential_id": "peer-honest1",
+          "timestamp": "2026-05-02T00:00:00Z",
+          "message_id": "msg-3",
+          "payload": {
+            "id": "indicator--00000003",
+            "tlp": "GREEN",
+            "pattern": "[file:hashes.'SHA-256' = 'aa']",
+            "external_references": [
+              {
+                "source_name": "x",
+                "url": "https://blog1.net/r"
+              }
+            ]
+          }
+        },
+        {
+          "kind": "indicator",
+          "credential_id": "peer-honest2",
+          "timestamp": "2026-05-02T00:00:00Z",
+          "message_id": "msg-4",
+          "payload": {
+            "id": "indicator--00000004",
+            "tlp": "GREEN",
+            "pattern": "[file:hashes.'SHA-256' = 'aa']",
+            "external_references": [
+              {
+                "source_name": "x",
+                "url": "https://blog2.net/r"
+              }
+            ]
+          }
+        },
+        {
+          "kind": "indicator",
+          "credential_id": "peer-honest3",
+          "timestamp": "2026-05-02T00:00:00Z",
+          "message_id": "msg-5",
+          "payload": {
+            "id": "indicator--00000005",
+            "tlp": "GREEN",
+            "pattern": "[file:hashes.'SHA-256' = 'aa']",
+            "external_references": [
+              {
+                "source_name": "x",
+                "url": "https://blog3.net/r"
+              }
+            ]
+          }
+        }
+      ],
+      "expected": {
+        "status": "CONFIRMED \u2014 high corroboration",
+        "local_corroboration_score": 3.0,
+        "independent_sources": 4,
+        "flags": [
+          "feed_overlap"
+        ]
+      }
+    },
+    {
+      "name": "two_links_to_one_site_are_one_source",
+      "target_pattern": "[file:hashes.'SHA-256' = 'aa']",
+      "messages": [
+        {
+          "kind": "indicator",
+          "credential_id": "peer-a",
+          "timestamp": "2026-05-01T00:00:00Z",
+          "message_id": "msg-1",
+          "payload": {
+            "id": "indicator--00000001",
+            "tlp": "GREEN",
+            "pattern": "[file:hashes.'SHA-256' = 'aa']",
+            "external_references": [
+              {
+                "source_name": "x",
+                "url": "https://a.net/1"
+              },
+              {
+                "source_name": "x",
+                "url": "https://a.net/2"
+              }
+            ]
+          }
+        },
+        {
+          "kind": "indicator",
+          "credential_id": "peer-b",
+          "timestamp": "2026-05-02T00:00:00Z",
+          "message_id": "msg-2",
+          "payload": {
+            "id": "indicator--00000002",
+            "tlp": "GREEN",
+            "pattern": "[file:hashes.'SHA-256' = 'aa']",
+            "external_references": [
+              {
+                "source_name": "x",
+                "url": "https://b.net/1"
+              },
+              {
+                "source_name": "x",
+                "url": "https://b.net/2"
+              }
+            ]
+          }
+        }
+      ],
+      "expected": {
+        "status": "CONFIRMED \u2014 medium corroboration",
+        "local_corroboration_score": 1.0,
+        "independent_sources": 2,
+        "flags": []
+      }
+    },
+    {
       "name": "random-0",
       "target_pattern": "[url:value = 'https://feed.example/a']",
       "messages": [
