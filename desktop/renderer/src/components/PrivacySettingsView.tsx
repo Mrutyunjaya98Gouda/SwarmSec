@@ -60,10 +60,10 @@ export function PrivacySettingsView({
   const [medThresh, setMedThresh] = useState(String(settings.thresholds.mediumCorroboration));
   const [highThresh, setHighThresh] = useState(String(settings.thresholds.highCorroboration));
   const [defaultTransport, setDefaultTransport] = useState<ConnectionTransport>(
-    settings.defaultTransport ?? "internet"
+    settings.defaultTransport
   );
   const [internetRelayUrl, setInternetRelayUrl] = useState(settings.internetRelayUrl ?? "");
-  const [enableStun, setEnableStun] = useState(settings.enableStun ?? true);
+  const [enableStun, setEnableStun] = useState(settings.enableStun);
   const [iceServers, setIceServers] = useState<IceServerConfig[]>(
     settings.iceServers?.length ? settings.iceServers : DEFAULT_STUN_LIST
   );
@@ -282,7 +282,7 @@ export function PrivacySettingsView({
               <Label htmlFor="default-relay-url">Default Internet Relay URL (wss://)</Label>
               <Input
                 id="default-relay-url"
-                placeholder="wss://swarmsec.onrender.com"
+                placeholder="wss://relay.example.org"
                 value={internetRelayUrl}
                 onChange={(e) => setInternetRelayUrl(e.target.value)}
                 autoComplete="off"

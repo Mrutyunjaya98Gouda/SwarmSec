@@ -46,6 +46,7 @@ data/
 *.db
 *.sqlite
 *.sqlite.*
+!tests/fixtures/upgrade/*.sqlite
 *.pub
 
 # Desktop Electron build & npm artifacts

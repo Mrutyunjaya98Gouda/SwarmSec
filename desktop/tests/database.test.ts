@@ -1,7 +1,8 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { PEER_ID_REGEX } from "@shared/identity";
 import {
   computePayloadHash,
   formatAsStixPattern,
@@ -12,6 +13,7 @@ import {
   type StixIndicator,
   type StixSighting,
 } from "@shared/reports";
+import { computeAllIndicatorTrust } from "@shared/trust";
 import { SwarmSecDatabase } from "../main/database";
 
 function sampleIndicatorMessage(id: string): SignedThreatMessage {
@@ -78,8 +80,8 @@ describe("SwarmSecDatabase SQLite persistence (v3 STIX 2.1 + Registrar)", () => 
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "swarmsec-db-"));
     try {
       const db1 = await SwarmSecDatabase.open(tmpDir);
-      expect(db1.getStatus().schemaVersion).toBe(3);
-      expect(db1.getSettings().internetRelayUrl).toBe("wss://swarmsec.onrender.com");
+      expect(db1.getStatus().schemaVersion).toBe(4);
+      expect(db1.getSettings().internetRelayUrl).toBe("");
       expect(db1.nextSequenceNumber("peer-11112222333300000000000000000000")).toBe(1);
       expect(db1.nextSequenceNumber("peer-11112222333300000000000000000000")).toBe(2);
 
@@ -135,15 +137,77 @@ describe("SwarmSecDatabase SQLite persistence (v3 STIX 2.1 + Registrar)", () => 
     }
   });
 
+  it("does not touch the file of a newer version", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "swarmsec-newer-"));
+    try {
+      const db = await SwarmSecDatabase.open(tmpDir);
+      const inner = db as unknown as { db: { run(sql: string): void } };
+      inner.db.run("INSERT INTO schema_migrations VALUES (999, '2030-01-01');");
+      db.close();
+      const file = path.join(tmpDir, "swarmsec.sqlite");
+      const before = fs.readFileSync(file);
+      await expect(SwarmSecDatabase.open(tmpDir)).rejects.toThrow(/newer version/);
+      expect(fs.readFileSync(file)).toEqual(before);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
   it("recovers safely when the local SQLite file is corrupted", async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "swarmsec-corrupt-"));
     try {
       fs.writeFileSync(path.join(tmpDir, "swarmsec.sqlite"), "NOT A VALID SQLITE FILE");
       const db = await SwarmSecDatabase.open(tmpDir);
       expect(db.getStatus().recoveredFromCorruption).toBe(true);
-      expect(db.getStatus().schemaVersion).toBe(3);
+      expect(db.getStatus().schemaVersion).toBe(4);
       db.close();
     } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  // The files were written by the code of those versions, see tests/fixtures/upgrade/README.md.
+  it.each(["desktop-0.2.0", "desktop-0.3.0"])("keeps the data of %s", async (version) => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "swarmsec-upgrade-"));
+    // Not beyond the retention time, however long after 2026 this test runs.
+    vi.useFakeTimers({ now: new Date("2026-12-24T00:00:00Z"), toFake: ["Date"] });
+    try {
+      fs.copyFileSync(
+        path.join("tests", "fixtures", "upgrade", `${version}.sqlite`),
+        path.join(tmpDir, "swarmsec.sqlite")
+      );
+      const db = await SwarmSecDatabase.open(tmpDir);
+      expect(db.getStatus()).toMatchObject({
+        schemaVersion: 4,
+        reportCount: 2,
+        opinionCount: 1,
+        recoveredFromCorruption: false,
+      });
+      // The user's own setting stays. The relay that the app chose for the user goes.
+      expect(db.getSettings()).toMatchObject({
+        retentionDays: 90,
+        internetRelayUrl: "",
+        defaultTransport: "lan",
+        enableStun: false,
+      });
+      const [summary] = computeAllIndicatorTrust(db.listMessages());
+      expect(summary.reporters).toHaveLength(2);
+      for (const reporter of summary.reporters) expect(reporter).toMatch(PEER_ID_REGEX);
+      db.updateSettings({ internetRelayUrl: "wss://swarmsec.onrender.com" });
+      db.close();
+
+      // Whoever really wants that relay can still choose it.
+      const again = await SwarmSecDatabase.open(tmpDir);
+      expect(again.getSettings().internetRelayUrl).toBe("wss://swarmsec.onrender.com");
+      expect(again.getStatus().reportCount).toBe(2);
+      again.close();
+
+      // The way back: the old file is still there, and an app that is too old says so.
+      expect(fs.readFileSync(path.join(tmpDir, "swarmsec.sqlite.v3.bak"))).toEqual(
+        fs.readFileSync(path.join("tests", "fixtures", "upgrade", `${version}.sqlite`))
+      );
+    } finally {
+      vi.useRealTimers();
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });

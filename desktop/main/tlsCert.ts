@@ -2,7 +2,7 @@
  * Ephemeral per-session X.509v3 TLS identity for the LAN Host `wss://` server.
  *
  * Uses pure Node.js `node:crypto` (no external `openssl` CLI dependency) to generate
- * a fresh Ed25519 keypair and self-signed X.509v3 certificate whose SHA-256
+ * a fresh P-256 key pair and self-signed X.509v3 certificate whose SHA-256
  * fingerprint is embedded in the session invite token for strict client pinning.
  */
 
@@ -95,11 +95,12 @@ export function generateEphemeralTlsIdentity(
   commonName = "swarmsec-lan-host",
   options?: { sanDns?: string[]; sanIps?: string[] }
 ): EphemeralTlsIdentity {
-  const { privateKey, publicKey } = crypto.generateKeyPairSync("ed25519");
+  const { privateKey, publicKey } = crypto.generateKeyPairSync("ec", { namedCurve: "P-256" });
   const spki = publicKey.export({ type: "spki", format: "der" });
 
-  // OID 1.3.101.112 = Ed25519 (DER: 2b 65 70), OID 2.5.4.3 = commonName (DER: 55 04 03)
-  const ed25519AlgId = derSequence(derOid([0x2b, 0x65, 0x70]));
+  // Not Ed25519: Electron's TLS library, BoringSSL, refuses such certificates, although Node accepts
+  // them. OID 1.2.840.10045.4.3.2 = ecdsa-with-SHA256, OID 2.5.4.3 = commonName.
+  const signatureAlgorithm = derSequence(derOid([0x2a, 0x86, 0x48, 0xce, 0x3d, 0x04, 0x03, 0x02]));
   const name = derSequence(derSet(derSequence(derOid([0x55, 0x04, 0x03]), derUtf8String(commonName))));
 
   const notBefore = new Date(Date.now() - 5 * 60_000);
@@ -116,10 +117,9 @@ export function generateEphemeralTlsIdentity(
     ? [encodeSanExtension(options?.sanDns ?? [], options?.sanIps ?? [])]
     : [];
 
-  // RFC 8410 / X.509v3 TBSCertificate for pure Ed25519
-  const tbs = derSequence(versionV3, serial, ed25519AlgId, name, validity, name, spki, ...extensions);
-  const signature = crypto.sign(null, tbs, privateKey);
-  const certDer = derSequence(tbs, ed25519AlgId, derBitString(signature));
+  const tbs = derSequence(versionV3, serial, signatureAlgorithm, name, validity, name, spki, ...extensions);
+  const signature = crypto.sign("sha256", tbs, privateKey);
+  const certDer = derSequence(tbs, signatureAlgorithm, derBitString(signature));
 
   const certPem = wrapPem("CERTIFICATE", certDer);
   const keyPem = privateKey.export({ type: "pkcs8", format: "pem" }).toString();

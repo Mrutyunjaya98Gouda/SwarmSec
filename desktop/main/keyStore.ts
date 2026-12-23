@@ -91,13 +91,7 @@ export class IdentityKeyStore {
         this.requireKeychainOrOptIn(
           "OS keychain encryption (Electron safeStorage) is unavailable while recovering the keystore."
         );
-        const backup = `${this.keyFilePath}.corrupt.${Date.now()}`;
-        try {
-          fs.renameSync(this.keyFilePath, backup);
-        } catch {
-          // ignore
-        }
-        this.generateAndPersist();
+        this.setAsideAndRegenerate();
         return;
       }
 
@@ -130,11 +124,21 @@ export class IdentityKeyStore {
           return;
         }
       }
+
+      this.requireKeychainOrOptIn("The identity file has a form that this version does not know.");
+      this.setAsideAndRegenerate();
+      return;
     }
 
     this.requireKeychainOrOptIn(
       "OS keychain encryption (Electron safeStorage) is unavailable; SwarmSec refuses to silently store unencrypted private keys."
     );
+    this.generateAndPersist();
+  }
+
+  /** Keeps the old file. A rename that fails must stop the app, or the old key would be lost. */
+  private setAsideAndRegenerate(): void {
+    fs.renameSync(this.keyFilePath, `${this.keyFilePath}.corrupt.${Date.now()}`);
     this.generateAndPersist();
   }
 

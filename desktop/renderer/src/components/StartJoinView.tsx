@@ -463,7 +463,7 @@ export function StartJoinView({
                       </div>
                       <Input
                         id="host-relay-url"
-                        placeholder="wss://swarmsec.onrender.com"
+                        placeholder="wss://relay.example.org"
                         value={relayUrlInput}
                         onChange={(e) => setRelayUrlInput(e.target.value)}
                         autoComplete="off"
@@ -791,7 +791,7 @@ export function StartJoinView({
                   </Label>
                   <Input
                     id="join-relay-override"
-                    placeholder={effectiveJoinRelayUrl || "wss://swarmsec.onrender.com"}
+                    placeholder={effectiveJoinRelayUrl || "wss://relay.example.org"}
                     value={joinRelayOverride}
                     onChange={(e) => setJoinRelayOverride(e.target.value)}
                     autoComplete="off"

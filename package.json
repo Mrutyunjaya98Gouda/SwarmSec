@@ -31,11 +31,13 @@
     "typecheck": "tsc -p desktop/tsconfig.json --noEmit && tsc -p desktop/tsconfig.main.json --noEmit && tsc -p relay/tsconfig.json --noEmit",
     "lint": "eslint --config desktop/eslint.config.js desktop/shared desktop/main desktop/renderer/src desktop/tests relay/src --max-warnings=0",
     "test": "vitest run --config desktop/vitest.config.ts",
+    "test:electron": "ELECTRON_RUN_AS_NODE=1 electron node_modules/vitest/vitest.mjs run --config desktop/vitest.config.ts",
     "test:watch": "vitest --config desktop/vitest.config.ts",
     "pack:dir": "npm run build && electron-builder --dir",
     "pack:linux": "npm run build && electron-builder --linux AppImage",
     "pack:win": "npm run build && electron-builder --win nsis",
-    "pack:mac": "npm run build && electron-builder --mac dmg"
+    "pack:mac": "npm run build && electron-builder --mac dmg",
+    "smoke": "node scripts/smoke-packaged.cjs"
   },
   "dependencies": {
     "@fontsource/inter": "^5.2.5",
@@ -118,13 +120,24 @@
         "dmg",
         "dir"
       ],
-      "category": "public.app-category.developer-tools"
+      "category": "public.app-category.developer-tools",
+      "identity": "-",
+      "hardenedRuntime": false
     },
     "win": {
       "target": [
         "nsis",
         "dir"
       ]
+    },
+    "electronFuses": {
+      "runAsNode": false,
+      "enableNodeOptionsEnvironmentVariable": false,
+      "enableNodeCliInspectArguments": false,
+      "enableEmbeddedAsarIntegrityValidation": true,
+      "onlyLoadAppFromAsar": true,
+      "enableCookieEncryption": true,
+      "grantFileProtocolExtraPrivileges": false
     },
     "publish": null
   },

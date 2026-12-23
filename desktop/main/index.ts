@@ -1,15 +1,8 @@
-/**
- * Electron Main Process Entrypoint.
- *
- * Security hardening:
- * - contextIsolation: true, sandbox: true, nodeIntegration: false, webSecurity: true
- * - Strict Content-Security-Policy header injected on all responses
- * - Blocks navigation away from the local app origin and denies all popup windows
- * - Cleanly shuts down LAN sockets and SQLite database handles on quit
- */
+/** Electron main process: opens the window, starts the services and closes them again. */
 
 import path from "node:path";
-import { app, BrowserWindow, safeStorage, session } from "electron";
+import { app, BrowserWindow, dialog, protocol, safeStorage, session } from "electron";
+import { APP_SCHEME, APP_URL, isAppPage, serveAppFile } from "./appWindow";
 import { SwarmSecDatabase } from "./database";
 import { registerIpcHandlers, type SessionRuntime } from "./ipc";
 import { IdentityKeyStore, KeyStoreUnavailableError } from "./keyStore";
@@ -24,25 +17,26 @@ let mainWindow: BrowserWindow | null = null;
 let database: SwarmSecDatabase | null = null;
 let runtime: SessionRuntime | null = null;
 
-function applyStrictCsp(): void {
-  const isDev = Boolean(process.env.SWARMSEC_DEV_URL);
-  const csp = isDev
-    ? "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' data: blob:; connect-src 'self' ws: wss: http://localhost:5179;"
-    : "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' data: blob:; connect-src 'self' wss:;";
+// Only a source checkout may load the page from Vite. An installed app ignores the variable.
+const devUrl = app.isPackaged ? undefined : process.env.SWARMSEC_DEV_URL;
 
-  session.defaultSession.webRequest.onHeadersReceived((details, callback) => {
-    callback({
-      responseHeaders: {
-        ...details.responseHeaders,
-        "Content-Security-Policy": [csp],
-      },
-    });
-  });
+protocol.registerSchemesAsPrivileged([
+  { scheme: APP_SCHEME, privileges: { standard: true, secure: true } },
+]);
 
-  // Deny unnecessary OS/device permissions (camera, microphone, geolocation, etc.)
-  session.defaultSession.setPermissionRequestHandler((_wc, _permission, callback) => {
-    callback(false);
-  });
+function restrictSession(): void {
+  const root = path.resolve(__dirname, "..", "..", "dist");
+  protocol.handle(APP_SCHEME, (request) => serveAppFile(root, request.url));
+
+  // The page may write to the clipboard for its copy buttons, and nothing else.
+  const allowed = (permission: string, url: string) =>
+    permission === "clipboard-sanitized-write" && isAppPage(url, devUrl);
+  session.defaultSession.setPermissionRequestHandler((_contents, permission, callback, details) =>
+    callback(allowed(permission, details.requestingUrl))
+  );
+  session.defaultSession.setPermissionCheckHandler((_contents, permission, origin) =>
+    allowed(permission, origin.endsWith("/") ? origin : `${origin}/`)
+  );
 }
 
 function createWindow(): BrowserWindow {
@@ -66,22 +60,15 @@ function createWindow(): BrowserWindow {
     },
   });
 
-  // Restrict external navigation & popups
   win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
-  win.webContents.on("will-navigate", (event, targetUrl) => {
-    const devUrl = process.env.SWARMSEC_DEV_URL;
-    if (devUrl && targetUrl.startsWith(devUrl)) return;
-    if (targetUrl.startsWith("file://")) return;
+  win.webContents.on("will-attach-webview", (event) => event.preventDefault());
+  win.webContents.on("will-frame-navigate", (event) => {
+    if (event.isMainFrame && isAppPage(event.url, devUrl)) return;
     event.preventDefault();
-    logger.warn("Blocked external navigation attempt", { url: targetUrl });
+    logger.warn("Blocked navigation", { url: event.url });
   });
 
-  if (process.env.SWARMSEC_DEV_URL) {
-    void win.loadURL(process.env.SWARMSEC_DEV_URL);
-  } else {
-    const indexHtml = path.resolve(__dirname, "..", "..", "dist", "index.html");
-    void win.loadFile(indexHtml);
-  }
+  void win.loadURL(devUrl ?? APP_URL);
 
   win.on("closed", () => {
     mainWindow = null;
@@ -90,8 +77,13 @@ function createWindow(): BrowserWindow {
   return win;
 }
 
+/** Without a keyring, Chromium on Linux "encrypts" with a password that is in its source code. */
+function hasRealKeyring(): boolean {
+  return process.platform !== "linux" || safeStorage.getSelectedStorageBackend() !== "basic_text";
+}
+
 app.whenReady().then(async () => {
-  applyStrictCsp();
+  restrictSession();
 
   const allowInsecurePlaintext =
     process.argv.includes("--insecure-test-keystore") ||
@@ -102,7 +94,7 @@ app.whenReady().then(async () => {
   let keystoreError: string | undefined;
   try {
     keyStore = new IdentityKeyStore(dataDir, {
-      safeStorage,
+      safeStorage: hasRealKeyring() ? safeStorage : undefined,
       allowInsecurePlaintext,
     });
   } catch (err) {
@@ -118,6 +110,7 @@ app.whenReady().then(async () => {
 
   runtime = registerIpcHandlers({
     getWindow: () => mainWindow,
+    isTrustedSender: (frame) => frame?.parent === null && isAppPage(frame.url, devUrl),
     keyStore,
     keystoreError,
     database,
@@ -140,6 +133,7 @@ app.whenReady().then(async () => {
   logger.error("Fatal error during SwarmSec startup", {
     error: err instanceof Error ? err.stack ?? err.message : String(err),
   });
+  dialog.showErrorBox("SwarmSec can't start", err instanceof Error ? err.message : String(err));
   app.exit(1);
 });
 

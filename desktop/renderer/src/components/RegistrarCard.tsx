@@ -223,7 +223,7 @@ export function RegistrarCard({
             <Label htmlFor="registrar-url-input">Registrar Server URL</Label>
             <Input
               id="registrar-url-input"
-              placeholder="https://swarmsec-registrar.onrender.com (or http://127.0.0.1:8000)"
+              placeholder="https://registrar.example.org (or http://127.0.0.1:8000)"
               value={urlInput}
               onChange={(e) => setUrlInput(e.target.value)}
               autoComplete="off"

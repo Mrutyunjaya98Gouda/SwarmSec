@@ -2,7 +2,7 @@
  * Narrow, Zod-validated IPC handler registry for Electron Main Process.
  */
 
-import { ipcMain, type BrowserWindow } from "electron";
+import { ipcMain, type BrowserWindow, type WebFrameMain } from "electron";
 import { z } from "zod";
 import type { ConnectionState, ConnectionTransport, LinkMode } from "../shared/events";
 import {
@@ -176,11 +176,21 @@ export interface SessionRuntime {
 
 export function registerIpcHandlers(deps: {
   getWindow: () => BrowserWindow | null;
+  isTrustedSender: (frame: WebFrameMain | null) => boolean;
   keyStore: IdentityKeyStore | null;
   keystoreError?: string;
   database: SwarmSecDatabase;
 }): SessionRuntime {
   const { getWindow, keyStore, keystoreError, database } = deps;
+
+  const handle = (channel: string, listener: (event: unknown, raw?: unknown) => unknown) =>
+    ipcMain.handle(channel, (event, raw?: unknown) => {
+      if (!deps.isTrustedSender(event.senderFrame)) {
+        logger.error("Refused a call from a page that is not the app", { channel });
+        throw new Error("Refused.");
+      }
+      return listener(event, raw);
+    });
 
   const requireKeyStore = (): IdentityKeyStore => {
     if (!keyStore) {
@@ -319,7 +329,7 @@ export function registerIpcHandlers(deps: {
     activeClientTransport = null;
   };
 
-  ipcMain.handle("swarmsec:get-keystore-status", () => {
+  handle("swarmsec:get-keystore-status", () => {
     if (!keyStore) {
       return {
         available: false,
@@ -333,8 +343,8 @@ export function registerIpcHandlers(deps: {
     };
   });
 
-  ipcMain.handle("swarmsec:get-identity", () => requireKeyStore().getSummary());
-  ipcMain.handle("swarmsec:rotate-identity", () => {
+  handle("swarmsec:get-identity", () => requireKeyStore().getSummary());
+  handle("swarmsec:rotate-identity", () => {
     const next = requireKeyStore().rotate();
     const existingReg = database.getRegistrarRecord();
     if (existingReg) {
@@ -345,8 +355,8 @@ export function registerIpcHandlers(deps: {
     }
     return next;
   });
-  ipcMain.handle("swarmsec:get-registrar-status", () => getActiveLocalRegistrarRecord());
-  ipcMain.handle("swarmsec:register-with-registrar", async (_evt, raw) => {
+  handle("swarmsec:get-registrar-status", () => getActiveLocalRegistrarRecord());
+  handle("swarmsec:register-with-registrar", async (_evt, raw) => {
     const ks = requireKeyStore();
     const params = RegisterOrgSchema.parse(raw);
     const record = await registrarClient.registerOrganization({
@@ -359,7 +369,7 @@ export function registerIpcHandlers(deps: {
     database.updateSettings({ registrarUrl: record.registrarUrl });
     return record;
   });
-  ipcMain.handle("swarmsec:refresh-registrar-status", async () => {
+  handle("swarmsec:refresh-registrar-status", async () => {
     const ks = requireKeyStore();
     const existing = database.getRegistrarRecord();
     if (!existing) return null;
@@ -370,19 +380,19 @@ export function registerIpcHandlers(deps: {
     database.saveRegistrarRecord(updated);
     return updated;
   });
-  ipcMain.handle("swarmsec:clear-registrar-credential", () => {
+  handle("swarmsec:clear-registrar-credential", () => {
     database.clearRegistrarRecord();
     registrarClient.clearCaches();
   });
-  ipcMain.handle("swarmsec:get-settings", () => database.getSettings());
-  ipcMain.handle("swarmsec:update-settings", (_evt, raw) => {
+  handle("swarmsec:get-settings", () => database.getSettings());
+  handle("swarmsec:update-settings", (_evt, raw) => {
     const patch = SettingsPatchSchema.parse(raw);
     return database.updateSettings(patch);
   });
-  ipcMain.handle("swarmsec:get-db-status", () => database.getStatus());
-  ipcMain.handle("swarmsec:list-messages", () => database.listMessages());
+  handle("swarmsec:get-db-status", () => database.getStatus());
+  handle("swarmsec:list-messages", () => database.listMessages());
 
-  ipcMain.handle("swarmsec:wipe-data", async (_evt, raw) => {
+  handle("swarmsec:wipe-data", async (_evt, raw) => {
     const opts = WipeSchema.parse(raw ?? {});
     await stopAllTransports("Local data wipe requested");
     emitState("idle", "Session closed and local data wiped");
@@ -393,7 +403,7 @@ export function registerIpcHandlers(deps: {
     return database.wipeAllData();
   });
 
-  ipcMain.handle("swarmsec:start-host", async (_evt, raw) => {
+  handle("swarmsec:start-host", async (_evt, raw) => {
     const ks = requireKeyStore();
     const opts = StartHostSchema.parse(raw);
     const settings = database.getSettings();
@@ -435,7 +445,7 @@ export function registerIpcHandlers(deps: {
     return info;
   });
 
-  ipcMain.handle("swarmsec:rotate-invite", (_evt, raw) => {
+  handle("swarmsec:rotate-invite", (_evt, raw) => {
     requireKeyStore();
     const opts = RotateInviteSchema.parse(raw);
     if (relayHost?.isRunning()) {
@@ -444,7 +454,7 @@ export function registerIpcHandlers(deps: {
     return server.rotateInvite(opts.inviteTtlMinutes);
   });
 
-  ipcMain.handle("swarmsec:revoke-invite", () => {
+  handle("swarmsec:revoke-invite", () => {
     requireKeyStore();
     if (relayHost?.isRunning()) {
       relayHost.revokeInvite();
@@ -454,13 +464,13 @@ export function registerIpcHandlers(deps: {
     return { revoked: true as const };
   });
 
-  ipcMain.handle("swarmsec:stop-host", async () => {
+  handle("swarmsec:stop-host", async () => {
     await server.stop("Host stopped the session");
     if (relayHost) await relayHost.stop("Host stopped the session");
     emitState("disconnected", "Host session stopped");
   });
 
-  ipcMain.handle("swarmsec:join-session", async (_evt, raw) => {
+  handle("swarmsec:join-session", async (_evt, raw) => {
     requireKeyStore();
     const params = JoinSessionSchema.parse(raw);
     const settings = database.getSettings();
@@ -488,14 +498,14 @@ export function registerIpcHandlers(deps: {
     return client!.connect(params.hostAddress, params.inviteCode);
   });
 
-  ipcMain.handle("swarmsec:leave-session", async () => {
+  handle("swarmsec:leave-session", async () => {
     if (client) await client.disconnect();
     if (relayClient) await relayClient.disconnect();
     activeClientTransport = null;
     emitState("disconnected", "Left session");
   });
 
-  ipcMain.handle("swarmsec:reconnect-session", async () => {
+  handle("swarmsec:reconnect-session", async () => {
     requireKeyStore();
     if (activeClientTransport === "internet") {
       return relayClient!.reconnect();
@@ -503,7 +513,7 @@ export function registerIpcHandlers(deps: {
     return client!.reconnect();
   });
 
-  ipcMain.handle("swarmsec:send-signaling", (_evt, raw) => {
+  handle("swarmsec:send-signaling", (_evt, raw) => {
     const msg = SignalingMessageSchema.parse(raw) as SignalingMessage;
     if (relayHost?.isRunning()) {
       relayHost.sendFromHost(msg);
@@ -528,7 +538,7 @@ export function registerIpcHandlers(deps: {
     return signed;
   };
 
-  ipcMain.handle("swarmsec:create-report", (_evt, raw) => {
+  handle("swarmsec:create-report", (_evt, raw) => {
     const input = CreateReportSchema.parse(raw);
     const normalized = normalizeIndicator(input.indicatorType, input.indicatorValue);
     if (!normalized.ok) {
@@ -560,7 +570,7 @@ export function registerIpcHandlers(deps: {
     return signAndStore(payload, nowIso);
   });
 
-  ipcMain.handle("swarmsec:create-sighting", (_evt, raw) => {
+  handle("swarmsec:create-sighting", (_evt, raw) => {
     const input = CreateSightingSchema.parse(raw);
     const nowIso = new Date().toISOString();
     const trimmedRef = input.externalRef?.trim();
@@ -584,7 +594,7 @@ export function registerIpcHandlers(deps: {
     return signAndStore(payload, nowIso);
   });
 
-  ipcMain.handle("swarmsec:create-opinion", (_evt, raw) => {
+  handle("swarmsec:create-opinion", (_evt, raw) => {
     const input = CreateOpinionSchema.parse(raw);
     const nowIso = new Date().toISOString();
 
@@ -602,7 +612,7 @@ export function registerIpcHandlers(deps: {
     return signAndStore(payload, nowIso);
   });
 
-  ipcMain.handle("swarmsec:verify-and-store", async (_evt, raw) => {
+  handle("swarmsec:verify-and-store", async (_evt, raw) => {
     const { message, transportMode } = VerifyAndStoreSchema.parse(raw) as {
       message: SignedThreatMessage;
       transportMode: LinkMode | "local" | "simulation";
