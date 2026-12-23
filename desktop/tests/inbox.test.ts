@@ -4,7 +4,7 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { registrarFingerprint, type TransparencyLogEntry } from "@shared/registrar";
 import { TLP_GREEN_MARKING_ID } from "@shared/reports";
-import { MAX_STORED_PER_SENDER, SwarmSecDatabase } from "../main/database";
+import { MAX_STORED_MESSAGES, MAX_STORED_PER_SENDER, SwarmSecDatabase } from "../main/database";
 import { listRecords, receiveMessage } from "../main/inbox";
 import { IdentityKeyStore } from "../main/keyStore";
 import { createSignedMessage } from "../main/messages";
@@ -81,6 +81,74 @@ describe("messages from other peers", () => {
     expect(await receive(message())).toMatchObject({ stored: false });
     const other = new IdentityKeyStore(path.join(dir, "other"), { allowInsecurePlaintext: true });
     expect(await receive(message({ from: other }))).toEqual({ stored: true });
+  });
+
+  /** Fills the store with copies of one message, each under another ID. */
+  const fill = (count: number, copy: (i: number) => Partial<ReturnType<typeof message>["envelope"]>) => {
+    const template = message();
+    for (let i = 0; i < count; i++) {
+      const envelope = { ...template.envelope, message_id: `msg-fill-${sequence++}`, ...copy(i) };
+      database.saveMessage({ ...template, envelope }, "relayed");
+    }
+  };
+  const senders = () => {
+    const counts: Record<string, number> = {};
+    for (const { message: m } of database.listMessages()) {
+      counts[m.envelope.credential_id] = (counts[m.envelope.credential_id] ?? 0) + 1;
+    }
+    return counts;
+  };
+
+  it("of invented senders can't keep out members with a credential", async () => {
+    await sync();
+    database.updateSettings({ requireRegistrarCredential: true });
+    database.saveMessage(message(), "local");
+    fill(MAX_STORED_MESSAGES - 1, (i) => ({ credential_id: `peer-invented-${i}` }));
+    const real = message({ credential: "cred-1" });
+    expect(await receive(real)).toEqual({ stored: true });
+    const kept = database.listMessages();
+    expect(kept.filter((r) => r.transportMode === "local")).toHaveLength(1);
+    expect(kept.some((r) => r.message.envelope.message_id === real.envelope.message_id)).toBe(true);
+    expect(kept.length).toBeGreaterThan(MAX_STORED_MESSAGES - 2_000);
+  });
+
+  it("of a few loud members make room for a quiet one, but not the other way around", async () => {
+    fill(MAX_STORED_MESSAGES, (i) => ({ credential_id: `peer-loud-${i % 10}` }));
+    expect(await receive(message())).toEqual({ stored: true });
+    const counts = senders();
+    expect(counts[sender.getSummary().peerId]).toBe(1);
+    expect(Object.values(counts).filter((n) => n === 1_900)).toHaveLength(10);
+  });
+
+  it("of senders without a credential remove nothing from a full store", async () => {
+    await sync();
+    database.updateSettings({ requireRegistrarCredential: true });
+    const envelope = message({ credential: "cred-1" }).envelope;
+    fill(MAX_STORED_MESSAGES, (i) => ({
+      ...envelope,
+      message_id: `msg-fill-${i}`,
+      credential_id: `peer-${i % 10}`,
+    }));
+    expect(await receive(message())).toMatchObject({ stored: false }); // has no credential
+    expect(database.listMessages()).toHaveLength(MAX_STORED_MESSAGES);
+    expect(await receive(message({ credential: "cred-1" }))).toEqual({ stored: true });
+  });
+
+  it("of a loud sender in a full store don't block a quiet one after them", async () => {
+    const loud = sender.getSummary().peerId;
+    fill(MAX_STORED_MESSAGES, (i) => ({ credential_id: i % 11 ? `peer-${i % 11}` : loud }));
+    expect(await receive(message())).toMatchObject({ stored: false });
+    const quiet = new IdentityKeyStore(path.join(dir, "quiet"), { allowInsecurePlaintext: true });
+    expect(await receive(message({ from: quiet }))).toEqual({ stored: true });
+  });
+
+  it("are refused if everybody in a full store has as few", async () => {
+    fill(MAX_STORED_MESSAGES, (i) => ({ credential_id: `peer-quiet-${i}` }));
+    expect(await receive(message())).toEqual({ stored: false, reason: "The store is full." });
+    const start = Date.now();
+    for (let i = 0; i < 50; i++) await receive(message()); // does not search each time
+    expect(Date.now() - start).toBeLessThan(2_000);
+    expect(database.listMessages()).toHaveLength(MAX_STORED_MESSAGES);
   });
 
   it("do not come back after their retention time", async () => {

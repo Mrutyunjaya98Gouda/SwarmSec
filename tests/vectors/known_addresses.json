@@ -217,7 +217,7 @@
  [
   "8.8.8.8",
   [],
-  null
+  "Google Public DNS"
  ],
  [
   "[url:value = 'http://evil.net/' AND ipv4-addr:value = '9.9.9.9']",
@@ -226,6 +226,101 @@
  ],
  [
   "",
+  [],
+  null
+ ],
+ [
+  "[ipv4-addr:value IN ('45.83.64.1', '8.8.8.8')]",
+  [],
+  "Google Public DNS"
+ ],
+ [
+  "[ipv4-addr:value ISSUBSET '8.8.8.0/24']",
+  [],
+  "Google Public DNS"
+ ],
+ [
+  "[ipv4-addr:value == '8.8.8.8']",
+  [],
+  "Google Public DNS"
+ ],
+ [
+  "[ipv4-addr:value /* x */ = '8.8.8.8']",
+  [],
+  "Google Public DNS"
+ ],
+ [
+  "[ipv4-addr:'value' = '8.8.8.8']",
+  [],
+  "Google Public DNS"
+ ],
+ [
+  "[network-traffic:dst_ref.value = '8.8.8.8']",
+  [],
+  "Google Public DNS"
+ ],
+ [
+  "[network-traffic:extensions.'http-request-ext'.request_header.Host = 'dns.localhost']",
+  [],
+  "this computer (RFC 6761)"
+ ],
+ [
+  "[x-tool:peer = '8.8.8.8']",
+  [],
+  "Google Public DNS"
+ ],
+ [
+  "[url:value = 'http://8.8.8.8:/x']",
+  [],
+  "Google Public DNS"
+ ],
+ [
+  "http://user@8.8.8.8/x",
+  [],
+  "Google Public DNS"
+ ],
+ [
+  "[ipv4-addr:value LIKE '8.8.%']",
+  [],
+  "more than what it names"
+ ],
+ [
+  "[ipv4-addr:value MATCHES '.*']",
+  [],
+  "more than what it names"
+ ],
+ [
+  "[ipv4-addr:value != '45.83.64.1']",
+  [],
+  "more than what it names"
+ ],
+ [
+  "[NOT ipv4-addr:value = '45.83.64.1']",
+  [],
+  "more than what it names"
+ ],
+ [
+  "[file:name != 'evil.exe']",
+  [],
+  "more than what it names"
+ ],
+ [
+  "[file:name LIKE '%.exe']",
+  [],
+  null
+ ],
+ [
+  "[file:name = 'localhost']",
+  [],
+  null
+ ],
+ [
+  "[file:name = 'not like != this']",
+  [],
+  null
+ ],
+ [
+  "[ipv4-addr:value = '45.83.64.1' AND network-traffic:dst_port = 443]",
   [],
   null
  ]

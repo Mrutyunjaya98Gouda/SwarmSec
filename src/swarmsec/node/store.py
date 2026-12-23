@@ -54,6 +54,10 @@ class NodeStore:
             ).fetchone()
         return row[0]
 
+    def remove_message(self, message_id: str) -> None:
+        with closing(self._connect()) as conn, conn:
+            conn.execute("DELETE FROM messages WHERE message_id = ?", (message_id,))
+
     def load_messages(self) -> list[tuple[SwarmSecMessage, str]]:
         with closing(self._connect()) as conn:
             rows = conn.execute("SELECT body, first_seen FROM messages ORDER BY rowid").fetchall()

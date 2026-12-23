@@ -75,3 +75,19 @@ Blocking a public DNS server or your own shop hurts, whoever reports it, and col
 ## 18. No package registry, no automatic update (23 Dec 2026)
 
 The packages are not signed yet. An app that updates itself from an unsigned source would trust whoever controls that source.
+
+## 19. Only the structure of a pattern has a weight (23 Dec 2026)
+
+The weight looked for words such as `jarm` in the whole pattern, also in its values, and multiplied without a limit. Two members reached "high corroboration" with a needless condition. Now values are left out, the weakest alternative of an `OR` decides, and the weight is at most 1.4. So two members never reach 2.0 and three never 3.0. An exact pattern counts a little less than before.
+
+## 20. A full store drops the loudest, not the latest (23 Dec 2026)
+
+Until now a full node or app refused everything new, so whoever filled it first kept the others out. Now the oldest report of the sender with the most reports goes, as long as that sender has more than the new one. Revoked senders go first, and own reports stay. Many colluding members can still push out old reports of others that send a lot.
+
+## 21. Members sign their questions to a node (23 Dec 2026)
+
+Anyone who reached a node's port could fetch all TLP:GREEN reports. A login would need a state on both sides. A signature with the key that a member already has needs none. A copied question works for five minutes, and only shows what its owner may read anyway.
+
+## 22. The STIX feed leaves out what one member alone says (23 Dec 2026)
+
+A program that reads the feed sees no score. So by default it gets only what has "medium corroboration", and only objects that the `stix2` library of OASIS accepts. We checked that with 5,540 random indicators in version 3.0.1. Longer patterns with `FOLLOWEDBY` or `WITHIN`, and rarer kinds of hash, stay in the ranking only.

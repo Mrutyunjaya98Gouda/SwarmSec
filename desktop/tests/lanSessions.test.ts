@@ -162,6 +162,22 @@ describe("the host", () => {
     expect(await join("c")).toBe("auth_ok");
   });
 
+  it("removes a member whose credential is revoked during the session", async () => {
+    const host = await appHost();
+    const [bad, good] = [await scriptedGuest(host, "bad"), await scriptedGuest(host, "good")];
+    for (const guest of [bad, good]) {
+      guest.say(guest.answer());
+      expect(await guest.reply()).toBe("auth_ok");
+    }
+    host.server.removeMembers((peer) => peer.peerId !== bad.peerId);
+    await vi.waitFor(() => expect(bad.isClosed()).toBe(true));
+    expect(bad.received.at(-1)).toMatchObject({ type: "auth_error", code: "REVOKED_CREDENTIAL" });
+    const left = { type: "peer_left", peerId: bad.peerId, reason: "kicked" };
+    await vi.waitFor(() => expect(good.received.at(-1)).toMatchObject(left));
+    expect(good.isClosed()).toBe(false);
+    expect(host.server.getPeers()).toHaveLength(2);
+  });
+
   it("passes on what members say in their own name, only to the addressee", async () => {
     const host = await appHost();
     const [one, two, three] = [

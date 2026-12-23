@@ -70,7 +70,7 @@ def test_any_pattern_has_a_weight(text):
 def test_junk_is_refused_by_every_open_endpoint(swarm, body):
     with TestClient(node.app) as client:
         for path in ("/gossip", "/gossip/revocation", "/messages/fetch", "/peers/register"):
-            assert client.post(path, json=body).status_code in (400, 403, 422)
+            assert client.post(path, json=body).status_code in (400, 401, 403, 422)
 
 
 @pytest.mark.parametrize("change", [

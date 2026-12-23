@@ -322,14 +322,25 @@ export class SwarmSecDatabase {
     if (payload.type === "indicator" && Date.parse(payload.valid_until ?? "") < cutoff) {
       return "The report has expired.";
     }
-    const [total, fromSender] = this.db.exec(
-      `SELECT (SELECT COUNT(*) FROM threat_messages),
-              (SELECT COUNT(*) FROM threat_messages WHERE sender_cred_id = ?);`,
-      [envelope.credential_id]
-    )[0].values[0] as number[];
-    if (total >= MAX_STORED_MESSAGES) return "The store is full.";
-    if (fromSender >= MAX_STORED_PER_SENDER) return "The sender has too many messages.";
-    return null;
+    if (this.countFrom(envelope.credential_id) < MAX_STORED_PER_SENDER) return null;
+    return "The sender has too many messages.";
+  }
+
+  public countFrom(sender: string): number {
+    const query = "SELECT COUNT(*) FROM threat_messages WHERE sender_cred_id = ?;";
+    return this.db.exec(query, [sender])[0].values[0][0] as number;
+  }
+
+  public isFull(): boolean {
+    const total = this.db.exec("SELECT COUNT(*) FROM threat_messages;")[0].values[0][0] as number;
+    return total >= MAX_STORED_MESSAGES;
+  }
+
+  public removeMessages(messageIds: string[]): void {
+    this.db.run("BEGIN;");
+    for (const id of messageIds) this.db.run("DELETE FROM threat_messages WHERE message_id = ?;", [id]);
+    this.db.run("COMMIT;");
+    this.persistSoon();
   }
 
   public listMessages(): Pick<StoredThreatRecord, "message" | "receivedAt" | "transportMode">[] {

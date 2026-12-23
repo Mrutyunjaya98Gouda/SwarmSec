@@ -123,7 +123,55 @@
     },
     {
       "pattern": "[url:value = 'https://a.example' OR url:value='https://b.example/x']",
+      "expected": 0.8
+    },
+    {
+      "pattern": "[ipv4-addr:value = '198.41.0.4' AND x:text = 'windows-registry-key network-traffic:dst_port jarm']",
+      "expected": 0.6
+    },
+    {
+      "pattern": "[ipv4-addr:value = '198.41.0.4' /* windows-registry-key jarm */]",
+      "expected": 0.5
+    },
+    {
+      "pattern": "[ipv4-addr:value = '1' /* md5",
+      "expected": 0.5
+    },
+    {
+      "pattern": "[ipv4-addr:value = '198.41.0.4' OR file:hashes.'SHA-256' = 'aa']",
+      "expected": 0.5
+    },
+    {
+      "pattern": "[domain-name:value = 'md5.net']",
+      "expected": 0.7
+    },
+    {
+      "pattern": "[windows-registry-key:key = 'a' AND network-traffic:dst_port = 1 AND x509-certificate:hashes.MD5 = 'a']",
+      "expected": 1.4
+    },
+    {
+      "pattern": "[file:name = 'it\\'s md5']",
+      "expected": 0.5
+    },
+    {
+      "pattern": "[file:name = 'md5",
+      "expected": 0.5
+    },
+    {
+      "pattern": "[file:hashes.'SHA-256' = 'aa'\tAND file:size = 1]",
       "expected": 1.2
+    },
+    {
+      "pattern": "[url:value = 'https://a.net/x' AND file:name = 'x']",
+      "expected": 1.4
+    },
+    {
+      "pattern": "[x:android = 'a']",
+      "expected": 0.5
+    },
+    {
+      "pattern": "[domain-name:value = '\u0130 md5']",
+      "expected": 0.7
     }
   ],
   "scoring_vectors": [
@@ -840,6 +888,171 @@
         "flags": [
           "velocity_burst_penalty"
         ]
+      }
+    },
+    {
+      "name": "one_member_names_the_sources_of_all_others",
+      "target_pattern": "[file:hashes.'SHA-256' = 'aa']",
+      "messages": [
+        {
+          "kind": "indicator",
+          "credential_id": "peer-hostile",
+          "timestamp": "2026-05-01T00:00:00Z",
+          "message_id": "msg-1",
+          "payload": {
+            "id": "indicator--00000001",
+            "tlp": "GREEN",
+            "pattern": "[file:hashes.'SHA-256' = 'aa']",
+            "external_references": [
+              {
+                "source_name": "x",
+                "url": "https://blog0.net/r"
+              },
+              {
+                "source_name": "x",
+                "url": "https://blog1.net/r"
+              },
+              {
+                "source_name": "x",
+                "url": "https://blog2.net/r"
+              },
+              {
+                "source_name": "x",
+                "url": "https://blog3.net/r"
+              }
+            ]
+          }
+        },
+        {
+          "kind": "indicator",
+          "credential_id": "peer-honest0",
+          "timestamp": "2026-05-02T00:00:00Z",
+          "message_id": "msg-2",
+          "payload": {
+            "id": "indicator--00000002",
+            "tlp": "GREEN",
+            "pattern": "[file:hashes.'SHA-256' = 'aa']",
+            "external_references": [
+              {
+                "source_name": "x",
+                "url": "https://blog0.net/r"
+              }
+            ]
+          }
+        },
+        {
+          "kind": "indicator",
+          "credential_id": "peer-honest1",
+          "timestamp": "2026-05-02T00:00:00Z",
+          "message_id": "msg-3",
+          "payload": {
+            "id": "indicator--00000003",
+            "tlp": "GREEN",
+            "pattern": "[file:hashes.'SHA-256' = 'aa']",
+            "external_references": [
+              {
+                "source_name": "x",
+                "url": "https://blog1.net/r"
+              }
+            ]
+          }
+        },
+        {
+          "kind": "indicator",
+          "credential_id": "peer-honest2",
+          "timestamp": "2026-05-02T00:00:00Z",
+          "message_id": "msg-4",
+          "payload": {
+            "id": "indicator--00000004",
+            "tlp": "GREEN",
+            "pattern": "[file:hashes.'SHA-256' = 'aa']",
+            "external_references": [
+              {
+                "source_name": "x",
+                "url": "https://blog2.net/r"
+              }
+            ]
+          }
+        },
+        {
+          "kind": "indicator",
+          "credential_id": "peer-honest3",
+          "timestamp": "2026-05-02T00:00:00Z",
+          "message_id": "msg-5",
+          "payload": {
+            "id": "indicator--00000005",
+            "tlp": "GREEN",
+            "pattern": "[file:hashes.'SHA-256' = 'aa']",
+            "external_references": [
+              {
+                "source_name": "x",
+                "url": "https://blog3.net/r"
+              }
+            ]
+          }
+        }
+      ],
+      "expected": {
+        "status": "CONFIRMED \u2014 high corroboration",
+        "local_corroboration_score": 3.0,
+        "independent_sources": 4,
+        "flags": [
+          "feed_overlap"
+        ]
+      }
+    },
+    {
+      "name": "two_links_to_one_site_are_one_source",
+      "target_pattern": "[file:hashes.'SHA-256' = 'aa']",
+      "messages": [
+        {
+          "kind": "indicator",
+          "credential_id": "peer-a",
+          "timestamp": "2026-05-01T00:00:00Z",
+          "message_id": "msg-1",
+          "payload": {
+            "id": "indicator--00000001",
+            "tlp": "GREEN",
+            "pattern": "[file:hashes.'SHA-256' = 'aa']",
+            "external_references": [
+              {
+                "source_name": "x",
+                "url": "https://a.net/1"
+              },
+              {
+                "source_name": "x",
+                "url": "https://a.net/2"
+              }
+            ]
+          }
+        },
+        {
+          "kind": "indicator",
+          "credential_id": "peer-b",
+          "timestamp": "2026-05-02T00:00:00Z",
+          "message_id": "msg-2",
+          "payload": {
+            "id": "indicator--00000002",
+            "tlp": "GREEN",
+            "pattern": "[file:hashes.'SHA-256' = 'aa']",
+            "external_references": [
+              {
+                "source_name": "x",
+                "url": "https://b.net/1"
+              },
+              {
+                "source_name": "x",
+                "url": "https://b.net/2"
+              }
+            ]
+          }
+        }
+      ],
+      "expected": {
+        "status": "CONFIRMED \u2014 medium corroboration",
+        "local_corroboration_score": 1.0,
+        "independent_sources": 2,
+        "flags": []
       }
     },
     {
@@ -1653,7 +1866,9 @@
         "status": "CONFIRMED \u2014 medium corroboration",
         "local_corroboration_score": 1.2,
         "independent_sources": 2,
-        "flags": []
+        "flags": [
+          "missing_external_references"
+        ]
       }
     },
     {
@@ -2167,8 +2382,8 @@
         }
       ],
       "expected": {
-        "status": "CONFIRMED \u2014 medium corroboration",
-        "local_corroboration_score": 1.2,
+        "status": "UNCONFIRMED \u2014 insufficient corroboration score",
+        "local_corroboration_score": 0.8,
         "independent_sources": 2,
         "flags": [
           "missing_external_references"
@@ -2930,7 +3145,7 @@
       "expected": {
         "status": "UNCONFIRMED \u2014 single source, awaiting corroboration",
         "local_corroboration_score": 0.0,
-        "independent_sources": 0,
+        "independent_sources": 1,
         "flags": [
           "feed_overlap"
         ]
@@ -4575,7 +4790,8 @@
         "local_corroboration_score": 1.2,
         "independent_sources": 2,
         "flags": [
-          "feedback_downweighted"
+          "feedback_downweighted",
+          "missing_external_references"
         ]
       }
     },
@@ -5290,7 +5506,9 @@
         "status": "CONFIRMED \u2014 medium corroboration",
         "local_corroboration_score": 1.2,
         "independent_sources": 2,
-        "flags": []
+        "flags": [
+          "missing_external_references"
+        ]
       }
     },
     {
@@ -6088,9 +6306,9 @@
         }
       ],
       "expected": {
-        "status": "UNCONFIRMED \u2014 insufficient corroboration score",
-        "local_corroboration_score": 0.8,
-        "independent_sources": 2,
+        "status": "CONFIRMED \u2014 medium corroboration",
+        "local_corroboration_score": 1.6,
+        "independent_sources": 3,
         "flags": [
           "feed_overlap",
           "missing_external_references"

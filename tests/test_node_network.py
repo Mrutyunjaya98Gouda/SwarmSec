@@ -36,8 +36,8 @@ def test_a_node_pins_the_fingerprints_that_the_registrar_prints(network):
         author = network.node(f"author-{expected}", "org-b", free_port(), peers=())
         httpx.post(f"{author}/publish", json={"pattern": PATTERN},
                    headers=network.operator(f"author-{expected}")).raise_for_status()
-        ids = httpx.get(f"{author}/messages/ids").json()
-        message = httpx.post(f"{author}/messages/fetch", json={"ids": ids}).json()[0]
+        ids = network.read(author, f"author-{expected}")
+        message = network.read(author, f"author-{expected}", ids)[0]
         assert httpx.post(f"{url}/gossip", json=message).status_code == expected
 
 

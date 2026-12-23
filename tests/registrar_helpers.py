@@ -7,6 +7,7 @@ import httpx
 
 from swarmsec.crypto.keys import generate_keypair, serialize_public_key
 from swarmsec.crypto.timeutil import utc_now_iso
+from swarmsec.node.access import sign_request
 from swarmsec.registrar.credential import new_credential, sign_document
 from swarmsec.registrar.log_follower import LogFollower
 from swarmsec.registrar.models import CredentialStatusUpdate
@@ -34,6 +35,17 @@ def update_status(credential_id, new_status, *signers):
     )
     sign_document(update, *signers)
     return update
+
+
+def read_as(member_key, credential_id, base="", client=httpx, ids=None):
+    """Read from a node the way another member does: its list of IDs, or the messages with these."""
+    path = "/messages/ids" if ids is None else "/messages/fetch"
+    body = b"" if ids is None else json.dumps({"ids": ids}).encode()
+    headers = {"Content-Type": "application/json", **sign_request(member_key, credential_id, path, body)}
+    method = "GET" if ids is None else "POST"
+    reply = client.request(method, base + path, content=body, headers=headers)
+    assert reply.status_code == 200, reply.text
+    return reply.json()
 
 
 class FakeRegistrar:

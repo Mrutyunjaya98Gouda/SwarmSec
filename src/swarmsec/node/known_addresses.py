@@ -9,19 +9,25 @@ from collections.abc import Iterable
 from importlib.resources import files
 from ipaddress import IPv4Network, IPv6Network, ip_network
 
-from swarmsec.node.scoring import host_and_path
+from swarmsec.node.scoring import LITERAL, SPACE, host_and_path, without_values
 
-_VALUE = re.compile(r"(ipv4-addr|ipv6-addr|domain-name|url):value\s*=\s*'((?:[^'\\]|\\.)+)'", re.I)
+_ADDRESS = re.compile(r"ipv4-addr|ipv6-addr|domain-name|url:|network-traffic")
+_NEGATION = re.compile(r"!=|<>|\bnot\b", re.ASCII)
+_WILDCARD = re.compile(r"[<>]|\b(like|matches|exists|issuperset)\b", re.ASCII)
 _KNOWN: list[tuple[str, str]] = json.loads(
     files("swarmsec.node").joinpath("known_addresses.json").read_text(encoding="utf-8")
 )
+MORE = "more than what it names"
 OWN = "one of your own addresses"
 
 
 def _parse(text: str) -> IPv4Network | IPv6Network | str:
     """A network, or a domain name if it is none."""
-    name = text.strip().lower().rstrip(".")
+    name = text.strip(SPACE).lower().rstrip(".")
     try:
+        # Python also reads "/255.0.0.0" and "%eth0", which are not STIX.
+        if not re.fullmatch(r"[0-9a-f.:]+(/[0-9]{1,3})?", name):
+            return name
         network = ip_network(name, strict=False)
     except ValueError:
         return name
@@ -42,17 +48,29 @@ def _overlap(a: IPv4Network | IPv6Network | str, b: IPv4Network | IPv6Network | 
 _KNOWN_PARSED = [(_parse(address), name) for address, name in _KNOWN]
 
 
+def _target(quoted: str, is_url: bool) -> IPv4Network | IPv6Network | str:
+    value = re.sub(r"\\(.)", r"\1", quoted, flags=re.S)
+    if is_url or "://" in value:
+        host = re.sub(r":[0-9]*\Z", "", host_and_path(value)[0])
+        value = host[1:-1] if host.startswith("[") and host.endswith("]") else host
+    return _parse(value)
+
+
 def known_address(pattern: str, own: Iterable[str] = ()) -> str | None:
-    """Say what a STIX pattern points at if that is a well-known or an own address."""
-    known = [(_parse(address), OWN) for address in own if address.strip()] + _KNOWN_PARSED
-    for kind, quoted in _VALUE.findall(pattern):
-        value = re.sub(r"\\(.)", r"\1", quoted)
-        if kind.lower() == "url":
-            host = re.sub(r"^.*@", "", host_and_path(value)[0])
-            value = re.sub(r":\d*$", "", host)
-            value = value[1:-1] if value.startswith("[") and value.endswith("]") else value
-        target = _parse(value)
-        for address, name in known:
-            if target and _overlap(target, address):
-                return name
-    return None
+    """Say what a STIX pattern points at if that is a well-known or an own address.
+
+    It looks at every value, whatever path and operator it stands with. A warning too many costs a
+    look, a missing one can cost the connection. Names count only in patterns about addresses,
+    because a file may be called "test".
+    """
+    known = [(_parse(address), OWN) for address in own if address.strip(SPACE)] + _KNOWN_PARSED
+    structure = without_values(pattern)
+    is_text = "[" not in pattern  # an address without any STIX around it
+    about_addresses = is_text or bool(_ADDRESS.search(structure))
+    values = [m[2] for m in LITERAL.finditer(pattern) if m[2] is not None and not m[1]]
+    targets = (_target(v, "url:value" in structure) for v in ([pattern] if is_text else values))
+    named = (t for t in targets if t and (about_addresses or not isinstance(t, str)))
+    if match := next((name for t in named for address, name in known if _overlap(t, address)), None):
+        return match
+    is_open = _NEGATION.search(structure) or (about_addresses and _WILDCARD.search(structure))
+    return MORE if is_open and not is_text else None

@@ -296,7 +296,8 @@ describe("SwarmSecDatabase SQLite persistence (v3 STIX 2.1 + Registrar)", () => 
         db.saveMessage(from(`peer-${i % 10}`, `${10_000_000 + i}`), "relayed");
         if (i === MAX_STORED_MESSAGES - 2) expect(db.refusal(from("peer-0", "1"))).toMatch(/sender/);
       }
-      expect(db.refusal(from("new", "1"))).toMatch(/full/);
+      expect(db.refusal(from("new", "1"))).toBeNull();
+      expect(db.isFull()).toBe(true); // what happens then: inbox.test.ts
       db.saveMessage(message, "local");
       expect(db.getStatus().reportCount).toBe(MAX_STORED_MESSAGES + 1);
     } finally {

@@ -35,11 +35,18 @@ PYTHONPATH=src python -m tests.benchmark      # node and registrar, about 30 sec
 | Memory of the node with 2,000 reports | 85 MB |
 | Restart with all reports, until healthy | 0.9 s |
 
+A node with many reports, measured with Python 3.13.18 and `python -m tests.benchmark_full 100000`, while somebody watches the ranking and new reports arrive:
+
+| What | 20,000 reports | 100,000 reports, the most that a node keeps |
+|---|---|---|
+| Any other answer in the meantime | 15 ms, worst 139 ms | 17 ms, worst 446 ms |
+| Ranking after a change | 1.1 s | 6.0 s |
+
 ## What happens under load
 
-- **App:** a sender can store at most 2,000 reports and all together 20,000. More are refused, own reports are always kept. A report from somebody else is on the disk within half a second. After a crash in that time, the other members send it again.
+- **App:** a sender can store at most 2,000 reports and all together 20,000. Then the oldest reports of the loudest senders make room. Own reports are always kept. A report from somebody else is on the disk within half a second. After a crash in that time, the other members send it again.
 - **Relay:** a member may send 30 frames per second, twice as many for a moment. More are dropped, with an error to the sender. The host may send that many for each member, because it writes to all of them when somebody comes or leaves. One address may open 30 connections per minute.
-- **Node:** a sender may send 5 reports per minute. The node fetches what it missed from its peers every minute. It keeps at most 10,000 reports from one sender and 100,000 in all, then answers 507.
+- **Node:** a sender may send 5 reports per minute. The node fetches what it missed from its peers every minute. It keeps at most 10,000 reports from one sender and 100,000 in all. Then the oldest report of the loudest sender makes room. If there is none, it answers 507.
 - **LAN session:** the host's laptop passes messages on. This was tested with 32 participants on one machine, not on a real network.
 
 ## What the first run found
@@ -47,3 +54,5 @@ PYTHONPATH=src python -m tests.benchmark      # node and registrar, about 30 sec
 Ranking 20,000 reports took 74 seconds, and the window did not react in the meantime. A few hostile members could have caused that. It now takes a quarter of a second, with the same scores in 3,000 random cases.
 
 A session over the relay could not hold 31 members. The host had to write more messages than the relay allowed, and the relay dropped the rest. Members who missed a new key that way would have received nothing more.
+
+A full node ranked everything again for each new report and did nothing else meanwhile. With 20,000 reports, other questions waited half a second each time. Now one ranking serves all changes that came before it, and runs beside the rest.

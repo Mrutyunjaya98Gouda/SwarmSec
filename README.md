@@ -91,17 +91,17 @@ The feed shows both reports, and a warning not to block the second one. Stop bot
 
 ## The score
 
-The first report of an indicator counts 0. Each further independent member adds the weight of its type, from 0.5 for an address to 1.0 for a file hash and more for exact patterns. Members who share a source or a text, or who mostly endorse each other, add less or nothing. From 1.0 the ranking says "medium corroboration", from 2.0 "high". The full formula is in [NOTES.md](NOTES.md). The app and the node calculate the same score, which 53 shared test cases check.
+The first report of an indicator counts 0. Each further independent member adds the weight of its type, from 0.5 for an address to 1.0 for a file hash and more for exact patterns. Members who share a source or a text, or who mostly endorse each other, add less or nothing. The weight depends on the structure of a pattern, not on the words in it, and is at most 1.4. Members who disagree lower the score by as much as others raise it. From 1.0 the ranking says "medium corroboration", from 2.0 "high". The full formula is in [NOTES.md](NOTES.md). The app and the node calculate the same score, which 55 shared test cases check.
 
 Reports about private or reserved addresses, public DNS servers and the addresses that you enter as your own get a warning, whatever their score.
 
 ## What it does not do
 
-- **It does not stop members who lie together.** Three colluding members bring a false file hash to "high corroboration", and four to the score at which a node sends alerts. We tested two defences, and neither was good enough: [the study](docs/collusion-study/README.md). Admit only organizations that you know, and check before you act.
+- **It does not stop members who lie together.** Three colluding members bring a false file hash to "high corroboration", and four to the score at which a node sends alerts. Two can't reach "high" with any pattern, but they reach "medium". Colluders can also push a genuine report down: each member who disagrees cancels about one who confirms. We tested two defences, and neither was good enough: [the study](docs/collusion-study/README.md). Admit only organizations that you know, and check before you act.
 - **It does not make anybody anonymous.** Reports carry a pseudonym, but the host sees the IP addresses of the members, a relay too, and the registrar knows which organization has which key.
 - **It does not hide reports from the host.** A host sees everything in its session. A relay does not.
 - **It does not take confidential reports.** Only TLP:CLEAR and TLP:GREEN are possible.
-- **It does not block, and does not replace a threat intelligence platform.** A node has a STIX feed for other programs. There is no TAXII server and no import.
+- **It does not block, and does not replace a threat intelligence platform.** A node has a STIX feed for other programs. There is no TAXII server and no import. [What other tools do better](docs/COMPARISON.md).
 - **It does not scale beyond a small group.** A desktop session has at most 32 members.
 - **It does not update itself.**
 
@@ -132,7 +132,7 @@ npm run lint && npm run typecheck && npm run test:coverage
 
 ## Documents
 
-[Threat model](docs/THREAT_MODEL.md) · [Configuration](docs/CONFIGURATION.md) · [Decisions](docs/DECISIONS.md) · [Readiness](docs/READINESS.md) · [Benchmarks](docs/BENCHMARKS.md) · [Collusion study](docs/collusion-study/README.md) · [Test with two laptops](docs/TWO_LAPTOP_LAN_TEST.md) · [Design notes and formula](NOTES.md) · [Changes](CHANGELOG.md) · [Report a vulnerability](SECURITY.md)
+[Threat model](docs/THREAT_MODEL.md) · [Configuration](docs/CONFIGURATION.md) · [Decisions](docs/DECISIONS.md) · [Readiness](docs/READINESS.md) · [Benchmarks](docs/BENCHMARKS.md) · [Comparison](docs/COMPARISON.md) · [Collusion study](docs/collusion-study/README.md) · [Test with two laptops](docs/TWO_LAPTOP_LAN_TEST.md) · [Design notes and formula](NOTES.md) · [Changes](CHANGELOG.md) · [Report a vulnerability](SECURITY.md)
 
 [docs/DESIGN.md](docs/DESIGN.md) and [docs/DEVELOPMENT_PLAN.md](docs/DEVELOPMENT_PLAN.md) are from the beginning of the project and kept as history. The program differs from them.
 

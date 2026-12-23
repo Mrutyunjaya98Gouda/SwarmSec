@@ -13,10 +13,10 @@ State: **beta**. Ten of twelve gates pass. Gates 8 and 11 stay open until the fi
 | 5. Failure | Pass | Killed processes, a full disk, damaged files and interrupted key changes: [services](../tests/test_operation.py), [registrar](../tests/test_registrar_failures.py), [app](../desktop/tests/database.test.ts). CI interrupts and slows the network between two copies of the packaged app |
 | 6. Build | Pass | Python packages are locked with hashes, npm packages with lock files. The [commands of the README](../README.md#development) run on the clean machines of CI |
 | 7. CI | Pass | Linux, Windows and macOS for the app, Python 3.11 and 3.13 on Linux for the services. The README promises no other platform |
-| 8. Supply chain | **Open** | No known vulnerability in what is shipped (`npm audit` and `pip-audit` in CI), actions pinned to commits, CodeQL. The [release workflow](../.github/workflows/release.yml) makes SBOMs, checksums and provenance, but no release has used it yet |
+| 8. Supply chain | **Open** | No known vulnerability in what is shipped (`npm audit` and `pip-audit` in CI), actions pinned to commits, CodeQL. The [release workflow](../.github/workflows/release.yml) is started by hand on `main` and makes a draft with SBOMs, checksums and provenance, but no release has used it yet |
 | 9. Operation | Pass | Structured logs and health checks ([tests](../tests/test_operation.py)), [backup and restore](../registrar/README.md), upgrades with data files that older versions wrote ([files](../tests/fixtures/upgrade/README.md)). The [way back](CONFIGURATION.md) is tested for the app's store. For the services, restore the backup |
 | 10. Performance | Pass | [Benchmarks](BENCHMARKS.md) with the commands, the machine and the behaviour under load |
-| 11. Release | **Open** | Version 0.4.0 and its [changes](../CHANGELOG.md) are prepared. Nothing is released |
+| 11. Release | **Open** | Version 0.4.0 and its [changes](../CHANGELOG.md) are prepared. A separate review attacked it first ([changes](../CHANGELOG.md), [tests](../tests/test_member_attacks.py)). Nothing is released |
 | 12. Documentation | Pass | README with tested quick starts, architecture, troubleshooting and "What it does not do", [configuration](CONFIGURATION.md), [security policy](../SECURITY.md), [contributing](../CONTRIBUTING.md), [licence](../LICENSE) |
 
 ## Not tested

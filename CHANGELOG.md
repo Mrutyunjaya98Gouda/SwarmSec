@@ -14,7 +14,8 @@ A beta. The packages are not signed, so Windows and macOS warn about them. There
 - Warnings about reports that must not be blocked: private and reserved addresses, public DNS servers and your own addresses.
 - Registrar: replacing a key, encrypted backup and restore, a signed log that every reader checks and copies.
 - Node and registrar: JSON logs, health checks, limits for requests, messages and peers.
-- Benchmarks, and a study of two defences against colluding members. Neither is good enough, so the formula is the same as before.
+- A [comparison](docs/COMPARISON.md) with MISP, OpenCTI and TAXII.
+- Benchmarks, and a study of two defences against colluding members. Neither is good enough, so nothing was added against them.
 
 ### Changed
 - The IDs of reports and messages come from their content. A sender can't choose them any more.
@@ -22,9 +23,19 @@ A beta. The packages are not signed, so Windows and macOS warn about them. There
 - No relay is set at the start. Until now, new sessions between networks used a server whose operator nobody had confirmed.
 - STUN is off at the start.
 - Node: `GET /messages` is replaced by `/messages/ids` and `/messages/fetch`. The STIX feed leaves out revoked senders and reports with a warning. `reputation_score` is gone.
+- The weight of a pattern depends on its structure only and is at most 1.4. Two members can no longer reach "high corroboration".
+- Node: only members can fetch reports. A node without an identity receives what others send, but can't fetch.
+- Node: the STIX feed has only indicators with a score from 1.0, unless you set `min_score`, and only valid STIX.
+- A full app or node drops the oldest reports of the loudest senders. Before, it refused everything new.
+- Members whose credential is revoked have to leave a running session.
 - Relay: listens only on this machine, unless `BIND_HOST` says otherwise. The container is set to all addresses.
 
 ### Fixed
+- One member could turn the reports of others into copies by naming their sources first.
+- The endorsements of a revoked member still had an effect.
+- With many reports, each new one stopped the node for seconds.
+- A slow or hostile peer could stop a node from starting, from reading revocations or from getting reports.
+- The warning about addresses that must not be blocked did not see lists, networks and comments in a pattern.
 - Independent reports of the same indicator counted as copies of each other if they had no description, so they never raised the score.
 - The app never showed the category, severity, context and reference that a member entered. They are now under "Why?".
 - Sessions failed in the real app, because Electron did not accept the host's certificate. Only the tests worked.
