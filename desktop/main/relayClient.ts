@@ -7,7 +7,6 @@
  * signaling and relayed CTI messages inside the Main Process.
  */
 
-import crypto from "node:crypto";
 import { WebSocket } from "ws";
 import type { ConnectionState } from "../shared/events";
 import { sha256Hex } from "../shared/hash";
@@ -61,13 +60,6 @@ export interface InternetJoinResult {
   hostPeerId: string;
   peers: SessionPeer[];
   maxDirectMeshPeers: number;
-}
-
-function timingSafeHexEqual(a: string, b: string): boolean {
-  const bufA = Buffer.from(a.toLowerCase(), "utf8");
-  const bufB = Buffer.from(b.toLowerCase(), "utf8");
-  if (bufA.length !== bufB.length) return false;
-  return crypto.timingSafeEqual(bufA, bufB);
 }
 
 export class InternetRelayClient {
@@ -308,12 +300,7 @@ export class InternetRelayClient {
       });
 
       ws.on("message", (raw) => {
-        const buf = Buffer.isBuffer(raw)
-          ? raw
-          : Array.isArray(raw)
-            ? Buffer.concat(raw)
-            : Buffer.from(raw as ArrayBuffer);
-        const parsed = parseRelayWireMessage(buf);
+        const parsed = parseRelayWireMessage(raw as Buffer);
         if (!parsed.ok) return;
         const wire = parsed.data;
 
@@ -330,7 +317,7 @@ export class InternetRelayClient {
         if (!settled && wire.type === "relay_host_challenge") {
           // 1. Verify Host's Ed25519 public key pin BEFORE deriving key or sending inviteSecret
           const actualFingerprint = sha256Hex(wire.hostPublicKeyB64.trim());
-          if (!timingSafeHexEqual(actualFingerprint, expectedHostKeyFingerprintHex)) {
+          if (actualFingerprint !== expectedHostKeyFingerprintHex) {
             fail(
               "HOST_KEY_PIN_MISMATCH: Host Ed25519 public key does not match invite pin. Aborting before sending invite secret.",
               "HOST_KEY_PIN_MISMATCH"
@@ -538,8 +525,13 @@ export class InternetRelayClient {
     if (!parsed.success) return;
     const msg = parsed.data;
 
+    // Members speak only for themselves. Everything else, such as the end of the session or who
+    // joined and left, counts only from the host.
+    const speaker = "fromPeerId" in msg ? msg.fromPeerId : this.hostPeerId;
+    if (frame.fromPeerId !== speaker) return;
+
     if (msg.type === "e2ee_auth_ok") {
-      if (frame.scope !== "pairwise" || frame.fromPeerId !== this.hostPeerId) return;
+      if (frame.scope !== "pairwise") return;
       const groupKeyBuf = Buffer.from(msg.groupKeyB64, "base64");
       if (groupKeyBuf.length !== 32) {
         onAuthError("Invalid group key received from host.", "PROTOCOL_ERROR");
@@ -568,7 +560,7 @@ export class InternetRelayClient {
     }
 
     if (msg.type === "group_key_update") {
-      if (frame.scope !== "pairwise" || frame.fromPeerId !== this.hostPeerId) return;
+      if (frame.scope !== "pairwise") return;
       if (msg.groupKeyEpoch <= this.currentGroupEpoch) return;
       const nextKey = Buffer.from(msg.groupKeyB64, "base64");
       if (nextKey.length !== 32) return;
@@ -594,9 +586,6 @@ export class InternetRelayClient {
       this.callbacks.onStateChange("disconnected", msg.reason);
       return;
     }
-
-    // Verify inner sender matches outer authenticated relay sender when present
-    if (isPeerToPeer(msg) && msg.fromPeerId !== frame.fromPeerId) return;
 
     this.callbacks.onSignalingMessage(msg);
   }
