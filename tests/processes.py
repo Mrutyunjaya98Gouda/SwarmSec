@@ -35,12 +35,12 @@ def wait_until(check, seconds=15):
 
 
 class Network:
-    def __init__(self, root):
+    def __init__(self, root, **settings):
         self.root = root
         self.processes = {}
         self.registrar = self.start("registrar", "swarmsec.registrar.app:app", free_port(), {
             "SWARMSEC_REGISTRAR_KEY_DIR": str(root / "registrar"),
-            "SWARMSEC_ADMIN_TOKEN": "admin",
+            "SWARMSEC_ADMIN_TOKEN": "admin", **settings,
         })
 
     def start(self, name, app, port, env):
