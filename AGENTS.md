@@ -7,7 +7,7 @@ identity plane, decentralized data-sharing and scoring plane. Full design: `docs
 schedule: `docs/DEVELOPMENT_PLAN.md`.
 
 ## Build & test
-- Python 3.11+, venv at `.venv`; `pip install -r requirements.txt`
+- Python 3.11+, venv at `.venv`; `pip install --require-hashes -r requirements-dev.txt && pip install --no-deps -e .`
 - `pytest -v` before considering any task done
 - Never commit anything matching `*.key`, `*keystore*`, `.env` — confirm `.gitignore` covers this
   before the first commit of any session
