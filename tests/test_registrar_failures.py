@@ -7,6 +7,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from swarmsec.crypto.keys import generate_keypair, save_keypair, serialize_public_key
+from swarmsec.registrar.allowlist import hash_secret
 from swarmsec.registrar.app import app
 from swarmsec.registrar.transparency_log import TransparencyLog
 from swarmsec.settings import ConfigurationError
@@ -73,3 +74,34 @@ def test_a_private_key_is_never_readable_by_others(tmp_path, monkeypatch):
     private, _ = generate_keypair()
     path, _ = save_keypair(private, tmp_path)
     assert path.stat().st_mode & 0o077 == 0
+
+
+def test_a_short_write_leaves_the_log_as_it_was(tmp_path, monkeypatch):
+    import io
+
+    path = tmp_path / "log.jsonl"
+    log = TransparencyLog(path)
+    log.append({"n": 1})
+    before = path.read_bytes()
+
+    class HalfDisk(io.FileIO):
+        def write(self, data):
+            return super().write(data[: len(data) // 2])
+
+    monkeypatch.setattr("builtins.open", lambda name, *_, **__: HalfDisk(name, "ab"))
+    with pytest.raises(OSError, match="Incomplete"):
+        log.append({"n": 2})
+    monkeypatch.undo()
+    assert path.read_bytes() == before
+
+
+def test_wrong_requests_change_nothing(key_dir, monkeypatch):
+    monkeypatch.delenv("SWARMSEC_DEV_MODE")
+    monkeypatch.setenv("SWARMSEC_ORG_SECRETS", "org-a:" + hash_secret("a secret"))
+    with TestClient(app) as client:
+        size = len(client.get("/log").json())
+        for key in ("", "%%%", base64.b64encode(b"x" * 31).decode()):
+            body = {"org_id": "org-a", "enrolment_secret": "a secret", "pseudonym_public_key": key}
+            assert client.post("/register", json=body).status_code == 400
+        assert client.get("/credential/unknown").status_code == 404
+        assert len(client.get("/log").json()) == size

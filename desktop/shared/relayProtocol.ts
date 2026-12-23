@@ -204,7 +204,7 @@ export function parseRelayWireMessage(
   if (!parsed.success) {
     return {
       ok: false,
-      error: `Invalid relay payload: ${parsed.error.issues[0]?.message ?? "schema mismatch"}`,
+      error: `Invalid relay payload: ${parsed.error.issues[0].message}`,
     };
   }
 
@@ -232,9 +232,6 @@ export function normalizeRelayWssUrl(rawUrl: string): string {
     parsed = new URL(withScheme);
   } catch {
     throw new Error(`Invalid relay URL: "${rawUrl}".`);
-  }
-  if (parsed.protocol !== "wss:" || !parsed.hostname) {
-    throw new Error(`Invalid relay URL: "${rawUrl}". Must use wss:// with a valid hostname.`);
   }
   return parsed.toString().replace(/\/$/, "");
 }

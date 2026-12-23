@@ -68,7 +68,10 @@ class MessageVerifier:
             return False, "Unsupported message version"
 
         # 1. Verify payload hash matches envelope
-        expected_hash = message.compute_payload_hash()
+        try:
+            expected_hash = message.compute_payload_hash()
+        except ValueError:  # such as half of a surrogate pair in a text
+            return False, "The payload has no canonical form"
         if expected_hash != message.envelope.payload_hash:
             return False, "Payload hash mismatch"
         if (
@@ -112,9 +115,7 @@ class MessageVerifier:
 
         # 6. Verify rate ticket (also prevents replay via message_id tracking)
         if live and not self.rate_limiter.check_and_consume(
-            message.envelope.credential_id,
-            message.envelope.timestamp,
-            message_id=message.envelope.message_id,
+            message.envelope.credential_id, message.envelope.message_id
         ):
             return False, "Rate limit exceeded"
 

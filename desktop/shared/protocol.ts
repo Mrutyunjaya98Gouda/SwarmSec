@@ -53,7 +53,6 @@ export const MAX_FAILED_JOINS_PER_MINUTE = 5;
 const INVITE_SECRET_REGEX = /^SWARM-[A-Z0-9]{4}-[A-Z0-9]{4}-[A-Z0-9]{4}-[A-Z0-9]{4}$/;
 const BASE64URL_SHA256_REGEX = /^[A-Za-z0-9_-]{43}$/;
 const INTERNET_ROOM_ID_REGEX = /^room-[a-f0-9]{24,32}$/;
-const BASE64URL_GENERIC_REGEX = /^[A-Za-z0-9_-]{4,512}$/;
 
 export type ParsedInviteToken =
   | {
@@ -77,51 +76,26 @@ export type ParsedInternetInviteToken =
     }
   | { ok: false; error: string };
 
-function decodeBase64UrlToBytes(b64Url: string): Uint8Array | null {
-  if (!BASE64URL_SHA256_REGEX.test(b64Url)) return null;
-  const standard = b64Url.replace(/-/g, "+").replace(/_/g, "/") + "=";
+function decodeBase64Url(text: string): Uint8Array | null {
+  const standard = text.replace(/-/g, "+").replace(/_/g, "/");
   try {
-    if (typeof atob === "function") {
-      const bin = atob(standard);
-      const out = new Uint8Array(bin.length);
-      for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
-      return out.length === 32 ? out : null;
-    }
-    const buf = Buffer.from(standard, "base64");
-    return buf.length === 32 ? new Uint8Array(buf) : null;
+    return Uint8Array.from(atob(standard), (char) => char.charCodeAt(0));
   } catch {
     return null;
   }
 }
 
-function encodeUtf8ToBase64Url(text: string): string {
-  const bytes = new TextEncoder().encode(text);
-  let base64: string;
-  if (typeof btoa === "function") {
-    let bin = "";
-    for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
-    base64 = btoa(bin);
-  } else {
-    base64 = Buffer.from(bytes).toString("base64");
-  }
+function encodeBase64Url(bytes: Uint8Array): string {
+  const base64 = btoa(String.fromCharCode(...bytes));
   return base64.replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 }
 
-function decodeBase64UrlToUtf8(b64Url: string): string | null {
-  if (!BASE64URL_GENERIC_REGEX.test(b64Url)) return null;
-  const padLen = (4 - (b64Url.length % 4)) % 4;
-  const standard = b64Url.replace(/-/g, "+").replace(/_/g, "/") + "=".repeat(padLen);
-  try {
-    if (typeof atob === "function") {
-      const bin = atob(standard);
-      const bytes = new Uint8Array(bin.length);
-      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-      return new TextDecoder().decode(bytes);
-    }
-    return Buffer.from(standard, "base64").toString("utf8");
-  } catch {
-    return null;
-  }
+function decodePin(text: string): Uint8Array | null {
+  return BASE64URL_SHA256_REGEX.test(text) ? decodeBase64Url(text) : null;
+}
+
+function toHex(bytes: Uint8Array): string {
+  return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
 export function hexDigestToBase64Url(hexDigest: string): string {
@@ -129,19 +103,7 @@ export function hexDigestToBase64Url(hexDigest: string): string {
   if (!/^[a-f0-9]{64}$/.test(clean)) {
     throw new Error("Expected 64-char hex SHA-256 digest.");
   }
-  const bytes = new Uint8Array(32);
-  for (let i = 0; i < 32; i++) {
-    bytes[i] = parseInt(clean.slice(i * 2, i * 2 + 2), 16);
-  }
-  let base64: string;
-  if (typeof btoa === "function") {
-    let bin = "";
-    for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
-    base64 = btoa(bin);
-  } else {
-    base64 = Buffer.from(bytes).toString("base64");
-  }
-  return base64.replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+  return encodeBase64Url(Uint8Array.from(clean.match(/../g)!, (byte) => parseInt(byte, 16)));
 }
 
 /**
@@ -162,14 +124,11 @@ export function parseInviteToken(raw: string): ParsedInviteToken {
   if (!INVITE_SECRET_REGEX.test(secret)) {
     return { ok: false, error: "Invalid invite secret format (expected SWARM-XXXX-XXXX-XXXX-XXXX)." };
   }
-  const digestBytes = decodeBase64UrlToBytes(pinB64Url);
+  const digestBytes = decodePin(pinB64Url);
   if (!digestBytes) {
     return { ok: false, error: "Invalid or malformed TLS certificate pin in invite token." };
   }
-  let certFingerprintHex = "";
-  for (let i = 0; i < digestBytes.length; i++) {
-    certFingerprintHex += digestBytes[i].toString(16).padStart(2, "0");
-  }
+  const certFingerprintHex = toHex(digestBytes);
   return {
     ok: true,
     secret,
@@ -198,7 +157,7 @@ export function formatInternetInviteToken(params: {
   if (!INTERNET_ROOM_ID_REGEX.test(roomId)) {
     throw new Error("Invalid internet room ID format.");
   }
-  if (!decodeBase64UrlToBytes(pin)) {
+  if (!decodePin(pin)) {
     throw new Error("Invalid host public key SHA-256 pin.");
   }
   const base = `${secret}.net.${roomId}.${pin}`;
@@ -209,7 +168,7 @@ export function formatInternetInviteToken(params: {
   if (!/^wss:\/\//i.test(trimmedRelay)) {
     throw new Error("Embedded relay URL must use encrypted wss://.");
   }
-  return `${base}.${encodeUtf8ToBase64Url(trimmedRelay)}`;
+  return `${base}.${encodeBase64Url(new TextEncoder().encode(trimmedRelay))}`;
 }
 
 /**
@@ -239,28 +198,25 @@ export function parseInternetInviteToken(raw: string): ParsedInternetInviteToken
   if (!INTERNET_ROOM_ID_REGEX.test(roomId)) {
     return { ok: false, error: "Invalid internet room ID in invite token." };
   }
-  const digestBytes = decodeBase64UrlToBytes(hostKeyPinB64Url);
+  const digestBytes = decodePin(hostKeyPinB64Url);
   if (!digestBytes) {
     return { ok: false, error: "Invalid or malformed Host Ed25519 key pin in invite token." };
   }
-  let hostKeyFingerprintHex = "";
-  for (let i = 0; i < digestBytes.length; i++) {
-    hostKeyFingerprintHex += digestBytes[i].toString(16).padStart(2, "0");
-  }
+  const hostKeyFingerprintHex = toHex(digestBytes);
 
   let relayUrl: string | undefined;
   if (parts.length === 5 && parts[4].trim().length > 0) {
-    const decoded = decodeBase64UrlToUtf8(parts[4].trim());
-    if (!decoded) {
+    const bytes = decodeBase64Url(parts[4].trim());
+    if (!bytes) {
       return { ok: false, error: "Malformed embedded relay URL in invite token." };
     }
     let parsedUrl: URL;
     try {
-      parsedUrl = new URL(decoded);
+      parsedUrl = new URL(new TextDecoder().decode(bytes));
     } catch {
       return { ok: false, error: "Embedded relay URL in invite token is not a valid URL." };
     }
-    if (parsedUrl.protocol !== "wss:" || !parsedUrl.hostname) {
+    if (parsedUrl.protocol !== "wss:") {
       return {
         ok: false,
         error: "Embedded relay URL must use encrypted wss:// (plaintext ws:// is forbidden).",
@@ -539,7 +495,7 @@ export function parseSignalingMessage(
   if (!parsed.success) {
     return {
       ok: false,
-      error: `Invalid signaling payload: ${parsed.error.issues[0]?.message ?? "schema mismatch"}`,
+      error: `Invalid signaling payload: ${parsed.error.issues[0].message}`,
     };
   }
 

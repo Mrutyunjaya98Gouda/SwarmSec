@@ -67,33 +67,31 @@ def test_shared_entropy_weights():
         assert get_pattern_entropy_weight(case["pattern"]) == case["expected"]
 
 
-def test_shared_scoring_vectors():
-    data = _load_vectors()
-    for vec in data["scoring_vectors"]:
-        all_msgs_list = [_build_message(m) for m in vec["messages"]]
-        all_msgs = {m.envelope.message_id: m for m in all_msgs_list}
-        target_inds = [
-            m
-            for m in all_msgs_list
-            if m.payload.type == "indicator" and m.payload.pattern == vec["target_pattern"]
-        ]
-        target_ids = {m.payload.id for m in target_inds} | {
-            m.envelope.message_id for m in target_inds
-        }
-        feedbacks = [
-            m
-            for m in all_msgs_list
-            if m.payload.type == "opinion"
-            and any(ref in target_ids for ref in m.payload.object_refs)
-        ]
+def score_vector(vec: dict) -> dict:
+    all_msgs_list = [_build_message(m) for m in vec["messages"]]
+    all_msgs = {m.envelope.message_id: m for m in all_msgs_list}
+    target_inds = [
+        m
+        for m in all_msgs_list
+        if m.payload.type == "indicator" and m.payload.pattern == vec["target_pattern"]
+    ]
+    target_ids = {m.payload.id for m in target_inds} | {m.envelope.message_id for m in target_inds}
+    feedbacks = [
+        m
+        for m in all_msgs_list
+        if m.payload.type == "opinion" and any(ref in target_ids for ref in m.payload.object_refs)
+    ]
+    return compute_corroboration_score(
+        target_inds,
+        feedbacks=feedbacks,
+        all_messages=all_msgs,
+        first_seen={m["message_id"]: m["first_seen"] for m in vec["messages"] if "first_seen" in m},
+    )
 
-        result = compute_corroboration_score(
-            target_inds,
-            feedbacks=feedbacks,
-            all_messages=all_msgs,
-            first_seen={m["message_id"]: m["first_seen"] for m in vec["messages"] if "first_seen" in m},
-        )
-        assert result == vec["expected"], f"Vector {vec['name']} mismatched Python oracle"
+
+def test_shared_scoring_vectors():
+    for vec in _load_vectors()["scoring_vectors"]:
+        assert score_vector(vec) == vec["expected"], f"Vector {vec['name']} mismatched Python oracle"
 
 
 def test_shared_content_ids():

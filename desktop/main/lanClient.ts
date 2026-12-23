@@ -61,9 +61,6 @@ export function normalizeHostWssUrl(rawAddress: string): string {
   } catch {
     throw new Error("Invalid host address format. Use host:port (e.g. 192.168.1.42:9443).");
   }
-  if (parsed.protocol !== "wss:") {
-    throw new Error("Host address must use wss:// (or host:port which upgrades to wss://).");
-  }
   if (!parsed.port) {
     parsed.port = "9443";
   }
@@ -198,8 +195,7 @@ export class LanSignalingClient {
         }
         pinVerified = true;
 
-        const buf = typeof raw === "string" ? raw : new Uint8Array(raw as Buffer);
-        const parsed = parseSignalingMessage(buf);
+        const parsed = parseSignalingMessage(raw as Buffer);
         if (!parsed.ok) {
           logger.warn("Ignored malformed message from host", { error: parsed.error });
           return;

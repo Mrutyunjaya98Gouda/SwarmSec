@@ -116,7 +116,7 @@ class VerifiedLog:
         for entry in entries:
             try:
                 view._add(entry)
-            except (ValidationError, binascii.Error, ValueError) as e:
+            except (ValidationError, binascii.Error, ValueError, RecursionError) as e:
                 raise LogError(f"Entry {view.size} is not valid: {_reason(e)}") from e
         return view
 

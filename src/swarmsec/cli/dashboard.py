@@ -30,6 +30,11 @@ MANDATORY_ADVISORY_DISCLAIMER = (
 )
 
 
+def printable(text: str) -> str:
+    """Replace characters that would control the terminal or reorder what it shows."""
+    return "".join(c if c.isprintable() else "\N{REPLACEMENT CHARACTER}" for c in text)
+
+
 def fetch_node_feed(node_url: str, timeout: float = 3.0) -> dict[str, Any] | None:
     """Fetch current ranked feed from the node."""
     try:
@@ -96,7 +101,9 @@ def generate_dashboard_renderable(
         )
     else:
         for idx, item in enumerate(indicators, 1):
-            pattern = item.get("pattern", "unknown")
+            pattern = Text(printable(item.get("pattern", "unknown")))  # not markup: a peer wrote it
+            if item.get("warning"):
+                pattern.append(f"\n{item['warning']}", style="bold red")
             score = item.get("local_corroboration_score", 0.0)
             status = item.get("status", "UNKNOWN")
             sources = str(item.get("independent_sources", 1))
@@ -138,7 +145,7 @@ def generate_dashboard_renderable(
         )
         for dw in downweighted_items:
             alert_text.append(
-                f" • Pattern: {dw.get('pattern')} | Score: {dw.get('local_corroboration_score')} | "
+                f" • Pattern: {printable(str(dw.get('pattern')))} | Score: {dw.get('local_corroboration_score')} | "
                 f"Reports: {dw.get('reports_count')} | Feedback: {dw.get('feedback_count')}\n",
                 style="yellow",
             )

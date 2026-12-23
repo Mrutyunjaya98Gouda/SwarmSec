@@ -103,6 +103,8 @@ export interface AppSettings {
   iceServers: IceServerConfig[];
   registrarUrl: string;
   requireRegistrarCredential: boolean;
+  /** Addresses, networks and domains of the user's organization. Reports about them get a warning. */
+  ownAddresses: string[];
 }
 
 export interface StoredThreatRecord {

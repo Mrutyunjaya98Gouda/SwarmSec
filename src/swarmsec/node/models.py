@@ -74,7 +74,7 @@ class SignableEnvelopeFields(BaseModel):
     """The fields of the envelope that are canonicalized and signed."""
     schema_version: Literal[1, 2] = MESSAGE_VERSION
     credential_id: WireId
-    sequence_number: int
+    sequence_number: int = Field(ge=1, le=2**53 - 1)  # larger numbers have no canonical form
     timestamp: str = Field(default_factory=utc_now_iso)
     message_id: WireId = Field(default_factory=lambda: str(uuid4()))
     payload_hash: str  # SHA-256 of the canonicalized STIX payload

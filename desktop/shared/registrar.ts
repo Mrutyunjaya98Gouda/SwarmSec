@@ -126,10 +126,6 @@ export function normalizeRegistrarUrl(rawUrl: string): string {
     throw new Error(`Invalid Registrar URL: "${rawUrl}".`);
   }
 
-  if (!parsed.hostname) {
-    throw new Error(`Invalid Registrar URL hostname: "${rawUrl}".`);
-  }
-
   const isLocal = LOCALHOST_HOSTNAMES.has(parsed.hostname.toLowerCase());
   if (parsed.protocol === "http:") {
     if (!isLocal) {
@@ -137,8 +133,6 @@ export function normalizeRegistrarUrl(rawUrl: string): string {
         `Plaintext http:// is forbidden for remote Registrar "${parsed.hostname}"; use https://.`
       );
     }
-  } else if (parsed.protocol !== "https:") {
-    throw new Error(`Unsupported Registrar protocol "${parsed.protocol}"; expected https://.`);
   }
 
   return parsed.toString().replace(/\/$/, "");

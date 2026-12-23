@@ -26,3 +26,8 @@ export function formatDateTime(iso: string): string {
     second: "2-digit",
   });
 }
+
+/** Without this, a report could add fields of its own to the event that the user pastes. */
+export function escapeCefValue(value: string): string {
+  return value.replace(/[\\=]/g, "\\$&").replace(/\r?\n|\r/g, "\\n");
+}

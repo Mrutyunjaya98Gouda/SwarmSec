@@ -14,8 +14,10 @@ import {
   Search,
 } from "lucide-react";
 import type { StoredThreatRecord } from "@shared/events";
+import { knownAddress } from "@shared/knownAddresses";
 import type { PeerRegistrarStatus } from "@shared/registrar";
 import {
+  formatAsStixPattern,
   normalizeIndicator,
   type CreateOpinionInput,
   type CreateReportInput,
@@ -38,13 +40,14 @@ import {
   Label,
   Textarea,
 } from "@renderer/components/ui/primitives";
-import { formatDateTime } from "@renderer/lib/utils";
+import { escapeCefValue, formatDateTime } from "@renderer/lib/utils";
 
 interface ThreatIntelConsoleProps {
   storedMessages: StoredThreatRecord[];
   thresholds: TrustThresholds;
   localPeerId: string | null;
   isConnected: boolean;
+  ownAddresses: string[];
   onPublishReport: (input: CreateReportInput) => Promise<{ sentDirect: number; sentRelayed: number }>;
   onPublishSighting: (input: CreateSightingInput) => Promise<void>;
   onPublishOpinion: (input: CreateOpinionInput) => Promise<void>;
@@ -55,6 +58,7 @@ export function ThreatIntelConsole({
   thresholds,
   localPeerId,
   isConnected,
+  ownAddresses,
   onPublishReport,
   onPublishSighting,
   onPublishOpinion,
@@ -89,6 +93,11 @@ export function ThreatIntelConsole({
       ),
     [storedMessages, thresholds]
   );
+
+  const typed = normalizeIndicator(indicatorType, indicatorValue);
+  const typedWarning = typed.ok
+    ? knownAddress(formatAsStixPattern(indicatorType, typed.value), ownAddresses)
+    : null;
 
   const registrarStatusByIndicatorId = useMemo(() => {
     const map = new Map<string, PeerRegistrarStatus>();
@@ -163,7 +172,7 @@ export function ThreatIntelConsole({
     const text =
       format === "json"
         ? JSON.stringify(summary, null, 2)
-        : `CEF:0|SwarmSec|LAN_CTI|2.1|${summary.rankingTier}|SwarmSec Local Corroboration|${summary.localCorroborationScore}|pattern=${summary.pattern} sources=${summary.independentSources} downweighted=${summary.downweighted}`;
+        : `CEF:0|SwarmSec|LAN_CTI|2.1|${summary.rankingTier}|SwarmSec Local Corroboration|${summary.localCorroborationScore}|pattern=${escapeCefValue(summary.pattern)} sources=${summary.independentSources} downweighted=${summary.downweighted}`;
     void navigator.clipboard.writeText(text).then(() => {
       setCopiedId(`${summary.primaryIndicatorId}-${format}`);
       setTimeout(() => setCopiedId(null), 1600);
@@ -245,6 +254,12 @@ export function ThreatIntelConsole({
                 onChange={(e) => setIndicatorValue(e.target.value)}
                 required
               />
+              {typedWarning && (
+                <p role="status" className="text-[11px] text-warning">
+                  This is, or contains, {typedWarning}. Who blocks it may lose access to something
+                  that they need.
+                </p>
+              )}
             </div>
 
             <div className="grid grid-cols-3 gap-2.5">
@@ -375,6 +390,7 @@ export function ThreatIntelConsole({
             <div className="space-y-3">
               {filtered.map((item) => {
                 const isExpanded = expandedPattern === item.pattern;
+                const warning = knownAddress(item.pattern, ownAddresses);
                 const alreadyReportedBySelf = localPeerId
                   ? item.reporters.includes(localPeerId)
                   : false;
@@ -408,6 +424,7 @@ export function ThreatIntelConsole({
                           >
                             Score {item.localCorroborationScore.toFixed(2)}
                           </Badge>
+                          {warning && <Badge variant="destructive">DO NOT BLOCK: {warning}</Badge>}
                           {item.downweighted && (
                             <Badge variant="destructive">FEEDBACK DOWNWEIGHTED</Badge>
                           )}

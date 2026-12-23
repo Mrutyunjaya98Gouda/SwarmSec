@@ -264,7 +264,7 @@ def _stamp(day: float) -> str:
 
 def current_scores(cases: list[Case]) -> list[float]:
     """The scores that a node gives today, from the code that a node uses."""
-    sequence = 0
+    sequence = 1
     everything: dict = {}
     per_case = []
 

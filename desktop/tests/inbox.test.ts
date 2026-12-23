@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { registrarFingerprint, type TransparencyLogEntry } from "@shared/registrar";
 import { TLP_GREEN_MARKING_ID } from "@shared/reports";
 import { MAX_STORED_PER_SENDER, SwarmSecDatabase } from "../main/database";
@@ -217,5 +217,64 @@ describe("the log vectors shared with Python", () => {
 
   it.each(Object.keys(vectors.refused))("refuse %s", (name) => {
     expect(() => read(vectors.refused[name])).toThrow(LogError);
+  });
+});
+
+describe("a registrar that answers wrongly", () => {
+  const forget = () => {
+    registrar = new RegistrarClient();
+  };
+
+  it("is not believed", async () => {
+    fake.current.log = [{ nonsense: true }] as never;
+    await expect(sync()).rejects.toThrow(/not a log/);
+    fake.current.startAgain();
+    const [first] = fake.current.log;
+    fake.current.log = [];
+    fake.current.issue("cred-1", sender.getSummary().publicKeyB64);
+    await expect(sync()).rejects.toThrow(/does not name the registrar's keys/);
+    fake.current.log = [{ ...first, payload_canonical: Buffer.from("{").toString("base64") }];
+    await expect(sync()).rejects.toThrow(/damaged/);
+    expect(registrar.view(fake.current.url)).toBeNull();
+  });
+
+  it("can not register us with a credential that its log does not have", async () => {
+    const register = (orgId = "org-1") =>
+      registrar.registerOrganization({
+        registrarUrl: fake.current.url,
+        orgId,
+        localSpkiPublicKeyB64: sender.getSummary().publicKeyB64,
+      });
+    await expect(register(" ")).rejects.toThrow(/required/);
+    await expect(register()).rejects.toThrow(/404.*no reason/);
+    const issued = JSON.parse(Buffer.from(fake.current.log[1].payload_canonical, "base64").toString());
+    fake.current.registration = { credential: { ...issued, credential_id: "cred-2" }, log_entry: fake.current.log[1] };
+    await expect(register()).rejects.toThrow(/not in the registrar's log/);
+    fake.current.registration = { credential: issued, log_entry: fake.current.log[1] };
+    const record = await register();
+    expect(record).toMatchObject({ resolvedStatus: "active", keyMatchesLocalIdentity: true });
+
+    vi.useFakeTimers({ toFake: ["Date"], now: Date.parse("2100-01-01T00:00:00Z") });
+    expect((await registrar.refreshLocalRecord(record, sender.getSummary().publicKeyB64)).resolvedStatus).toBe("expired");
+    vi.useRealTimers();
+    fake.current.revoke("cred-1");
+    expect((await registrar.refreshLocalRecord(record, sender.getSummary().publicKeyB64)).resolvedStatus).toBe("revoked");
+  });
+
+  it("may have a log of several pages, and be gone when a peer joins", async () => {
+    const { publicKeyB64 } = sender.getSummary();
+    for (let i = 0; i < 1_000; i++) fake.current.issue(`many-${i}`, publicKeyB64);
+    await Promise.all([sync(), sync()]);
+    expect(fake.current.requests).toBe(2);
+    expect(registrar.view(fake.current.url)?.size).toBe(1_002);
+    const credential = { ...JSON.parse(Buffer.from(fake.current.log[1].payload_canonical, "base64").toString()) };
+    const check = (url = fake.current.url) => registrar.verifyPeerCredential(credential, publicKeyB64, url);
+    expect(await check()).toEqual({ status: "verified" });
+    expect((await check("")).reason).toMatch(/No registrar is set/);
+    fake.current.status = 503;
+    expect((await check()).status).toBe("unchecked");
+    expect(await registrar.checkCredential("unknown", publicKeyB64, fake.current.url)).toBe("unchecked");
+    forget();
+    expect(registrar.knownStatus(undefined, publicKeyB64, fake.current.url)).toBe("unregistered");
   });
 });

@@ -43,7 +43,7 @@ interface VectorFile {
 }
 
 function loadVectors(): VectorFile {
-  const vectorPath = path.resolve(
+  const vectorPath = process.env.SWARMSEC_TRUST_VECTORS ?? path.resolve(
     process.cwd(),
     "tests",
     "vectors",

@@ -2,6 +2,8 @@
 
 import tempfile
 
+import pytest
+
 from swarmsec.crypto.keys import (
     deserialize_public_key,
     generate_keypair,
@@ -129,3 +131,19 @@ class TestFileIO:
             priv_path, _ = save_keypair(priv, tmpdir)
             mode = priv_path.stat().st_mode & 0o777
             assert mode == 0o600
+
+    def test_a_key_of_another_kind_is_refused(self, tmp_path):
+        from cryptography.hazmat.primitives import serialization as pem
+        from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+
+        other = X25519PrivateKey.generate()
+        (tmp_path / "private").write_bytes(
+            other.private_bytes(pem.Encoding.PEM, pem.PrivateFormat.PKCS8, pem.NoEncryption())
+        )
+        (tmp_path / "public").write_bytes(
+            other.public_key().public_bytes(pem.Encoding.PEM, pem.PublicFormat.SubjectPublicKeyInfo)
+        )
+        with pytest.raises(TypeError):
+            load_private_key(tmp_path / "private")
+        with pytest.raises(TypeError):
+            load_public_key(tmp_path / "public")

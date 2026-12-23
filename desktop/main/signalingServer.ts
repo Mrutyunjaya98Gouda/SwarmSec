@@ -361,8 +361,7 @@ export class LanSignalingServer {
     });
 
     ws.on("message", async (raw) => {
-      const data = typeof raw === "string" ? raw : new Uint8Array(raw as Buffer);
-      const parsed = parseSignalingMessage(data);
+      const parsed = parseSignalingMessage(raw as Buffer);
       if (!parsed.ok) {
         logger.warn("Dropped invalid signaling message", { error: parsed.error });
         if (!authenticatedPeerId) {

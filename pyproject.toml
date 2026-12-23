@@ -34,6 +34,9 @@ swarmsec-node = "swarmsec.cli.main:cli"
 swarmsec = "swarmsec.cli.main:cli"
 swarmsec-eval = "swarmsec.evaluation.report:main"
 
+[tool.setuptools.package-data]
+"swarmsec.node" = ["*.json"]
+
 [tool.setuptools.packages.find]
 where = ["src"]
 
@@ -47,3 +50,11 @@ select = ["E9", "F", "I"]
 [tool.pytest.ini_options]
 pythonpath = ["src", "."]
 testpaths = ["tests"]
+
+[tool.coverage.run]
+branch = true
+source = ["swarmsec"]
+# The network tests run the services in processes of their own.
+patch = ["subprocess"]
+parallel = true
+sigterm = true

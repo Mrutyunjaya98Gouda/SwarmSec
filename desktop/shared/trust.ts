@@ -71,6 +71,31 @@ export interface CorroborationSummary {
   validUntil?: string;
 }
 
+// The Python node has the same functions in node/scoring.py. Both sides must split addresses,
+// split words and order messages alike, or two members see different scores for the same reports.
+const ADDRESS = /^(?:[a-z][a-z0-9+.-]*:\/\/)?(?:[^/?#]*@)?([^/?#]*)(\/[^?#]*)?/;
+
+/** The host with a port that is not the usual one, and the path. */
+export function hostAndPath(url: string): [string, string] {
+  const [, host, path = ""] = ADDRESS.exec(url.trim().toLowerCase())!;
+  return [host.replace(/:(80|443)?$/, ""), path];
+}
+
+function words(text: string): Set<string> {
+  return new Set(text.toLowerCase().split(/[ \t\r\n]+/).filter((word) => word !== ""));
+}
+
+/** Like the Python node. Math.round would give -0 for small negative scores. */
+function roundScore(value: number): number {
+  return Math.floor(value * 100 + 0.5) / 100;
+}
+
+/** The order in which messages count. The ID decides between equal times. */
+function bySendingTime(a: { message: SignedThreatMessage }, b: { message: SignedThreatMessage }) {
+  const [x, y] = [a.message.envelope, b.message.envelope];
+  return Date.parse(x.timestamp) - Date.parse(y.timestamp) || (x.message_id < y.message_id ? -1 : 1);
+}
+
 /**
  * Matches Python `get_pattern_entropy_weight(pattern)` in `src/swarmsec/node/scoring.py`.
  */
@@ -112,23 +137,9 @@ export function getPatternEntropyWeight(pattern: string): number {
   }
 
   if (patternLower.includes("url:value")) {
-    const regex = /url:value\s*=\s*'([^']+)'/gi;
-    let match: RegExpExecArray | null;
-    while ((match = regex.exec(patternLower)) !== null) {
-      const rawUrl = match[1];
-      let urlPath = "";
-      try {
-        urlPath = new URL(rawUrl).pathname;
-      } catch {
-        const slashIdx = rawUrl.indexOf("/");
-        if (slashIdx >= 0) {
-          urlPath = rawUrl.slice(slashIdx);
-        }
-      }
-      if (urlPath && urlPath.length > 1 && urlPath !== "/") {
-        multiplier *= 1.5;
-        break;
-      }
+    const urls = [...patternLower.matchAll(/url:value\s*=\s*'([^']+)'/g)];
+    if (urls.some(([, url]) => hostAndPath(url)[1].length > 1)) {
+      multiplier *= 1.5;
     }
   }
 
@@ -146,7 +157,7 @@ export function getPatternEntropyWeight(pattern: string): number {
     multiplier *= 1.5;
   }
 
-  return Math.round(baseWeight * multiplier * 100) / 100;
+  return roundScore(baseWeight * multiplier);
 }
 
 export interface EndorsementGraph {
@@ -244,7 +255,7 @@ export function computeFeedbackGraphWeight(
   const clusterPenalty = computeClusterDensity(giverCred, targetCred, graph);
 
   const finalWeight = Math.max(0, 1 - repeatPenalty - mutualAmplification - clusterPenalty);
-  return Math.round(finalWeight * 100) / 100;
+  return roundScore(finalWeight);
 }
 
 /**
@@ -269,80 +280,75 @@ export function withoutReusedIds(records: VerifiedThreatRecord[]): VerifiedThrea
   return records.filter((r) => !refused.has(r));
 }
 
-function extractUrlHost(urlStr?: string): string | null {
-  if (!urlStr) return null;
-  try {
-    return new URL(urlStr).host.toLowerCase() || urlStr.trim().toLowerCase();
-  } catch {
-    return urlStr.trim().toLowerCase() || null;
+/** What the ranking looks up. Without it, each indicator would need a pass over all records. */
+interface RecordIndex {
+  indicators: Map<string, { message: SignedThreatMessage; payload: StixIndicator }[]>; // by pattern
+  sightings: Map<string, { message: SignedThreatMessage; payload: StixSighting }[]>; // by indicator ID
+  opinions: Map<string, { message: SignedThreatMessage; payload: StixOpinion }[]>; // by target ID
+  receivedAt: Map<string, number>; // by message ID
+  graph: EndorsementGraph;
+}
+
+function indexRecords(records: VerifiedThreatRecord[]): RecordIndex {
+  const index: Omit<RecordIndex, "graph"> = {
+    indicators: new Map(),
+    sightings: new Map(),
+    opinions: new Map(),
+    receivedAt: new Map(),
+  };
+  const add = <T>(map: Map<string, T[]>, key: string, value: T) => {
+    const list = map.get(key);
+    if (list) list.push(value);
+    else map.set(key, [value]);
+  };
+  const used = withoutReusedIds(records);
+  for (const { message, counts, receivedAt } of used) {
+    if (receivedAt) index.receivedAt.set(message.envelope.message_id, Date.parse(receivedAt));
+    if (!counts) continue;
+    const { payload } = message;
+    if (payload.type === "indicator") add(index.indicators, payload.pattern, { message, payload });
+    if (payload.type === "sighting") add(index.sightings, payload.sighting_of_ref, { message, payload });
+    if (payload.type === "opinion") {
+      const opinion = { message, payload };
+      for (const ref of payload.object_refs) add(index.opinions, ref, opinion);
+    }
   }
+  return { ...index, graph: buildEndorsementGraph(used) };
 }
 
 export function computePatternCorroboration(
   pattern: string,
   records: VerifiedThreatRecord[],
-  options: {
-    nowMs?: number;
-    thresholds?: TrustThresholds;
-  } = {}
+  options: { nowMs?: number; thresholds?: TrustThresholds } = {}
 ): CorroborationSummary | null {
-  const allRecords = withoutReusedIds(records);
+  return summarize(pattern, indexRecords(records), options);
+}
+
+function summarize(
+  pattern: string,
+  index: RecordIndex,
+  options: { nowMs?: number; thresholds?: TrustThresholds }
+): CorroborationSummary | null {
   const nowMs = options.nowMs ?? Date.now();
   const thresholds = options.thresholds ?? DEFAULT_TRUST_THRESHOLDS;
 
-  const indicatorRecords: { message: SignedThreatMessage; payload: StixIndicator }[] = [];
-  const indicatorIds = new Set<string>();
-  const indicatorMsgIds = new Set<string>();
-
-  for (const rec of allRecords) {
-    if (!rec.counts) continue;
-    if (rec.message.payload.type === "indicator" && rec.message.payload.pattern === pattern) {
-      indicatorRecords.push({ message: rec.message, payload: rec.message.payload });
-      indicatorIds.add(rec.message.payload.id);
-      indicatorMsgIds.add(rec.message.envelope.message_id);
-    }
-  }
-
+  const indicatorRecords = [...(index.indicators.get(pattern) ?? [])];
   if (indicatorRecords.length === 0) return null;
 
-  // Collect verified Sightings referencing any matching Indicator ID
-  const sightingRecords: { message: SignedThreatMessage; payload: StixSighting }[] = [];
-  const sightingIds = new Set<string>();
-  const sightingMsgIds = new Set<string>();
-
-  for (const rec of allRecords) {
-    if (!rec.counts) continue;
-    if (
-      rec.message.payload.type === "sighting" &&
-      indicatorIds.has(rec.message.payload.sighting_of_ref)
-    ) {
-      sightingRecords.push({ message: rec.message, payload: rec.message.payload });
-      sightingIds.add(rec.message.payload.id);
-      sightingMsgIds.add(rec.message.envelope.message_id);
-    }
-  }
-
-  // Collect verified Opinions referencing any Indicator, Sighting, or Message ID in this group
-  const relevantOpinions: { message: SignedThreatMessage; payload: StixOpinion }[] = [];
-  for (const rec of allRecords) {
-    if (!rec.counts) continue;
-    if (rec.message.payload.type === "opinion") {
-      const targetsGroup = rec.message.payload.object_refs.some(
-        (ref) =>
-          indicatorIds.has(ref) ||
-          indicatorMsgIds.has(ref) ||
-          sightingIds.has(ref) ||
-          sightingMsgIds.has(ref)
-      );
-      if (targetsGroup) {
-        relevantOpinions.push({ message: rec.message, payload: rec.message.payload });
-      }
-    }
-  }
-
-  indicatorRecords.sort(
-    (a, b) => Date.parse(a.message.envelope.timestamp) - Date.parse(b.message.envelope.timestamp)
+  const sightingRecords = indicatorRecords.flatMap(
+    ({ payload }) => index.sightings.get(payload.id) ?? []
   );
+  // An opinion may name an indicator or a sighting, by the ID of the object or of its message.
+  const relevantOpinions = [
+    ...new Set(
+      [...indicatorRecords, ...sightingRecords].flatMap(({ message, payload }) => [
+        ...(index.opinions.get(payload.id) ?? []),
+        ...(index.opinions.get(message.envelope.message_id) ?? []),
+      ])
+    ),
+  ];
+
+  indicatorRecords.sort(bySendingTime);
   const firstIndicator = indicatorRecords[0];
   const display = extractDisplayFromPattern(pattern);
   const entropyWeight = getPatternEntropyWeight(pattern);
@@ -389,9 +395,7 @@ export function computePatternCorroboration(
   const sortedObservations: {
     message: SignedThreatMessage;
     payload: StixIndicator | StixSighting;
-  }[] = [...activeIndicators, ...activeSightings].sort(
-    (a, b) => Date.parse(a.message.envelope.timestamp) - Date.parse(b.message.envelope.timestamp)
-  );
+  }[] = [...activeIndicators, ...activeSightings].sort(bySendingTime);
 
   const seenCredentials = new Set<string>();
   const seenFeeds = new Set<string>();
@@ -422,17 +426,15 @@ export function computePatternCorroboration(
     for (const ref of obs.payload.external_references ?? []) {
       if (ref.url) {
         hasReferences = true;
-        const domain = extractUrlHost(ref.url);
-        if (domain) {
-          if (seenFeeds.has(domain)) {
-            isIndependent = false;
-            flags.add("feed_overlap");
-            explanation.push(
-              `${obs.payload.type} from ${credId} shares external reference host "${domain}" (flagged feed_overlap, +0.00).`
-            );
-          } else {
-            seenFeeds.add(domain);
-          }
+        const domain = hostAndPath(ref.url)[0] || ref.url.trim().toLowerCase();
+        if (seenFeeds.has(domain)) {
+          isIndependent = false;
+          flags.add("feed_overlap");
+          explanation.push(
+            `${obs.payload.type} from ${credId} shares external reference host "${domain}" (flagged feed_overlap, +0.00).`
+          );
+        } else {
+          seenFeeds.add(domain);
         }
       }
     }
@@ -440,7 +442,7 @@ export function computePatternCorroboration(
     const desc =
       obs.payload.description || ("name" in obs.payload ? obs.payload.name ?? "" : "");
     if (desc) {
-      const tokens = new Set(desc.toLowerCase().trim().split(/\s+/).filter(Boolean));
+      const tokens = words(desc);
       if (tokens.size > 0) {
         for (const seenDesc of seenDescriptions) {
           let intersection = 0;
@@ -448,7 +450,7 @@ export function computePatternCorroboration(
             if (seenDesc.has(t)) intersection += 1;
           }
           const union = tokens.size + seenDesc.size - intersection;
-          if (union > 0 && intersection / union > 0.8) {
+          if (intersection / union > 0.8) {
             isIndependent = false;
             flags.add("semantic_overlap");
             explanation.push(
@@ -481,19 +483,11 @@ export function computePatternCorroboration(
 
   // Process Opinions using exact Python graph-based correlated-evidence down-weighting + vesting + burst
   if (relevantOpinions.length > 0) {
-    const graph = buildEndorsementGraph(allRecords);
-
-    relevantOpinions.sort(
-      (a, b) => Date.parse(a.message.envelope.timestamp) - Date.parse(b.message.envelope.timestamp)
-    );
+    const { graph, receivedAt } = index;
+    relevantOpinions.sort(bySendingTime);
 
     // A report is not older than the moment we got it, and an opinion was not given
     // after we got it, whatever the sender claims. Otherwise a changed date skips vesting.
-    const receivedAt = new Map(
-      allRecords.flatMap((r) =>
-        r.receivedAt ? [[r.message.envelope.message_id, Date.parse(r.receivedAt)]] : []
-      )
-    );
     const publishMs = Math.min(
       ...sortedObservations.map(({ message: { envelope } }) =>
         Math.max(Date.parse(envelope.timestamp), receivedAt.get(envelope.message_id) ?? -Infinity)
@@ -600,7 +594,7 @@ export function computePatternCorroboration(
     indicatorTypeLabel: display.indicatorTypeLabel,
     indicatorValue: display.indicatorValue,
     primaryIndicatorId: activeIndicators[0].payload.id,
-    localCorroborationScore: Math.round(score * 100) / 100,
+    localCorroborationScore: roundScore(score),
     rankingTier,
     statusText,
     independentSources,
@@ -620,18 +614,10 @@ export function computeAllIndicatorTrust(
   allRecords: VerifiedThreatRecord[],
   options: { nowMs?: number; thresholds?: TrustThresholds } = {}
 ): CorroborationSummary[] {
-  const patterns = new Set<string>();
-  for (const rec of allRecords) {
-    if (rec.counts && rec.message.payload.type === "indicator") {
-      patterns.add(rec.message.payload.pattern);
-    }
-  }
-
-  const summaries: CorroborationSummary[] = [];
-  for (const pat of patterns) {
-    const s = computePatternCorroboration(pat, allRecords, options);
-    if (s) summaries.push(s);
-  }
+  const index = indexRecords(allRecords);
+  const summaries = [...index.indicators.keys()]
+    .map((pattern) => summarize(pattern, index, options))
+    .filter((summary) => summary !== null);
 
   summaries.sort((a, b) => {
     if (b.localCorroborationScore !== a.localCorroborationScore) {

@@ -24,3 +24,8 @@ def test_parse_iso8601_handles_zulu_offset_and_legacy_malformed():
     dt2 = parse_iso8601("2026-10-13T00:00:00+00:00")
     dt3 = parse_iso8601("2026-10-13T00:00:00+00:00Z")
     assert dt1 == dt2 == dt3 == datetime(2026, 10, 13, 0, 0, 0, tzinfo=UTC)
+
+
+def test_a_time_without_a_zone_is_utc():
+    assert format_utc(datetime(2026, 10, 13)) == "2026-10-13T00:00:00Z"
+    assert parse_iso8601("2026-10-13T00:00:00") == datetime(2026, 10, 13, tzinfo=UTC)

@@ -14,11 +14,19 @@ export class FakeRegistrar {
   public status = 200;
   public requests = 0;
   public registrations = 0;
+  /** The answer to a registration. */
+  public registration: unknown = null;
   public url = "";
 
   private readonly server = http.createServer((req, res) => {
     const url = new URL(req.url ?? "/", "http://registrar");
-    if (url.pathname === "/register") this.registrations += 1;
+    if (url.pathname === "/register") {
+      this.registrations += 1;
+      if (this.registration) {
+        res.end(JSON.stringify(this.registration));
+        return;
+      }
+    }
     if (url.pathname !== "/log" || this.status !== 200) {
       res.writeHead(this.status === 200 ? 404 : this.status).end("{}");
       return;

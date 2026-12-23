@@ -25,49 +25,15 @@ import { DEFAULT_APP_SETTINGS } from "../shared/settings";
 import { createLogger } from "./logger";
 import type { RegistrarLogStore } from "./registrarClient";
 
-
 const logger = createLogger("Database");
 
 let sqlPromise: Promise<SqlJsStatic> | null = null;
 
 function locateWasmFile(file: string): string {
-  const packagedResourcesPath = (process as { resourcesPath?: string }).resourcesPath;
-  if (packagedResourcesPath) {
-    const unpackedCandidate = path.join(
-      packagedResourcesPath,
-      "app.asar.unpacked",
-      "node_modules",
-      "sql.js",
-      "dist",
-      file
-    );
-    if (fs.existsSync(unpackedCandidate)) {
-      return unpackedCandidate;
-    }
-  }
-
-  if (typeof require === "function") {
-    try {
-      const resolved = require.resolve(`sql.js/dist/${file}`);
-      if (fs.existsSync(resolved)) {
-        return resolved;
-      }
-    } catch {
-      // Fall back to filesystem probing below.
-    }
-  }
-
-  const candidates = [
-    path.join(process.cwd(), "node_modules", "sql.js", "dist", file),
-    path.resolve(__dirname, "..", "..", "..", "node_modules", "sql.js", "dist", file),
-    path.resolve(__dirname, "..", "..", "node_modules", "sql.js", "dist", file),
-  ];
-  for (const candidate of candidates) {
-    if (fs.existsSync(candidate)) {
-      return candidate;
-    }
-  }
-  return file;
+  // In the packaged app it is next to the archive, because it can't be loaded from inside.
+  const { resourcesPath } = process as { resourcesPath?: string };
+  const unpacked = path.join(resourcesPath ?? "", "app.asar.unpacked", "node_modules", "sql.js", "dist", file);
+  return resourcesPath && fs.existsSync(unpacked) ? unpacked : require.resolve(`sql.js/dist/${file}`);
 }
 
 function loadSqlJs(): Promise<SqlJsStatic> {

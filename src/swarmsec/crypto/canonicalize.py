@@ -21,7 +21,7 @@ def canonicalize(obj: dict[str, Any] | list[Any]) -> bytes:
     """Produce deterministic canonical bytes for the given object per RFC 8785.
 
     The output is valid UTF-8 JSON with:
-    - Sorted keys (lexicographic by Unicode code point)
+    - Sorted keys (by UTF-16 code units)
     - No insignificant whitespace
     - Deterministic number formatting
     - Deterministic Unicode escaping

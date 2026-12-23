@@ -39,5 +39,5 @@ export function shortPeerId(peerId: string): string {
 
 export function formatPublicKeyFingerprint(publicKeyB64: string): string {
   const hex = sha256Hex(publicKeyB64.trim()).slice(0, 32).toUpperCase();
-  return hex.match(/.{1,4}/g)?.join(":") ?? hex;
+  return hex.match(/.{4}/g)!.join(":");
 }

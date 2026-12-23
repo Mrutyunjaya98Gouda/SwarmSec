@@ -22,6 +22,7 @@ def state_db_path() -> str:
 class NodeStore:
     def __init__(self, path: str | None = None):
         self._path = path or state_db_path()
+        self.directory = os.path.dirname(os.path.abspath(self._path))
         with closing(self._connect()) as conn, conn:
             conn.execute("PRAGMA journal_mode=WAL")
             conn.execute(

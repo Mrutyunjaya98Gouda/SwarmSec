@@ -60,6 +60,7 @@ export function PrivacySettingsView({
   const [retentionDays, setRetentionDays] = useState(String(settings.retentionDays));
   const [medThresh, setMedThresh] = useState(String(settings.thresholds.mediumCorroboration));
   const [highThresh, setHighThresh] = useState(String(settings.thresholds.highCorroboration));
+  const [ownAddresses, setOwnAddresses] = useState(settings.ownAddresses.join("\n"));
   const [defaultTransport, setDefaultTransport] = useState<ConnectionTransport>(
     settings.defaultTransport
   );
@@ -84,6 +85,7 @@ export function PrivacySettingsView({
     await onUpdateSettings({
       retentionDays: rDays,
       thresholds: { mediumCorroboration: med, highCorroboration: high },
+      ownAddresses: ownAddresses.split(/[\s,]+/).filter((address) => address !== ""),
     });
     setStatusMsg("Settings persisted to local SQLite database.");
   };
@@ -259,6 +261,20 @@ export function PrivacySettingsView({
                   onChange={(e) => setHighThresh(e.target.value)}
                 />
               </div>
+            </div>
+            <div className="space-y-1">
+              <Label htmlFor="own">Our own addresses, networks and domains</Label>
+              <textarea
+                id="own"
+                rows={3}
+                placeholder={"198.51.100.0/24\nshop.example"}
+                value={ownAddresses}
+                onChange={(e) => setOwnAddresses(e.target.value)}
+                className="w-full rounded-md border border-border bg-input px-2.5 py-1.5 font-mono text-xs text-foreground"
+              />
+              <p className="text-[11px] text-muted-foreground">
+                Reports about them get a warning. The list stays on this computer.
+              </p>
             </div>
             <Button type="submit" variant="cyber" size="sm">
               Save Local Preferences

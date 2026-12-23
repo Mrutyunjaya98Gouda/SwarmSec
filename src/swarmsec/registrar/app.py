@@ -11,7 +11,8 @@ import os
 import threading
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, Header, HTTPException, Query
+from fastapi import FastAPI, Header, HTTPException, Query, Response
+from fastapi.exceptions import RequestValidationError
 
 from swarmsec.crypto.timeutil import utc_now_iso
 from swarmsec.registrar.allowlist import is_enrolled, load_enrolments
@@ -25,23 +26,26 @@ from swarmsec.registrar.models import (
 )
 from swarmsec.registrar.state import RegistrarFiles, RegistrarState
 from swarmsec.registrar.verified_log import fingerprints
+from swarmsec.service import DiskCheck, LimitRequestSize, configure_logging, refuse_invalid_request
 from swarmsec.settings import dev_mode
 
-# The operator copies the key fingerprints from this log.
-logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
 _STATE: RegistrarState | None = None
+_DISK: DiskCheck | None = None
 # Replacing a credential is two log entries. Requests run in parallel threads.
 _WRITE_LOCK = threading.Lock()
+MAX_REQUEST_BYTES = 16 * 1024
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    global _STATE
+    global _STATE, _DISK
+    configure_logging()  # the operator copies the key fingerprints from this log
     files = RegistrarFiles.from_environment()
     with files.lock():
         _STATE = RegistrarState(files)
+        _DISK = DiskCheck(files.log.parent)
         if dev_mode():
             logger.warning("SWARMSEC_DEV_MODE is on: demo organizations register without a secret.")
         elif not load_enrolments():
@@ -56,6 +60,8 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="SwarmSec Registrar", lifespan=lifespan)
+app.add_middleware(LimitRequestSize, limit=MAX_REQUEST_BYTES)
+app.add_exception_handler(RequestValidationError, refuse_invalid_request)
 
 
 def _revoke(credential_id: str) -> CredentialStatusUpdate:
@@ -70,9 +76,12 @@ def _revoke(credential_id: str) -> CredentialStatusUpdate:
 
 
 @app.get("/health")
-def health_check():
-    """Simple health check endpoint."""
-    return {"status": "ok"}
+def health_check(response: Response):
+    """200 if the registrar can work, 503 if it can't write to its log."""
+    writable = _DISK is not None and _DISK.ok()
+    if not writable:
+        response.status_code = 503
+    return {"status": "ok" if writable else "failed", "problems": [] if writable else ["log-not-writable"]}
 
 
 @app.get("/pubkeys")

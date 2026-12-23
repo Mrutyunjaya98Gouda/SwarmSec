@@ -16,6 +16,7 @@ from pathlib import Path
 import click
 import httpx
 
+from swarmsec.cli.dashboard import printable
 from swarmsec.crypto.keys import (
     generate_keypair,
     load_public_key,
@@ -416,6 +417,8 @@ def query(node, pattern, ca_cert, insecure):
     click.echo(f"  Status:                  {status}")
     click.echo(f"  Independent Sources:     {sources}")
 
+    if data.get("warning"):
+        click.secho(f"  Warning:                 {data['warning']}", fg="red", bold=True)
     if "feedback_downweighted" in flags:
         click.echo("  Down-Weighting Status:   ", nl=False)
         click.secho("TRIGGERED (correlated-evidence down-weighting)", bold=True, fg="red")
@@ -472,7 +475,7 @@ def feed(node, ca_cert, insecure):
         for idx, item in enumerate(indicators, 1):
             score = item.get("local_corroboration_score", 0.0)
             sources = item.get("independent_sources", 0)
-            pattern = item.get("pattern", "")
+            pattern = printable(item.get("pattern", ""))
             dw = item.get("downweighted", False) or ("feedback_downweighted" in item.get("flags", []))
             dw_str = "YES (PENALTY)" if dw else "NO"
 
@@ -482,6 +485,8 @@ def feed(node, ca_cert, insecure):
             dw_formatted = f"{dw_str:<13}"
 
             line = f"{rank_str} {score_str} {sources_str} {dw_formatted} {pattern}"
+            if item.get("warning"):
+                line += click.style("  " + item["warning"], fg="red")
             if dw:
                 click.secho(line, fg="red")
             elif score >= HIGH_CORROBORATION_THRESHOLD:
