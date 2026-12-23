@@ -1,6 +1,6 @@
 {
   "name": "swarmsec-desktop",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "description": "SwarmSec — Real-time multi-laptop LAN threat-intelligence sharing desktop application",
   "author": "SwarmSec Contributors",
   "license": "Apache-2.0",

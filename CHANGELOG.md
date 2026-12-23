@@ -2,10 +2,14 @@
 
 Versions follow [Semantic Versioning](https://semver.org/). Before 1.0, a new minor version may break compatibility. This list begins with 0.4.0. Earlier versions were never released.
 
-## Unreleased
+## 0.4.1 (23 Dec 2026)
+
+A beta with the same limits as 0.4.0: the packages are not signed, so Windows and macOS warn about them, and there has been no independent security review.
+
+**Update from 0.4.0, all members of a community together.** In 0.4.0, one hostile member could remove the confirmations of all others from a report. In a test, the score of a report that six members confirmed fell from 1.9 to 0. To do this, the member only had to give one opinion on another report of the same author, after the others had once agreed with a report of that member. 0.4.0 and 0.4.1 still understand each other, but they can show different scores for the same report.
 
 ### Changed
-- The weight of an opinion no longer depends on the "cluster density". A group that only endorses itself counts as one voice instead. **Members with 0.4.0 can see other scores for reports with opinions, so update together.** The messages did not change.
+- The weight of an opinion no longer depends on the "cluster density". A group that only endorses itself counts as one voice instead. The messages did not change.
 
 ### Fixed
 - One member could take away every confirmation that others gave by agreeing with a report, with one opinion on another report of the same author. Opinions of honest members also lost their weight over time.
