@@ -3,9 +3,9 @@
 This directory packages the centralized **SwarmSec Identity Plane** (`src/swarmsec/registrar/app.py`) for local or cloud hosting so SwarmSec Desktop installations can:
 
 1. Register enrolled organizations (`POST /register`, with an enrolment secret) and receive a **2-of-3 Ed25519** signed pseudonymous credential.
-2. Fetch the 3 registrar public keys (`GET /pubkeys`) to verify peer credentials locally offline.
-3. Verify transparency log Merkle inclusion proofs (`GET /log/proof/{index}`).
-4. Check credential revocation status (`GET /credential/{id}`, `GET /revocations`) and revoke compromised credentials (`POST /credential/{id}/revoke`, which is off until `SWARMSEC_ADMIN_TOKEN` is set).
+2. Read the signed log of all credentials, revocations and key changes (`GET /log?start=0&limit=1000`) and check it themselves.
+
+The operator can revoke a credential with `POST /credential/{id}/revoke`, which is off until `SWARMSEC_ADMIN_TOKEN` is set. `GET /pubkeys` and `GET /credential/{id}` are for people.
 
 An organization has one active credential. Registering again revokes the earlier one.
 
@@ -34,3 +34,28 @@ Then open SwarmSec Desktop -> **Privacy & Data** -> **Organization Registration*
 5. Once live at `https://<your-registrar>.onrender.com`, paste that `https://` URL into SwarmSec Desktop -> **Organization Registration**.
 
 Do not set `SWARMSEC_DEV_MODE` on a server. Copy the key fingerprints from the startup log to each node's `SWARMSEC_REGISTRAR_FINGERPRINTS`.
+
+## Back up and restore
+
+The three keys, the log and the list of organizations belong together. Enrolment secrets are configuration (`SWARMSEC_ORG_SECRETS`) and not included. The backup is one encrypted file. It can be made while the registrar runs:
+```bash
+export SWARMSEC_BACKUP_PASSPHRASE='<a long passphrase, kept somewhere else>'
+swarmsec registrar backup /media/usb/registrar-2026-12-23.backup
+swarmsec registrar restore /media/usb/registrar-2026-12-23.backup   # only into an empty data directory
+```
+Use the same `SWARMSEC_*` settings as the registrar, so that the commands find its files. Each backup is opened and checked before the command reports success. A log that is older than what the nodes have already seen is refused by them, so back up after each new credential and each revocation. If the backup is too old, copy the file that `log-verify --copy` keeps (see below) over `transparency_log.jsonl`. It has the same format, and the registrar checks it when it starts.
+
+## Replace a key
+
+Stop the registrar, replace the key and start it again:
+```bash
+swarmsec registrar rotate-key --number 2
+```
+The two other keys sign the change, and existing credentials stay valid. Nodes and apps follow within a minute. Send the new fingerprints to organizations that join later. Replacing one key at a time also works if a key was stolen, as long as it is only one.
+
+## Watch the log from a second machine
+
+```bash
+swarmsec log-verify --registrar https://registrar.example --copy registrar.jsonl --fingerprints <a>,<b>,<c>
+```
+Run this regularly, for example from cron, on a machine that the registrar's operator does not control. It keeps a copy and ends with status 2 if the registrar removed or changed an entry. Compare the last hash that it prints with other organizations.

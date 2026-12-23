@@ -20,7 +20,7 @@ function makeIndicator(opts: {
   offsetMin?: number;
   expired?: boolean;
   externalRef?: string;
-  signatureValid?: boolean;
+  counts?: boolean;
 }): VerifiedThreatRecord {
   const base = Date.now() + (opts.offsetMin ?? 0) * 60_000;
   const ts = new Date(base).toISOString();
@@ -52,7 +52,7 @@ function makeIndicator(opts: {
     signature: "B".repeat(88),
     payload,
   };
-  return { message, signatureValid: opts.signatureValid ?? true };
+  return { message, counts: opts.counts ?? true };
 }
 
 function makeSighting(opts: {
@@ -86,7 +86,7 @@ function makeSighting(opts: {
     signature: "B".repeat(88),
     payload,
   };
-  return { message, signatureValid: true };
+  return { message, counts: true };
 }
 
 function makeOpinion(opts: {
@@ -119,7 +119,7 @@ function makeOpinion(opts: {
     signature: "B".repeat(88),
     payload,
   };
-  return { message, signatureValid: true };
+  return { message, counts: true };
 }
 
 describe("Deterministic local corroboration scoring (STIX 2.1)", () => {
@@ -170,7 +170,7 @@ describe("Deterministic local corroboration scoring (STIX 2.1)", () => {
       type: "sha256",
       value: hash,
       id: "indicator--00000003",
-      signatureValid: false,
+      counts: false,
     });
     const s2 = makeSighting({
       credId: "peer-00000000000300000000000000000000",

@@ -37,7 +37,8 @@ export type TrustRankingTier =
 
 export interface VerifiedThreatRecord {
   message: SignedThreatMessage;
-  signatureValid: boolean;
+  /** False for a sender whose credential excludes it, such as a revoked one. */
+  counts: boolean;
   /** When this computer received the message. Senders choose their own timestamps. */
   receivedAt?: string;
 }
@@ -159,7 +160,7 @@ export function buildEndorsementGraph(records: VerifiedThreatRecord[]): Endorsem
 
   const targetCreators = new Map<string, string>();
   for (const rec of records) {
-    if (!rec.signatureValid) continue;
+    if (!rec.counts) continue;
     const p = rec.message.payload;
     if (p.type === "indicator" || p.type === "sighting") {
       targetCreators.set(p.id, rec.message.envelope.credential_id);
@@ -168,7 +169,7 @@ export function buildEndorsementGraph(records: VerifiedThreatRecord[]): Endorsem
   }
 
   for (const rec of records) {
-    if (!rec.signatureValid) continue;
+    if (!rec.counts) continue;
     if (rec.message.payload.type !== "opinion") continue;
     const giver = rec.message.envelope.credential_id;
 
@@ -257,7 +258,7 @@ export function withoutReusedIds(records: VerifiedThreatRecord[]): VerifiedThrea
   const used = new Set<string>();
   const refused = new Set<VerifiedThreatRecord>();
   for (const rec of [...records].sort((a, b) => arrival(a) - arrival(b))) {
-    if (!rec.signatureValid) continue;
+    if (!rec.counts) continue;
     const ids = [rec.message.envelope.message_id, rec.message.payload.id];
     if (ids.some((id) => used.has(id))) {
       refused.add(rec);
@@ -294,7 +295,7 @@ export function computePatternCorroboration(
   const indicatorMsgIds = new Set<string>();
 
   for (const rec of allRecords) {
-    if (!rec.signatureValid) continue;
+    if (!rec.counts) continue;
     if (rec.message.payload.type === "indicator" && rec.message.payload.pattern === pattern) {
       indicatorRecords.push({ message: rec.message, payload: rec.message.payload });
       indicatorIds.add(rec.message.payload.id);
@@ -310,7 +311,7 @@ export function computePatternCorroboration(
   const sightingMsgIds = new Set<string>();
 
   for (const rec of allRecords) {
-    if (!rec.signatureValid) continue;
+    if (!rec.counts) continue;
     if (
       rec.message.payload.type === "sighting" &&
       indicatorIds.has(rec.message.payload.sighting_of_ref)
@@ -324,7 +325,7 @@ export function computePatternCorroboration(
   // Collect verified Opinions referencing any Indicator, Sighting, or Message ID in this group
   const relevantOpinions: { message: SignedThreatMessage; payload: StixOpinion }[] = [];
   for (const rec of allRecords) {
-    if (!rec.signatureValid) continue;
+    if (!rec.counts) continue;
     if (rec.message.payload.type === "opinion") {
       const targetsGroup = rec.message.payload.object_refs.some(
         (ref) =>
@@ -621,7 +622,7 @@ export function computeAllIndicatorTrust(
 ): CorroborationSummary[] {
   const patterns = new Set<string>();
   for (const rec of allRecords) {
-    if (rec.signatureValid && rec.message.payload.type === "indicator") {
+    if (rec.counts && rec.message.payload.type === "indicator") {
       patterns.add(rec.message.payload.pattern);
     }
   }

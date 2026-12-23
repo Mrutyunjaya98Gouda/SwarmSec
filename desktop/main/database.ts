@@ -19,10 +19,14 @@ import type {
   StoredThreatRecord,
 } from "../shared/events";
 import { derivePeerId } from "../shared/identity";
-import type { LocalRegistrarRecord, PeerRegistrarStatus } from "../shared/registrar";
+import type { LocalRegistrarRecord, TransparencyLogEntry } from "../shared/registrar";
 import type { SignedThreatMessage } from "../shared/reports";
 import { DEFAULT_APP_SETTINGS } from "../shared/settings";
+import { createLogger } from "./logger";
+import type { RegistrarLogStore } from "./registrarClient";
 
+
+const logger = createLogger("Database");
 
 let sqlPromise: Promise<SqlJsStatic> | null = null;
 
@@ -158,6 +162,21 @@ const MIGRATIONS: { version: number; sql: string }[] = [
         AND json_extract(value_json, '$.internetRelayUrl') = 'wss://swarmsec.onrender.com';
     `,
   },
+  {
+    // Refused messages are no longer stored. Peers send the ones again that were refused only
+    // because the registrar was unreachable.
+    version: 5,
+    sql: `
+      DELETE FROM threat_messages WHERE signature_valid = 0;
+      CREATE INDEX idx_threat_messages_sender ON threat_messages (sender_cred_id);
+      CREATE TABLE registrar_log (
+        registrar_url TEXT NOT NULL,
+        position INTEGER NOT NULL,
+        entry_json TEXT NOT NULL,
+        PRIMARY KEY (registrar_url, position)
+      );
+    `,
+  },
 ];
 
 const NEWEST_VERSION = Math.max(...MIGRATIONS.map((m) => m.version));
@@ -169,7 +188,14 @@ function extractTargetRef(message: SignedThreatMessage): string {
   return p.object_refs[0] ?? p.id;
 }
 
+/** Limits against a member that floods the others. Both are far above normal use. */
+export const MAX_STORED_MESSAGES = 20_000;
+export const MAX_STORED_PER_SENDER = 2_000;
+/** Received messages are written together. After a crash the peers send the last ones again. */
+const WRITE_DELAY_MS = 500;
+
 export class SwarmSecDatabase {
+  private writeTimer: ReturnType<typeof setTimeout> | null = null;
   private readonly dbPath: string;
   private db!: Database;
   private recoveredFromCorruption = false;
@@ -249,10 +275,29 @@ export class SwarmSecDatabase {
   }
 
   private persist(): void {
+    if (this.writeTimer) clearTimeout(this.writeTimer);
+    this.writeTimer = null;
     const data = this.db.export();
     const tmp = `${this.dbPath}.tmp`;
-    fs.writeFileSync(tmp, Buffer.from(data), { mode: 0o600 });
+    const file = fs.openSync(tmp, "w", 0o600);
+    try {
+      fs.writeFileSync(file, Buffer.from(data));
+      fs.fsyncSync(file); // Otherwise a power cut after the rename can leave an empty file.
+    } finally {
+      fs.closeSync(file);
+    }
     fs.renameSync(tmp, this.dbPath);
+  }
+
+  private persistSoon(): void {
+    this.writeTimer ??= setTimeout(() => {
+      try {
+        this.persist();
+      } catch (error) {
+        logger.error("Could not save received messages", { error: String(error) });
+        this.persistSoon();
+      }
+    }, WRITE_DELAY_MS);
   }
 
   public nextSequenceNumber(credId: string): number {
@@ -269,65 +314,62 @@ export class SwarmSecDatabase {
       "INSERT OR REPLACE INTO local_sequences (peer_id, seq) VALUES (?, ?);",
       [credId, next]
     );
-    this.persist();
+    // The message that uses the number is saved, and this with it, before anybody can send it.
     return next;
   }
 
+  /** Stores a message that `verifyMessage` accepted. The first copy of a message stays. */
   public saveMessage(
     message: SignedThreatMessage,
-    signatureValid: boolean,
-    transportMode: LinkMode | "local" | "simulation",
-    registrarStatus: PeerRegistrarStatus = "unregistered"
-  ): StoredThreatRecord {
-    const receivedAt = new Date().toISOString();
-    const targetRef = extractTargetRef(message);
-    const validUntil = message.payload.type === "indicator" ? message.payload.valid_until ?? null : null;
-
-    // The first valid copy wins. A forged copy that arrived earlier must not block the real one.
+    transportMode: LinkMode | "local" | "simulation"
+  ): void {
     this.db.run(
       `INSERT INTO threat_messages (
         message_id, stix_type, stix_id, sender_cred_id, target_ref,
         payload_timestamp, valid_until, received_at,
-        signature_valid, transport_mode, registrar_status, message_json
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-      ON CONFLICT (message_id) DO UPDATE SET
-        stix_type = excluded.stix_type, stix_id = excluded.stix_id,
-        sender_cred_id = excluded.sender_cred_id, target_ref = excluded.target_ref,
-        payload_timestamp = excluded.payload_timestamp, valid_until = excluded.valid_until,
-        received_at = excluded.received_at, signature_valid = excluded.signature_valid,
-        transport_mode = excluded.transport_mode, registrar_status = excluded.registrar_status,
-        message_json = excluded.message_json
-      WHERE threat_messages.signature_valid = 0 AND excluded.signature_valid = 1;`,
+        signature_valid, transport_mode, message_json
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
+      ON CONFLICT (message_id) DO NOTHING;`,
       [
         message.envelope.message_id,
         message.payload.type,
         message.payload.id,
         message.envelope.credential_id,
-        targetRef,
+        extractTargetRef(message),
         message.payload.created,
-        validUntil,
-        receivedAt,
-        signatureValid ? 1 : 0,
+        message.payload.type === "indicator" ? (message.payload.valid_until ?? null) : null,
+        new Date().toISOString(),
         transportMode,
-        registrarStatus,
         JSON.stringify(message),
       ]
     );
-    this.persist();
-
-    return {
-      message,
-      signatureValid,
-      receivedAt,
-      transportMode,
-      registrarStatus,
-    };
+    if (transportMode === "local") this.persist();
+    else this.persistSoon();
   }
 
-  public listMessages(): StoredThreatRecord[] {
-    const out: StoredThreatRecord[] = [];
+  /** Why this message can't be stored, or null. Our own messages are always stored. */
+  public refusal(message: SignedThreatMessage, nowMs = Date.now()): string | null {
+    const { envelope, payload } = message;
+    // Without this, peers would keep handing around what everybody has deleted.
+    const cutoff = nowMs - this.getSettings().retentionDays * 86_400_000;
+    if (Date.parse(envelope.timestamp) < cutoff) return "The message is older than we keep messages.";
+    if (payload.type === "indicator" && Date.parse(payload.valid_until ?? "") < cutoff) {
+      return "The report has expired.";
+    }
+    const [total, fromSender] = this.db.exec(
+      `SELECT (SELECT COUNT(*) FROM threat_messages),
+              (SELECT COUNT(*) FROM threat_messages WHERE sender_cred_id = ?);`,
+      [envelope.credential_id]
+    )[0].values[0] as number[];
+    if (total >= MAX_STORED_MESSAGES) return "The store is full.";
+    if (fromSender >= MAX_STORED_PER_SENDER) return "The sender has too many messages.";
+    return null;
+  }
+
+  public listMessages(): Pick<StoredThreatRecord, "message" | "receivedAt" | "transportMode">[] {
+    const out: ReturnType<SwarmSecDatabase["listMessages"]> = [];
     const stmt = this.db.prepare(
-      `SELECT message_json, signature_valid, received_at, transport_mode, registrar_status
+      `SELECT message_json, received_at, transport_mode
        FROM threat_messages
        ORDER BY payload_timestamp ASC;`
     );
@@ -341,10 +383,8 @@ export class SwarmSecDatabase {
         }
         out.push({
           message,
-          signatureValid: Number(row[1]) === 1,
-          receivedAt: String(row[2]),
-          transportMode: String(row[3]) as StoredThreatRecord["transportMode"],
-          registrarStatus: (String(row[4] ?? "unregistered") as PeerRegistrarStatus),
+          receivedAt: String(row[1]),
+          transportMode: String(row[2]) as StoredThreatRecord["transportMode"],
         });
       } catch {
         // skip malformed row defensively
@@ -353,6 +393,28 @@ export class SwarmSecDatabase {
     stmt.free();
     return out;
   }
+
+  public readonly registrarLogs: RegistrarLogStore = {
+    load: (url) => {
+      const rows = this.db.exec(
+        "SELECT entry_json FROM registrar_log WHERE registrar_url = ? ORDER BY position;",
+        [url]
+      );
+      return (rows[0]?.values ?? []).map((row) => JSON.parse(String(row[0])) as TransparencyLogEntry);
+    },
+    add: (url, entries) => {
+      this.db.run("BEGIN;");
+      for (const entry of entries) {
+        this.db.run("INSERT INTO registrar_log VALUES (?, ?, ?);", [
+          url,
+          entry.index,
+          JSON.stringify(entry),
+        ]);
+      }
+      this.db.run("COMMIT;");
+      this.persist();
+    },
+  };
 
   public getRegistrarRecord(): LocalRegistrarRecord | null {
     const stmt = this.db.prepare(
@@ -388,6 +450,7 @@ export class SwarmSecDatabase {
 
   public clearRegistrarRecord(): void {
     this.db.run("DELETE FROM registrar_credentials;");
+    this.db.run("DELETE FROM registrar_log;");
     this.persist();
   }
 
@@ -463,6 +526,7 @@ export class SwarmSecDatabase {
     this.db.run("DELETE FROM threat_messages;");
     this.db.run("DELETE FROM local_sequences;");
     this.db.run("DELETE FROM registrar_credentials;");
+    this.db.run("DELETE FROM registrar_log;");
     this.persist();
     return this.getStatus();
   }

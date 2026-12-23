@@ -164,9 +164,11 @@ describe("HybridLanTransportAdapter: Direct WebRTC & Encrypted WSS Relay Fallbac
 
   function makeMiniBridge(
     onMsgListeners: Set<(m: SignalingMessage) => void>,
-    sendSignalingFn: (m: SignalingMessage) => void
+    sendSignalingFn: (m: SignalingMessage) => void,
+    stored: SignedThreatMessage[] = []
   ) {
     return {
+      listStoredMessages: async () => stored.map((message) => ({ message })),
       onSignalingMessage: (cb: (m: SignalingMessage) => void) => {
         onMsgListeners.add(cb);
         return () => onMsgListeners.delete(cb);
@@ -189,7 +191,8 @@ describe("HybridLanTransportAdapter: Direct WebRTC & Encrypted WSS Relay Fallbac
     });
     servers.push(server);
 
-    const hostBridge = makeMiniBridge(hostListeners, (m) => server.sendFromHost(m));
+    const earlier = makeSignedIndicator(hostKeys, "203.0.113.43");
+    const hostBridge = makeMiniBridge(hostListeners, (m) => server.sendFromHost(m), [earlier]);
     const hostAdapter = new HybridLanTransportAdapter(
       hostBridge as never,
       hostKeys.getSummary().peerId,
@@ -230,6 +233,11 @@ describe("HybridLanTransportAdapter: Direct WebRTC & Encrypted WSS Relay Fallbac
       joinerEvents.some((e) => e.type === "link_established" && e.link.mode === "direct")
     ).toBe(true);
 
+    // What the host knew before the joiner came arrives over the same link.
+    expect(joinerEvents.filter((e) => e.type === "threat_message_received")).toEqual([
+      { type: "threat_message_received", message: earlier, mode: "direct" },
+    ]);
+
     const report = makeSignedIndicator(hostKeys, "203.0.113.44");
     const delivery = await hostAdapter.sendThreatMessage(report);
     expect(delivery).toEqual({ sentDirect: 1, sentRelayed: 0 });
@@ -262,8 +270,9 @@ describe("HybridLanTransportAdapter: Direct WebRTC & Encrypted WSS Relay Fallbac
     });
     servers.push(server);
 
+    const earlier = makeSignedIndicator(hostKeys, "203.0.113.87");
     const hostAdapter = new HybridLanTransportAdapter(
-      makeMiniBridge(hostListeners, (m) => server.sendFromHost(m)) as never,
+      makeMiniBridge(hostListeners, (m) => server.sendFromHost(m), [earlier]) as never,
       hostKeys.getSummary().peerId,
       { directConnectTimeoutMs: 120 }
     );
@@ -301,6 +310,11 @@ describe("HybridLanTransportAdapter: Direct WebRTC & Encrypted WSS Relay Fallbac
     expect(hostEvents.some((e) => e.type === "link_established" && e.link.mode === "direct")).toBe(
       false
     );
+
+    // What the host knew before the joiner came arrives over the same link.
+    expect(joinerEvents.filter((e) => e.type === "threat_message_received")).toEqual([
+      { type: "threat_message_received", message: earlier, mode: "relayed" },
+    ]);
 
     const report = makeSignedIndicator(hostKeys, "203.0.113.88");
     const delivery = await hostAdapter.sendThreatMessage(report);

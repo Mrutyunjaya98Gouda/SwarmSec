@@ -18,7 +18,6 @@ import {
 import { computePatternCorroboration, type VerifiedThreatRecord } from "@shared/trust";
 import { verifyCanonicalEd25519 } from "../../relay/src/protocol";
 import { SwarmSecRelayServer } from "../../relay/src/server";
-import { SwarmSecDatabase } from "../main/database";
 import { IdentityKeyStore, verifyCanonicalSignature } from "../main/keyStore";
 import { InternetRelayClient } from "../main/relayClient";
 import { InternetRelayHost } from "../main/relayHost";
@@ -72,7 +71,7 @@ function record(
     signature: "B".repeat(88),
     payload,
   };
-  return { message, signatureValid: true, receivedAt };
+  return { message, counts: true, receivedAt };
 }
 
 describe("hostile participants", () => {
@@ -116,22 +115,6 @@ describe("hostile participants", () => {
       expect(computePatternCorroboration(other, all)).toBeNull();
       expect(computePatternCorroboration(real, all)?.independentSources).toBe(7);
     }
-  });
-
-  it("does not let a forged copy block the real message", async () => {
-    const db = await SwarmSecDatabase.open(dir);
-    const messageId = "msg-contested";
-    const make = (value: string) =>
-      record("peer-00000000000100000000000000000000", indicator("indicator--33333333", value), "", messageId).message;
-    db.saveMessage(make("[forged]"), false, "relayed");
-    db.saveMessage(make("[real]"), true, "relayed");
-    db.saveMessage(make("[late]"), true, "relayed");
-    db.saveMessage(make("[late forgery]"), false, "relayed");
-    const stored = db.listMessages();
-    db.close();
-    expect(stored).toHaveLength(1);
-    expect(stored[0].signatureValid).toBe(true);
-    expect(stored[0].message.payload).toMatchObject({ pattern: "[real]" });
   });
 });
 

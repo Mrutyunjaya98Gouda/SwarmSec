@@ -8,6 +8,8 @@ import {
   hexDigestToBase64Url,
   PROTOCOL_VERSION,
   type SignalingMessage,
+  MAX_HISTORY_BATCH_BYTES,
+  MAX_HISTORY_IDS,
 } from "@shared/protocol";
 import { RELAY_PROTOCOL_VERSION } from "@shared/relayProtocol";
 import {
@@ -160,6 +162,35 @@ describe("Host-Blind Internet Relay E2EE End-to-End", () => {
           )
         ).toBe(true);
       }
+
+      // The largest history messages still fit through the relay, and only the addressee gets them.
+      const history = {
+        v: PROTOCOL_VERSION,
+        fromPeerId: peerAKs.getSummary().peerId,
+        toPeerId: peerBKs.getSummary().peerId,
+      } as const;
+      const ids = Array.from({ length: MAX_HISTORY_IDS }, () => signedIndicator.envelope.message_id);
+      const size = JSON.stringify(signedIndicator).length;
+      const messages = Array.from(
+        { length: Math.floor(MAX_HISTORY_BATCH_BYTES / size) },
+        () => signedIndicator
+      );
+      peerA.send({ ...history, type: "history_ids", after: null, upTo: null, ids });
+      peerA.send({ ...history, type: "history_batch", messages, done: true });
+      peerB.send({
+        ...history,
+        fromPeerId: history.toPeerId,
+        toPeerId: hostKs.getSummary().peerId,
+        type: "history_batch",
+        messages,
+        done: false,
+      });
+      await waitFor(
+        () =>
+          peerBInbox.filter((m) => m.type === "history_ids" || m.type === "history_batch").length ===
+            2 && hostInbox.some((m) => m.type === "history_batch" && !m.done)
+      );
+      expect(hostInbox.filter((m) => m.type.startsWith("history_"))).toHaveLength(1);
 
       // Confidentiality assertion: the relay server MUST NEVER observe inviteSecret or indicator plaintext
       const inviteSecretPrefix = hostInfo.inviteCode.split(".")[0];

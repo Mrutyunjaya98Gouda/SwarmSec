@@ -4,5 +4,6 @@ Files that older versions wrote, for the upgrade tests.
 |---|---|
 | `desktop-0.2.0.sqlite` | `9f3c408` |
 | `desktop-0.3.0.sqlite` | `c8bfb6f` |
+| `registrar-0.2.0-log.jsonl` | `9f3c408` |
 
-Both hold the reports of two organizations about one file, an opinion, and one changed setting. The keys were made for this and thrown away.
+Both databases hold the reports of two organizations about one file, an opinion, and one changed setting. The keys were made for this and thrown away.

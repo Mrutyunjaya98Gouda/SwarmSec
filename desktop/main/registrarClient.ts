@@ -1,159 +1,194 @@
 /**
- * Main-Process HTTP/HTTPS client for the centralized SwarmSec Python Registrar.
+ * Registers this app with a registrar and follows the registrar's log.
  *
- * Responsibilities:
- * - Fetch and cache the Registrar's 3 Ed25519 public keys (`GET /pubkeys`).
- * - Register local pseudonym (`POST /register`), verify 2-of-3 signatures, and verify
- *   Merkle inclusion proof (`GET /log/proof/{index}`) before accepting a credential.
- * - Verify peer credentials offline + check revocation status (`GET /credential/{id}`)
- *   using a bounded 60-second TTL cache (matching `src/swarmsec/node/verify.py`).
+ * The app keeps a copy of the log and answers every question about a credential from it. So the
+ * registrar can't change what it has said before without being noticed, and does not have to be
+ * reachable when a message arrives.
  */
 
+import { z } from "zod";
 import {
-  CredentialLookupResponseSchema,
-  MerkleInclusionProofSchema,
   normalizeRegistrarUrl,
-  RegistrarPubkeysResponseSchema,
   RegistrationResponseSchema,
+  TransparencyLogEntrySchema,
   type LocalRegistrarRecord,
   type PeerRegistrarStatus,
   type RegistrarCredential,
+  type TransparencyLogEntry,
 } from "../shared/registrar";
 import { createLogger } from "./logger";
-import {
-  isCredentialExpired,
-  raw32B64ToSpkiDerB64,
-  spkiDerB64ToRaw32B64,
-  verifyMerkleInclusionProof,
-  verifyRegistrarCredential,
-  verifyRegistrarStatusUpdate,
-} from "./registrarCrypto";
+import { spkiDerB64ToRaw32B64 } from "./registrarCrypto";
+import { firstKeys, LogError, VerifiedLog } from "./registrarLog";
 
 const logger = createLogger("RegistrarClient");
 
-export const CREDENTIAL_CACHE_TTL_MS = 60_000;
 const REQUEST_TIMEOUT_MS = 10_000;
+const PAGE_SIZE = 1000;
+const MAX_ENTRIES = 200_000;
+/** Anyone can send unknown credential IDs, so they must not cause a request each. */
+const MAX_LOOKUPS_PER_MINUTE = 10;
 
-interface CachedLookup {
-  fetchedAtMs: number;
-  resolvedStatus: "active" | "revoked" | "expired" | "invalid";
-  pseudonymRawPubB64?: string;
+/** Where the copies of the logs are kept, by the address of the registrar. */
+export interface RegistrarLogStore {
+  load(url: string): TransparencyLogEntry[];
+  add(url: string, entries: TransparencyLogEntry[]): void;
 }
 
-export class RegistrarClient {
-  private readonly pubkeyCache = new Map<string, string[]>(); // normalizedUrl -> 3 raw32B64 keys
-  private readonly credentialCache = new Map<string, CachedLookup>(); // `${url}|${credId}` -> lookup
+const inMemoryStore = (): RegistrarLogStore => {
+  const logs = new Map<string, TransparencyLogEntry[]>();
+  return {
+    load: (url) => logs.get(url) ?? [],
+    add: (url, entries) => {
+      logs.set(url, [...(logs.get(url) ?? []), ...entries]);
+    },
+  };
+};
 
-  public clearCaches(): void {
-    this.pubkeyCache.clear();
-    this.credentialCache.clear();
+export class RegistrarClient {
+  private readonly views = new Map<string, VerifiedLog>();
+  private readonly running = new Map<string, Promise<boolean>>();
+  private lookups: number[] = [];
+
+  constructor(private readonly store: RegistrarLogStore = inMemoryStore()) {}
+
+  /** Forgets what is in memory. The store decides what is read again. */
+  public reset(): void {
+    this.views.clear();
   }
 
-  public async fetchPubkeys(rawUrl: string, forceRefresh = false): Promise<string[]> {
+  /** What is known without asking, or null if this registrar's log was never read. */
+  public view(rawUrl: string): VerifiedLog | null {
     const url = normalizeRegistrarUrl(rawUrl);
-    if (!forceRefresh) {
-      const cached = this.pubkeyCache.get(url);
-      if (cached) return cached;
+    let view = this.views.get(url) ?? null;
+    if (!view) {
+      const stored = this.store.load(url);
+      if (stored.length === 0) return null;
+      view = this.build(stored);
+      this.views.set(url, view);
     }
+    return view;
+  }
 
-    const res = await fetch(`${url}/pubkeys`, {
-      method: "GET",
-      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-    });
-    if (!res.ok) {
-      throw new Error(`Registrar /pubkeys returned HTTP ${res.status}.`);
+  private build(entries: TransparencyLogEntry[], pins?: string): VerifiedLog {
+    let keys: string[] | null;
+    try {
+      keys = firstKeys(entries);
+    } catch {
+      throw new LogError("The registrar's log is damaged.");
     }
-    const json = (await res.json()) as unknown;
-    const parsed = RegistrarPubkeysResponseSchema.parse(json);
-    // Validate every key converts cleanly to 44-byte Ed25519 SPKI DER
-    for (const k of parsed.public_keys_b64) {
-      raw32B64ToSpkiDerB64(k);
+    if (!keys) throw new LogError("The log does not name the registrar's keys. It needs an update.");
+    const view = new VerifiedLog(keys).extend(entries);
+    if (pins && !view.keyHistory.includes(pins)) {
+      throw new LogError("The registrar's keys do not have the expected fingerprints.");
     }
-    this.pubkeyCache.set(url, parsed.public_keys_b64);
-    return parsed.public_keys_b64;
+    return view;
+  }
+
+  /**
+   * Reads what is new in the log and returns whether there was anything. `expectedFingerprints`
+   * matter at the first contact. After that, the stored log says which keys are valid.
+   *
+   * Throws if the registrar can't be reached, or a LogError if its log is not a continuation of
+   * the one that was read before. What is known stays as it is in both cases.
+   */
+  public sync(rawUrl: string, expectedFingerprints?: string[]): Promise<boolean> {
+    const url = normalizeRegistrarUrl(rawUrl);
+    const running = this.running.get(url);
+    if (running && !expectedFingerprints) return running;
+    const next = (running?.catch(() => false) ?? Promise.resolve(false))
+      .then(() => this.syncNow(url, expectedFingerprints))
+      .finally(() => {
+        if (this.running.get(url) === next) this.running.delete(url);
+      });
+    this.running.set(url, next);
+    return next;
+  }
+
+  private async syncNow(url: string, expectedFingerprints?: string[]): Promise<boolean> {
+    const pins = expectedFingerprints
+      ?.map((f) => f.toLowerCase())
+      .sort((a, b) => (a < b ? -1 : 1))
+      .join();
+    const known = this.view(url);
+    if (known && pins && !known.keyHistory.includes(pins)) {
+      throw new LogError("The registrar's keys do not have the expected fingerprints.");
+    }
+    // The last known entry is read again. If it is missing or different, so is the past.
+    let entries = await this.download(url, known ? known.size - 1 : 0);
+    if (known) {
+      if (entries[0]?.entry_hash !== known.head) {
+        throw new LogError(
+          "The registrar's log no longer contains what it contained before. Nothing new is accepted from it. If its operator can explain this, remove the registrar in Privacy & Data and register again."
+        );
+      }
+      entries = entries.slice(1);
+    }
+    if (entries.length === 0) return false;
+    const view = known ? known.copy().extend(entries) : this.build(entries, pins);
+    this.store.add(url, entries);
+    this.views.set(url, view);
+    return true;
+  }
+
+  private async download(url: string, start: number): Promise<TransparencyLogEntry[]> {
+    const entries: TransparencyLogEntry[] = [];
+    for (;;) {
+      const res = await fetch(`${url}/log?start=${start + entries.length}&limit=${PAGE_SIZE}`, {
+        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+      });
+      if (!res.ok) throw new Error(`The registrar answered with HTTP ${res.status}.`);
+      const page = z.array(TransparencyLogEntrySchema).max(PAGE_SIZE).safeParse(await res.json());
+      if (!page.success) throw new LogError("The registrar's answer is not a log.");
+      entries.push(...page.data);
+      if (page.data.length < PAGE_SIZE) return entries;
+      if (entries.length > MAX_ENTRIES) throw new LogError("The registrar's log is too long.");
+    }
   }
 
   public async registerOrganization(params: {
     registrarUrl: string;
     orgId: string;
     enrolmentSecret?: string;
+    expectedFingerprints?: string[];
     localSpkiPublicKeyB64: string;
   }): Promise<LocalRegistrarRecord> {
     const url = normalizeRegistrarUrl(params.registrarUrl);
     const orgId = params.orgId.trim();
-    if (!orgId) {
-      throw new Error("Organization ID is required.");
-    }
+    if (!orgId) throw new Error("Organization ID is required.");
+    const publicKey = spkiDerB64ToRaw32B64(params.localSpkiPublicKeyB64);
 
-    const localRawPubB64 = spkiDerB64ToRaw32B64(params.localSpkiPublicKeyB64);
-    const pubkeys = await this.fetchPubkeys(url, true);
+    // Before the enrolment secret goes there.
+    await this.sync(url, params.expectedFingerprints ?? []);
 
     const res = await fetch(`${url}/register`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         org_id: orgId,
-        pseudonym_public_key: localRawPubB64,
+        pseudonym_public_key: publicKey,
         enrolment_secret: params.enrolmentSecret?.trim() || null,
       }),
       signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
     });
-
     if (!res.ok) {
-      let detail = `HTTP ${res.status}`;
-      try {
-        const errBody = (await res.json()) as { detail?: string };
-        if (errBody?.detail) detail = errBody.detail;
-      } catch {
-        // ignore body parse failure
-      }
-      throw new Error(`Registration rejected by Registrar (${res.status}): ${detail}`);
-    }
-
-    const parsed = RegistrationResponseSchema.parse((await res.json()) as unknown);
-    const { credential, log_entry: logEntry } = parsed;
-
-    if (credential.pseudonym_public_key !== localRawPubB64) {
-      throw new Error("Registrar returned credential for a mismatched pseudonym public key.");
-    }
-    if (!verifyRegistrarCredential(credential, pubkeys)) {
-      throw new Error("Registrar credential failed 2-of-3 Ed25519 signature verification.");
-    }
-    if (isCredentialExpired(credential)) {
-      throw new Error("Registrar returned an already-expired credential.");
-    }
-
-    let merkleVerified = false;
-    let merkleProof;
-    try {
-      const proofRes = await fetch(`${url}/log/proof/${logEntry.index}`, {
-        method: "GET",
-        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-      });
-      if (proofRes.ok) {
-        merkleProof = MerkleInclusionProofSchema.parse((await proofRes.json()) as unknown);
-        merkleVerified = verifyMerkleInclusionProof(logEntry, merkleProof);
-      }
-    } catch (err) {
-      logger.warn("Merkle proof check failed after registration", {
-        error: err instanceof Error ? err.message : String(err),
-      });
-    }
-
-    if (!merkleVerified) {
+      const body = (await res.json().catch(() => null)) as { detail?: string } | null;
       throw new Error(
-        "Transparency log Merkle inclusion proof verification failed for registered credential."
+        `Registration rejected by Registrar (${res.status}): ${body?.detail ?? "no reason given"}`
       );
     }
+    const { credential, log_entry: logEntry } = RegistrationResponseSchema.parse(await res.json());
 
+    await this.sync(url);
+    const view = this.view(url);
+    if (view?.statusOf(credential.credential_id, publicKey) !== "verified") {
+      throw new Error("The new credential is not in the registrar's log. It is not used.");
+    }
     return {
       registrarUrl: url,
       credential,
       logEntry,
-      merkleProof,
-      registrarPubkeysRawB64: pubkeys,
-      resolvedStatus: credential.status === "revoked" ? "revoked" : "active",
-      merkleVerified,
+      registrarPubkeysRawB64: view.keys,
+      resolvedStatus: "active",
       keyMatchesLocalIdentity: true,
       lastCheckedAt: new Date().toISOString(),
     };
@@ -163,220 +198,81 @@ export class RegistrarClient {
     record: LocalRegistrarRecord,
     localSpkiPublicKeyB64: string
   ): Promise<LocalRegistrarRecord> {
-    const url = normalizeRegistrarUrl(record.registrarUrl);
-    const pubkeys = await this.fetchPubkeys(url);
-    const localRawPubB64 = spkiDerB64ToRaw32B64(localSpkiPublicKeyB64);
-    const keyMatches = record.credential.pseudonym_public_key === localRawPubB64;
-
-    const status = await this.lookupRemoteCredentialStatus(
-      url,
-      record.credential.credential_id,
-      pubkeys,
-      localRawPubB64,
-      true
-    );
-
-    const resolvedStatus: LocalRegistrarRecord["resolvedStatus"] =
-      status === "revoked"
-        ? "revoked"
-        : status === "expired" || isCredentialExpired(record.credential)
-          ? "expired"
-          : status === "verified"
-            ? "active"
-            : record.resolvedStatus;
-
+    await this.sync(record.registrarUrl);
+    const publicKey = record.credential.pseudonym_public_key;
+    const view = this.view(record.registrarUrl);
+    const status = view?.statusOf(record.credential.credential_id, publicKey);
     return {
       ...record,
-      registrarPubkeysRawB64: pubkeys,
-      resolvedStatus,
-      keyMatchesLocalIdentity: keyMatches,
+      registrarPubkeysRawB64: view?.keys ?? record.registrarPubkeysRawB64,
+      resolvedStatus:
+        status === "verified" ? "active" : status === "expired" ? "expired" : "revoked",
+      keyMatchesLocalIdentity: publicKey === spkiDerB64ToRaw32B64(localSpkiPublicKeyB64),
       lastCheckedAt: new Date().toISOString(),
     };
   }
 
-  /**
-   * Verify a peer's presented 2-of-3 Registrar credential during session admission.
-   */
-  public async verifyPeerCredential(
-    credential: RegistrarCredential,
-    expectedPeerSpkiPubB64: string,
-    options: { registrarUrl?: string; fallbackPubkeys?: string[]; checkRemoteStatus?: boolean }
-  ): Promise<{ status: PeerRegistrarStatus; reason?: string }> {
-    let expectedRawPub: string;
+  /** The status of a sender, from what is known. Does not ask the registrar. */
+  public knownStatus(
+    credentialId: string | undefined,
+    spkiPublicKeyB64: string,
+    registrarUrl: string
+  ): PeerRegistrarStatus {
+    let view: VerifiedLog | null = null;
     try {
-      expectedRawPub = spkiDerB64ToRaw32B64(expectedPeerSpkiPubB64);
-    } catch {
-      return { status: "invalid", reason: "Peer public key is not valid Ed25519 SPKI DER." };
+      view = registrarUrl ? this.view(registrarUrl) : null;
+    } catch (error) {
+      logger.error("The stored copy of the registrar's log is damaged", { error: String(error) });
     }
-
-    if (credential.pseudonym_public_key !== expectedRawPub) {
-      return {
-        status: "invalid",
-        reason: "Credential pseudonym_public_key does not match peer identity key.",
-      };
-    }
-
-    let pubkeys = options.fallbackPubkeys ?? [];
-    let normalizedUrl: string | undefined;
-    if (options.registrarUrl?.trim()) {
-      normalizedUrl = normalizeRegistrarUrl(options.registrarUrl);
-      try {
-        pubkeys = await this.fetchPubkeys(normalizedUrl);
-      } catch (err) {
-        if (pubkeys.length < 2) {
-          return {
-            status: "invalid",
-            reason: `Could not reach Registrar (${normalizedUrl}) to fetch public keys: ${
-              err instanceof Error ? err.message : String(err)
-            }`,
-          };
-        }
-      }
-    }
-
-    if (!verifyRegistrarCredential(credential, pubkeys)) {
-      return {
-        status: "invalid",
-        reason: "Registrar credential failed 2-of-3 Ed25519 signature verification.",
-      };
-    }
-
-    if (credential.status === "revoked") {
-      return { status: "revoked", reason: "Credential issuance status is revoked." };
-    }
-    if (isCredentialExpired(credential)) {
-      return { status: "expired", reason: "Credential has expired." };
-    }
-
-    if (options.checkRemoteStatus && normalizedUrl) {
-      const remoteStatus = await this.lookupRemoteCredentialStatus(
-        normalizedUrl,
-        credential.credential_id,
-        pubkeys,
-        expectedRawPub,
-        false
-      );
-      if (remoteStatus === "revoked") {
-        return { status: "revoked", reason: "Credential has been revoked by the Registrar." };
-      }
-      if (remoteStatus === "expired") {
-        return { status: "expired", reason: "Credential has expired." };
-      }
-      if (remoteStatus === "invalid") {
-        return { status: "invalid", reason: "Credential failed Registrar lookup verification." };
-      }
-    }
-
-    return { status: "verified" };
+    if (!view) return credentialId === undefined ? "unregistered" : "unchecked";
+    return view.statusOf(credentialId, spkiDerB64ToRaw32B64(spkiPublicKeyB64));
   }
 
-  /**
-   * Verify a message sender's `envelope.registrar_credential_id` against the Registrar (60s TTL cache).
-   */
-  public async verifyCredentialById(
+  /** Like `knownStatus`, but asks the registrar first if the credential is unknown. */
+  public async checkCredential(
     credentialId: string,
-    expectedSenderSpkiPubB64: string,
+    spkiPublicKeyB64: string,
     registrarUrl: string
   ): Promise<PeerRegistrarStatus> {
-    let expectedRawPub: string;
-    try {
-      expectedRawPub = spkiDerB64ToRaw32B64(expectedSenderSpkiPubB64);
-    } catch {
-      return "invalid";
+    if (registrarUrl && !this.view(registrarUrl)?.credentials.has(credentialId)) {
+      const now = Date.now();
+      this.lookups = this.lookups.filter((time) => now - time < 60_000);
+      if (this.lookups.length >= MAX_LOOKUPS_PER_MINUTE) return "unchecked";
+      this.lookups.push(now);
+      try {
+        await this.sync(registrarUrl);
+      } catch (error) {
+        logger.warn("Could not read the registrar's log", { error: String(error) });
+        return "unchecked";
+      }
     }
-
-    const url = normalizeRegistrarUrl(registrarUrl);
-    let pubkeys: string[];
-    try {
-      pubkeys = await this.fetchPubkeys(url);
-    } catch {
-      return "invalid";
-    }
-
-    return this.lookupRemoteCredentialStatus(url, credentialId, pubkeys, expectedRawPub, false);
+    return this.knownStatus(credentialId, spkiPublicKeyB64, registrarUrl);
   }
 
-  private async lookupRemoteCredentialStatus(
-    normalizedUrl: string,
-    credentialId: string,
-    pubkeys: string[],
-    expectedRawPubB64: string,
-    bypassCache: boolean
-  ): Promise<PeerRegistrarStatus> {
-    const cacheKey = `${normalizedUrl}|${credentialId}`;
-    const now = Date.now();
-    if (!bypassCache) {
-      const cached = this.credentialCache.get(cacheKey);
-      if (cached && now - cached.fetchedAtMs < CREDENTIAL_CACHE_TTL_MS) {
-        if (cached.pseudonymRawPubB64 && cached.pseudonymRawPubB64 !== expectedRawPubB64) {
-          return "invalid";
-        }
-        return cached.resolvedStatus === "active" ? "verified" : cached.resolvedStatus;
+  /** Checks the credential that a peer presents when it joins, against the current log. */
+  public async verifyPeerCredential(
+    credential: RegistrarCredential,
+    peerSpkiPublicKeyB64: string,
+    registrarUrl: string
+  ): Promise<{ status: PeerRegistrarStatus; reason?: string }> {
+    if (registrarUrl) {
+      try {
+        await this.sync(registrarUrl);
+      } catch (error) {
+        logger.warn("Could not read the registrar's log", { error: String(error) });
+        return {
+          status: "unchecked",
+          reason: "The registrar can't be reached, so the credential can't be checked.",
+        };
       }
     }
-
-    try {
-      const res = await fetch(`${normalizedUrl}/credential/${encodeURIComponent(credentialId)}`, {
-        method: "GET",
-        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-      });
-      if (!res.ok) {
-        this.credentialCache.set(cacheKey, {
-          fetchedAtMs: now,
-          resolvedStatus: "invalid",
-        });
-        return "invalid";
-      }
-
-      const data = CredentialLookupResponseSchema.parse((await res.json()) as unknown);
-      if (data.pseudonym_public_key !== expectedRawPubB64) {
-        this.credentialCache.set(cacheKey, {
-          fetchedAtMs: now,
-          resolvedStatus: "invalid",
-          pseudonymRawPubB64: data.pseudonym_public_key,
-        });
-        return "invalid";
-      }
-      if (!verifyRegistrarCredential(data, pubkeys)) {
-        return "invalid";
-      }
-
-      let resolved: CachedLookup["resolvedStatus"] = "active";
-      if (data.status === "revoked") {
-        resolved = "revoked";
-      } else if (data.latest_status_update) {
-        if (
-          data.latest_status_update.credential_id === credentialId &&
-          verifyRegistrarStatusUpdate(data.latest_status_update, pubkeys)
-        ) {
-          if (data.latest_status_update.new_status === "revoked") {
-            resolved = "revoked";
-          }
-        } else {
-          return "invalid";
-        }
-      } else if (data.resolved_status === "revoked") {
-        // Require valid signed update when claiming revocation via resolved_status
-        return "invalid";
-      }
-
-      if (resolved === "active" && isCredentialExpired(data)) {
-        resolved = "expired";
-      }
-
-      this.credentialCache.set(cacheKey, {
-        fetchedAtMs: now,
-        resolvedStatus: resolved,
-        pseudonymRawPubB64: data.pseudonym_public_key,
-      });
-
-      return resolved === "active" ? "verified" : resolved;
-    } catch (err) {
-      logger.warn("Registrar credential lookup failed", {
-        credentialId,
-        error: err instanceof Error ? err.message : String(err),
-      });
-      return "invalid";
-    }
+    const status = this.knownStatus(credential.credential_id, peerSpkiPublicKeyB64, registrarUrl);
+    const reasons: Partial<Record<PeerRegistrarStatus, string>> = {
+      unchecked: "No registrar is set, so the credential can't be checked.",
+      invalid: "The registrar did not issue this credential for the key of this peer.",
+      revoked: "Credential has been revoked by the Registrar.",
+      expired: "Credential has expired.",
+    };
+    return { status, reason: reasons[status] };
   }
 }

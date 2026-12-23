@@ -1,12 +1,12 @@
 """TLS, registrar key pinning and message timestamps."""
 
-import hashlib
 from datetime import UTC, datetime, timedelta
 
 import pytest
+from fastapi.testclient import TestClient
 
-from swarmsec.crypto.keys import generate_keypair, serialize_public_key
 from swarmsec.crypto.timeutil import format_utc
+from swarmsec.node import app as node
 from swarmsec.node.models import (
     SignableEnvelopeFields,
     StixIndicator,
@@ -15,7 +15,7 @@ from swarmsec.node.models import (
     TLPMarking,
 )
 from swarmsec.node.scoring import compute_corroboration_score
-from swarmsec.node.verify import MessageVerifier
+from swarmsec.node.verify import pinned_fingerprints
 from swarmsec.settings import ConfigurationError, require_safe_url, tls_verify
 
 
@@ -35,31 +35,16 @@ def test_plain_http_is_refused_except_on_this_machine(monkeypatch):
     for bad in ("http://r.example", "http://127.0.0.1.r.example", "ftp://r", "r.example", "https://u:p@r"):
         with pytest.raises(ConfigurationError):
             require_safe_url(bad, "x")
-    with pytest.raises(ConfigurationError):
-        MessageVerifier("http://registrar:8000")
+    monkeypatch.setenv("REGISTRAR_URL", "http://registrar:8000")
+    with pytest.raises(ConfigurationError), TestClient(node.app):
+        pass
 
 
-def keys(n=3):
-    return [serialize_public_key(generate_keypair()[1]) for _ in range(n)]
-
-
-def test_swapped_registrar_keys_are_refused(monkeypatch):
-    real = keys()
-    pins = ",".join(hashlib.sha256(k).hexdigest() for k in real)
+@pytest.mark.parametrize("pins", ["0" * 64, ",".join(["0" * 64] * 3), "x,y,z"])
+def test_pins_that_can_not_be_right_stop_the_node(monkeypatch, pins):
     monkeypatch.setenv("SWARMSEC_REGISTRAR_FINGERPRINTS", pins)
-    verifier = MessageVerifier("http://127.0.0.1:9")
-    verifier._accept_registrar_keys(keys())
-    assert verifier.registrar_pubkeys == []
-    verifier._accept_registrar_keys(real[:2] + keys(1))
-    assert verifier.registrar_pubkeys == []
-    verifier._accept_registrar_keys(real)
-    assert len(verifier.registrar_pubkeys) == 3
-
-
-def test_one_key_repeated_three_times_is_refused():
-    verifier = MessageVerifier("http://127.0.0.1:9")
-    verifier._accept_registrar_keys(keys(1) * 3)
-    assert verifier.registrar_pubkeys == []
+    with pytest.raises(ConfigurationError):
+        pinned_fingerprints()
 
 
 # ---- Vesting: a sender chooses its timestamps, so the receiver uses its own clock too ----

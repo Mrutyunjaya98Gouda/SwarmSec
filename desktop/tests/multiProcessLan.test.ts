@@ -268,7 +268,7 @@ describe("Multi-process encrypted WSS LAN session & STIX 2.1 integration", () =>
       const persisted = reopened.listMessages();
       expect(persisted).toHaveLength(2);
       const persistedTrust = computeAllIndicatorTrust(
-        persisted.map((r) => ({ message: r.message, signatureValid: r.signatureValid }))
+        persisted.map((r) => ({ message: r.message, counts: true }))
       );
       expect(persistedTrust[0].independentSources).toBe(2);
       expect(persistedTrust[0].sightingCount).toBe(1);

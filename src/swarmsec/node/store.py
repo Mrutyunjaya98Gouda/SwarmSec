@@ -4,11 +4,12 @@ import json
 import logging
 import os
 import sqlite3
+from collections.abc import Sequence
 from contextlib import closing
 
 from swarmsec.crypto.timeutil import utc_now_iso
 from swarmsec.node.models import SwarmSecMessage
-from swarmsec.registrar.models import CredentialStatusUpdate
+from swarmsec.registrar.models import CredentialStatusUpdate, TransparencyLogEntry
 
 logger = logging.getLogger(__name__)
 
@@ -30,6 +31,10 @@ class NodeStore:
             conn.execute(
                 "CREATE TABLE IF NOT EXISTS revocations ("
                 "credential_id TEXT PRIMARY KEY, body TEXT NOT NULL)"
+            )
+            conn.execute(
+                "CREATE TABLE IF NOT EXISTS registrar_log ("
+                "position INTEGER PRIMARY KEY, entry TEXT NOT NULL)"
             )
 
     def _connect(self) -> sqlite3.Connection:
@@ -72,3 +77,22 @@ class NodeStore:
     def load_revocations(self) -> list[str]:
         with closing(self._connect()) as conn:
             return [r[0] for r in conn.execute("SELECT credential_id FROM revocations")]
+
+
+class StoredRegistrarLog:
+    """The node's own copy of the registrar's log. With it, the node works while that is down."""
+
+    def __init__(self, store: NodeStore):
+        self._store = store
+
+    def load(self) -> list[TransparencyLogEntry]:
+        with closing(self._store._connect()) as conn:
+            rows = conn.execute("SELECT entry FROM registrar_log ORDER BY position").fetchall()
+        return [TransparencyLogEntry.model_validate_json(row[0]) for row in rows]
+
+    def add(self, entries: Sequence[TransparencyLogEntry]) -> None:
+        with closing(self._store._connect()) as conn, conn:
+            conn.executemany(
+                "INSERT INTO registrar_log VALUES (?, ?)",
+                [(entry.index, entry.model_dump_json()) for entry in entries],
+            )

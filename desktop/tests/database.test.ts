@@ -80,14 +80,14 @@ describe("SwarmSecDatabase SQLite persistence (v3 STIX 2.1 + Registrar)", () => 
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "swarmsec-db-"));
     try {
       const db1 = await SwarmSecDatabase.open(tmpDir);
-      expect(db1.getStatus().schemaVersion).toBe(4);
+      expect(db1.getStatus().schemaVersion).toBe(5);
       expect(db1.getSettings().internetRelayUrl).toBe("");
       expect(db1.nextSequenceNumber("peer-11112222333300000000000000000000")).toBe(1);
       expect(db1.nextSequenceNumber("peer-11112222333300000000000000000000")).toBe(2);
 
       const ind = sampleIndicatorMessage("00000001");
-      db1.saveMessage(ind, true, "direct", "verified");
-      db1.saveMessage(sampleSightingMessage("00000002", ind.payload.id), true, "relayed");
+      db1.saveMessage(ind, "direct");
+      db1.saveMessage(sampleSightingMessage("00000002", ind.payload.id), "relayed");
       expect(db1.getStatus().reportCount).toBe(1);
       expect(db1.getStatus().sightingCount).toBe(1);
 
@@ -109,7 +109,6 @@ describe("SwarmSecDatabase SQLite persistence (v3 STIX 2.1 + Registrar)", () => 
         },
         registrarPubkeysRawB64: ["A".repeat(44), "B".repeat(44), "C".repeat(44)],
         resolvedStatus: "active",
-        merkleVerified: true,
         keyMatchesLocalIdentity: true,
         lastCheckedAt: new Date().toISOString(),
       });
@@ -120,8 +119,6 @@ describe("SwarmSecDatabase SQLite persistence (v3 STIX 2.1 + Registrar)", () => 
       const db2 = await SwarmSecDatabase.open(tmpDir);
       const msgs = db2.listMessages();
       expect(msgs).toHaveLength(2);
-      expect(msgs[0].registrarStatus).toBe("verified");
-      expect(msgs[1].registrarStatus).toBe("unregistered");
       expect(db2.getRegistrarRecord()?.credential.credential_id).toBe("cred-1234");
       expect(db2.getSettings().retentionDays).toBe(14);
       expect(db2.nextSequenceNumber("peer-11112222333300000000000000000000")).toBe(3);
@@ -159,7 +156,7 @@ describe("SwarmSecDatabase SQLite persistence (v3 STIX 2.1 + Registrar)", () => 
       fs.writeFileSync(path.join(tmpDir, "swarmsec.sqlite"), "NOT A VALID SQLITE FILE");
       const db = await SwarmSecDatabase.open(tmpDir);
       expect(db.getStatus().recoveredFromCorruption).toBe(true);
-      expect(db.getStatus().schemaVersion).toBe(4);
+      expect(db.getStatus().schemaVersion).toBe(5);
       db.close();
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
@@ -178,7 +175,7 @@ describe("SwarmSecDatabase SQLite persistence (v3 STIX 2.1 + Registrar)", () => 
       );
       const db = await SwarmSecDatabase.open(tmpDir);
       expect(db.getStatus()).toMatchObject({
-        schemaVersion: 4,
+        schemaVersion: 5,
         reportCount: 2,
         opinionCount: 1,
         recoveredFromCorruption: false,
@@ -190,7 +187,9 @@ describe("SwarmSecDatabase SQLite persistence (v3 STIX 2.1 + Registrar)", () => 
         defaultTransport: "lan",
         enableStun: false,
       });
-      const [summary] = computeAllIndicatorTrust(db.listMessages());
+      const [summary] = computeAllIndicatorTrust(
+        db.listMessages().map((m) => ({ ...m, counts: true }))
+      );
       expect(summary.reporters).toHaveLength(2);
       for (const reporter of summary.reporters) expect(reporter).toMatch(PEER_ID_REGEX);
       db.updateSettings({ internetRelayUrl: "wss://swarmsec.onrender.com" });

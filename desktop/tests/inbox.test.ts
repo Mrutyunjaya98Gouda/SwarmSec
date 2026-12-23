@@ -1,0 +1,221 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { registrarFingerprint, type TransparencyLogEntry } from "@shared/registrar";
+import { TLP_GREEN_MARKING_ID } from "@shared/reports";
+import { MAX_STORED_PER_SENDER, SwarmSecDatabase } from "../main/database";
+import { listRecords, receiveMessage } from "../main/inbox";
+import { IdentityKeyStore } from "../main/keyStore";
+import { createSignedMessage } from "../main/messages";
+import { RegistrarClient } from "../main/registrarClient";
+import { firstKeys, LogError, VerifiedLog } from "../main/registrarLog";
+import { FakeRegistrar } from "./helpers/fakeRegistrar";
+
+let dir = "";
+let database: SwarmSecDatabase;
+let registrar: RegistrarClient;
+let sender: IdentityKeyStore;
+const fake = { current: new FakeRegistrar() };
+let sequence = 0;
+
+const message = (options: { credential?: string; timestamp?: string; from?: IdentityKeyStore } = {}) => {
+  const now = options.timestamp ?? new Date().toISOString();
+  sequence += 1;
+  return createSignedMessage(
+    options.from ?? sender,
+    {
+      spec_version: "2.1",
+      type: "indicator",
+      created: now,
+      modified: now,
+      pattern: `[domain-name:value = 'host-${sequence}.example']`,
+      pattern_type: "stix",
+      valid_from: now,
+      object_marking_refs: [TLP_GREEN_MARKING_ID],
+      external_references: [],
+    },
+    { sequenceNumber: sequence, timestamp: now, registrarCredentialId: options.credential }
+  );
+};
+const context = () => ({ database, registrar, registrarUrl: fake.current.url });
+const receive = (m: ReturnType<typeof message>) => receiveMessage(m, "relayed", context());
+const sync = () => registrar.sync(fake.current.url);
+const statuses = () => listRecords(context()).map((r) => [r.registrarStatus, r.counts]);
+const restart = async () => {
+  database.close();
+  database = await SwarmSecDatabase.open(dir);
+  registrar = new RegistrarClient(database.registrarLogs);
+};
+
+beforeEach(async () => {
+  dir = fs.mkdtempSync(path.join(os.tmpdir(), "swarmsec-inbox-"));
+  database = await SwarmSecDatabase.open(dir);
+  registrar = new RegistrarClient(database.registrarLogs);
+  sender = new IdentityKeyStore(path.join(dir, "sender"), { allowInsecurePlaintext: true });
+  fake.current = new FakeRegistrar();
+  await fake.current.start();
+  fake.current.issue("cred-1", sender.getSummary().publicKeyB64);
+});
+
+afterEach(async () => {
+  database.close();
+  await fake.current.stop();
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+describe("messages from other peers", () => {
+  it("are stored only if they are genuine, and a forgery does not block the original", async () => {
+    const real = message();
+    const forged = structuredClone(real);
+    forged.payload.object_marking_refs = [];
+    expect(await receive(forged)).toMatchObject({ stored: false });
+    expect(database.listMessages()).toHaveLength(0);
+    expect(await receive(real)).toEqual({ stored: true });
+    expect(await receive(real)).toEqual({ stored: true });
+    expect(database.listMessages()).toHaveLength(1);
+  });
+
+  it("can't fill the store of a peer", async () => {
+    for (let i = 0; i < MAX_STORED_PER_SENDER; i++) database.saveMessage(message(), "relayed");
+    expect(await receive(message())).toMatchObject({ stored: false });
+    const other = new IdentityKeyStore(path.join(dir, "other"), { allowInsecurePlaintext: true });
+    expect(await receive(message({ from: other }))).toEqual({ stored: true });
+  });
+
+  it("do not come back after their retention time", async () => {
+    const old = new Date(Date.now() - 31 * 86_400_000).toISOString();
+    expect(await receive(message({ timestamp: old }))).toMatchObject({ stored: false });
+  });
+});
+
+describe("the registrar", () => {
+  it("excludes everything from a revoked sender, also after a restart", async () => {
+    await receive(message({ credential: "cred-1" }));
+    await receive(message()); // the same sender without its credential
+    expect(statuses()).toEqual([["verified", true], ["unregistered", true]]);
+
+    fake.current.revoke("cred-1");
+    expect(await sync()).toBe(true);
+    expect(statuses()).toEqual([["revoked", false], ["revoked", false]]);
+    await restart();
+    expect(statuses()).toEqual([["revoked", false], ["revoked", false]]);
+  });
+
+  it.each(["shorter", "rewritten", "replaced"])("is not believed when its log is %s", async (how) => {
+    await receive(message({ credential: "cred-1" }));
+    fake.current.revoke("cred-1");
+    await sync();
+    await restart();
+
+    if (how === "replaced") fake.current.startAgain();
+    else fake.current.log.pop();
+    if (how !== "shorter") {
+      if (how === "replaced") fake.current.issue("cred-1", sender.getSummary().publicKeyB64);
+      fake.current.issue("cred-2", sender.getSummary().publicKeyB64);
+    }
+    await expect(sync()).rejects.toThrow(/no longer contains/);
+    expect(statuses()).toEqual([["revoked", false]]);
+  });
+
+  it("can't be used to exclude others with someone's revoked credential", async () => {
+    const other = new IdentityKeyStore(path.join(dir, "other"), { allowInsecurePlaintext: true });
+    await receive(message({ credential: "cred-1" }));
+    await receive(message({ credential: "cred-1", from: other }));
+    expect(statuses()).toEqual([["verified", true], ["invalid", false]]);
+  });
+
+  it.each(["stopped", "failing"])("is asked again when it was %s", async (how) => {
+    if (how === "stopped") await fake.current.stop();
+    else fake.current.status = 503;
+    await receive(message({ credential: "cred-1" }));
+    expect(statuses()).toEqual([["unchecked", true]]);
+    database.updateSettings({ requireRegistrarCredential: true });
+    expect(statuses()).toEqual([["unchecked", false]]);
+    await expect(sync()).rejects.toThrow();
+    if (how === "stopped") return;
+
+    fake.current.status = 200;
+    expect(await sync()).toBe(true);
+    expect(statuses()).toEqual([["verified", true]]);
+
+    // From now on it can be down.
+    fake.current.status = 503;
+    await receive(message({ credential: "cred-1" }));
+    expect(statuses()).toEqual([["verified", true], ["verified", true]]);
+  });
+
+  it("is not flooded with questions about unknown credentials", async () => {
+    await Promise.all(
+      Array.from({ length: 40 }, (_, i) => receive(message({ credential: `unknown-${i}` })))
+    );
+    expect(fake.current.requests).toBeLessThanOrEqual(10);
+  });
+
+  it("can replace a key, and the app follows", async () => {
+    await sync();
+    const before = registrar.view(fake.current.url)?.keys;
+    fake.current.changeKey(0);
+    const other = new IdentityKeyStore(path.join(dir, "other"), { allowInsecurePlaintext: true });
+    fake.current.issue("cred-2", other.getSummary().publicKeyB64);
+    await receive(message({ credential: "cred-1" }));
+    await receive(message({ credential: "cred-2", from: other }));
+    expect(statuses()).toEqual([["verified", true], ["verified", true]]);
+    expect(registrar.view(fake.current.url)?.keys).not.toEqual(before);
+  });
+
+  it("must have the fingerprints that the user entered", async () => {
+    const register = (expectedFingerprints: string[]) =>
+      registrar.registerOrganization({
+        registrarUrl: fake.current.url,
+        orgId: "org-a",
+        enrolmentSecret: "secret",
+        expectedFingerprints,
+        localSpkiPublicKeyB64: sender.getSummary().publicKeyB64,
+      });
+    const wrong = ["a", "b", "c"].map((c) => c.repeat(64));
+    await expect(register(wrong)).rejects.toThrow(/fingerprints/);
+    expect(registrar.view(fake.current.url)).toBeNull();
+    expect(fake.current.registrations).toBe(0); // the secret was not sent
+    const right = fake.current.keys.map((k) => registrarFingerprint(FakeRegistrar.raw(k)));
+    // With the right ones it asks for a credential, which this fake does not issue.
+    await expect(register(right)).rejects.toThrow(/404/);
+    await expect(register(wrong)).rejects.toThrow(/fingerprints/);
+    expect(fake.current.registrations).toBe(1);
+  });
+
+  it("can't revoke without two signatures", async () => {
+    await sync();
+    fake.current.revoke("cred-1", 1);
+    await expect(sync()).rejects.toThrow(/fewer than two/);
+    await receive(message({ credential: "cred-1" }));
+    expect(statuses()).toEqual([["verified", true]]);
+  });
+});
+
+describe("the log vectors shared with Python", () => {
+  const vectors = JSON.parse(
+    fs.readFileSync(path.resolve("tests/vectors/registrar_log.json"), "utf8")
+  ) as {
+    good: TransparencyLogEntry[];
+    keys: string[];
+    fingerprints: string[];
+    statuses: [string | null, string, string][];
+    refused: Record<string, TransparencyLogEntry[]>;
+  };
+  const read = (entries: TransparencyLogEntry[]) =>
+    new VerifiedLog(firstKeys(entries) ?? []).extend(entries);
+
+  it("are read the same way", () => {
+    const view = read(vectors.good);
+    expect(view.keys).toEqual(vectors.keys);
+    expect(view.keys.map(registrarFingerprint).sort()).toEqual(vectors.fingerprints);
+    for (const [credential, key, status] of vectors.statuses) {
+      expect([credential, view.statusOf(credential ?? undefined, key)]).toEqual([credential, status]);
+    }
+  });
+
+  it.each(Object.keys(vectors.refused))("refuse %s", (name) => {
+    expect(() => read(vectors.refused[name])).toThrow(LogError);
+  });
+});

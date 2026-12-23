@@ -32,10 +32,12 @@ from swarmsec.node.models import (
     TLPMarking,
 )
 from swarmsec.node.scoring import HIGH_PRIORITY_THRESHOLD, compute_corroboration_score
-from swarmsec.node.store import NodeStore
-from swarmsec.node.verify import MessageVerifier
+from swarmsec.node.store import NodeStore, StoredRegistrarLog
+from swarmsec.node.verify import MessageVerifier, pinned_fingerprints
 from swarmsec.registrar.credential import is_credential_expired, verify_status_update
+from swarmsec.registrar.log_follower import LogFollower
 from swarmsec.registrar.models import Credential, CredentialStatusUpdate
+from swarmsec.registrar.verified_log import LogError
 from swarmsec.settings import ConfigurationError, require_safe_url, tls_client_kwargs
 
 logging.basicConfig(level=logging.INFO)
@@ -43,7 +45,7 @@ logger = logging.getLogger(__name__)
 
 MAX_PEERS = 64
 MAX_WEBHOOKS = 16
-REVOCATION_POLL_SECONDS = 60
+REGISTRAR_POLL_SECONDS = 60
 
 # State. The store holds the durable copy.
 _PEERS: list[str] = []
@@ -103,33 +105,30 @@ def _announce(message: SwarmSecMessage, patterns: set[str]) -> None:
 
 def _apply_revocation(update: CredentialStatusUpdate) -> bool:
     """Record a signed revocation. Returns False if it is not valid."""
-    if update.new_status != "revoked" or not verify_status_update(
-        update, _VERIFIER.registrar_pubkeys
-    ):
+    view = _VERIFIER.registrar.view
+    if update.new_status != "revoked" or not verify_status_update(update, view.public_keys):
         return False
     _STORE.add_revocation(update)
     _REVOKED_CREDENTIALS.add(update.credential_id)
-    _VERIFIER.credential_cache.pop(update.credential_id, None)
     return True
 
 
-async def _sync_revocations() -> None:
-    """Ask the registrar for revocations, in case a gossip message was missed."""
+async def _sync_registrar() -> None:
+    """Read what is new in the registrar's log: credentials, revocations and key changes."""
     try:
-        async with httpx.AsyncClient(**tls_client_kwargs(), timeout=10.0) as client:
-            resp = await client.get(f"{_VERIFIER.registrar_url}/revocations")
-        resp.raise_for_status()
-        for raw in resp.json():
-            if raw["credential_id"] not in _REVOKED_CREDENTIALS:
-                _apply_revocation(CredentialStatusUpdate(**raw))
-    except Exception as e:
-        logger.warning(f"Could not read revocations from the registrar: {e}")
+        await asyncio.to_thread(_VERIFIER.registrar.sync)
+    except LogError as e:
+        logger.error(f"The registrar's log is not trustworthy: {e} Keeping the last good state.")
+    except httpx.HTTPError as e:
+        logger.warning(f"Could not read the registrar's log: {e}")
+    if _VERIFIER.registrar.view:
+        _REVOKED_CREDENTIALS.update(_VERIFIER.registrar.view.revocations)
 
 
-async def _poll_revocations() -> None:
+async def _poll_registrar() -> None:
     while True:
-        await asyncio.sleep(REVOCATION_POLL_SECONDS)
-        await _sync_revocations()
+        await asyncio.sleep(REGISTRAR_POLL_SECONDS)
+        await _sync_registrar()
 
 
 async def _sync_history(client: httpx.AsyncClient, peer: str) -> None:
@@ -160,8 +159,15 @@ async def lifespan(app: FastAPI):
 
     configured = [p.strip() for p in os.environ.get("PEERS", "").split(",") if p.strip()]
     _PEERS[:] = [require_safe_url(p, "PEERS") for p in configured]
-    _VERIFIER = MessageVerifier(os.environ.get("REGISTRAR_URL", "https://registrar:8000"))
     _STORE = NodeStore()
+    _VERIFIER = MessageVerifier(
+        LogFollower(
+            require_safe_url(os.environ.get("REGISTRAR_URL", "https://registrar:8000"), "REGISTRAR_URL"),
+            StoredRegistrarLog(_STORE),
+            pinned_fingerprints(),
+            tls_client_kwargs(),
+        )
+    )
     load_or_create_token()
     if not os.environ.get("SWARMSEC_NODE_TOKEN"):
         logger.info(f"Operator token: {os.path.abspath(token_path())}")
@@ -174,7 +180,7 @@ async def lifespan(app: FastAPI):
     _REVOKED_CREDENTIALS.update(_STORE.load_revocations())
     logger.info(f"Node started with {len(_MESSAGES)} messages. Peers: {_PEERS}")
 
-    await _sync_revocations()
+    await _sync_registrar()
     announce_url = os.environ.get("ANNOUNCE_URL", "").strip()
     async with httpx.AsyncClient(**tls_client_kwargs(), timeout=5.0) as client:
         for peer in list(_PEERS):
@@ -185,7 +191,7 @@ async def lifespan(app: FastAPI):
             except Exception as e:
                 logger.warning(f"Could not sync with {peer}: {e}")
 
-    poll = asyncio.create_task(_poll_revocations())
+    poll = asyncio.create_task(_poll_registrar())
     yield
     poll.cancel()
 
@@ -269,10 +275,8 @@ async def receive_revocation(update: CredentialStatusUpdate):
     """Receive a credential revocation status update and gossip it."""
     if update.credential_id in _REVOKED_CREDENTIALS:
         return {"status": "already_revoked"}
-    if not _VERIFIER.registrar_pubkeys:
-        await asyncio.to_thread(_VERIFIER._fetch_registrar_pubkeys)
-        if not _VERIFIER.registrar_pubkeys:
-            raise HTTPException(status_code=503, detail="Registrar public keys unavailable")
+    if _VERIFIER.registrar.view is None:
+        raise HTTPException(status_code=503, detail="The registrar's log could not be read yet")
     if not _apply_revocation(update):
         logger.warning(f"Rejected invalid revocation update for {update.credential_id}")
         raise HTTPException(status_code=400, detail="Invalid revocation")

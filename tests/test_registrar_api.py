@@ -8,6 +8,8 @@ from fastapi.testclient import TestClient
 from swarmsec.crypto.keys import generate_keypair, serialize_public_key
 from swarmsec.registrar.allowlist import hash_secret
 from swarmsec.registrar.app import app
+from swarmsec.registrar.models import TransparencyLogEntry
+from swarmsec.registrar.verified_log import VerifiedLog
 
 client = TestClient(app)
 
@@ -103,42 +105,23 @@ def test_org_mapping_recorded_internally(pseudo_pubkey_b64):
         )
         assert resp.status_code == 200
         cred_id = resp.json()["credential"]["credential_id"]
-        assert reg_app._ORG_STORE.current("org-c") == cred_id
+        assert reg_app._STATE.organizations.current("org-c") == cred_id
         # Also verify lifespan did not duplicate registrar keys across multiple TestClient entries
         assert len(client.get("/pubkeys").json()["public_keys_b64"]) == 3
 
-def test_log_verify():
+def test_the_log_proves_itself():
     with client:
-        # Do a registration to populate log
         _, pub = generate_keypair()
         b64_pub = base64.b64encode(serialize_public_key(pub)).decode("ascii")
-        client.post("/register", json={"org_id": "org-b", "pseudonym_public_key": b64_pub})
-        
-        response = client.get("/log/verify")
-        assert response.status_code == 200
-        data = response.json()
-        assert data["is_valid"] is True
+        reply = client.post("/register", json={"org_id": "org-b", "pseudonym_public_key": b64_pub})
+        entries = [TransparencyLogEntry(**e) for e in client.get("/log").json()]
+        view = VerifiedLog(client.get("/pubkeys").json()["public_keys_b64"]).extended(entries)
+        issued = reply.json()["credential"]["credential_id"]
+        assert view.credentials[issued].pseudonym_public_key == b64_pub
+        assert entries[-1].model_dump() == reply.json()["log_entry"]
+        assert client.get("/log", params={"start": 1, "limit": 1}).json() == client.get("/log").json()[1:2]
+        assert client.get("/log", params={"limit": 1001}).status_code == 422
 
-def test_log_merkle_proofs():
-    with client:
-        # Get the root
-        response = client.get("/log/root")
-        assert response.status_code == 200
-        root_data = response.json()
-        assert "merkle_root" in root_data
-        
-        # Test proof
-        if root_data["tree_size"] > 0:
-            proof_resp = client.get("/log/proof/0")
-            assert proof_resp.status_code == 200
-            proof = proof_resp.json()
-            assert proof["index"] == 0
-            assert proof["merkle_root"] == root_data["merkle_root"]
-            assert "audit_path" in proof
-            
-            # Invalid proof index
-            bad_resp = client.get("/log/proof/9999")
-            assert bad_resp.status_code == 404
 
 def test_registrar_key_persists_across_restarts(tmp_path, monkeypatch, pseudo_pubkey_b64):
     import importlib
@@ -171,8 +154,8 @@ def test_registrar_key_persists_across_restarts(tmp_path, monkeypatch, pseudo_pu
         assert pk1 == pk2  # Key persisted
         
         entries = second.get("/log").json()
-        assert len(entries) == 1
-        payload = json.loads(base64.b64decode(entries[0]["payload_canonical"]).decode("utf-8"))
+        assert len(entries) == 2  # the keys and the credential, nothing new after the restart
+        payload = json.loads(base64.b64decode(entries[1]["payload_canonical"]).decode("utf-8"))
         assert payload["credential_id"] == cred_id
         
     # Restore app module state to avoid breaking other tests

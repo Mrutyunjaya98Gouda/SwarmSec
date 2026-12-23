@@ -94,7 +94,7 @@ function hydrateRecord(raw: RawVectorMessage): VerifiedThreatRecord {
     signature: "B".repeat(88),
     payload,
   };
-  return { message, signatureValid: true, receivedAt: raw.first_seen };
+  return { message, counts: true, receivedAt: raw.first_seen };
 }
 
 describe("Cross-language parity with Python trust-scoring oracle", () => {

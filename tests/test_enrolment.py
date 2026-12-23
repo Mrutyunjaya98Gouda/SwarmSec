@@ -61,9 +61,7 @@ def test_a_second_registration_replaces_the_first_even_after_a_restart(secret):
         second = register(client, secret=secret)
         assert status_of(client, first) == "revoked"
         assert status_of(client, second) == "active"
-        revoked = [r["credential_id"] for r in client.get("/revocations").json()]
-        assert revoked == [first.json()["credential"]["credential_id"]]
-        assert client.get("/log/verify").json()["is_valid"]
+        assert len(client.get("/log").json()) == 4  # keys, credential, revocation, credential
 
 
 def test_an_org_cannot_cycle_through_pseudonyms(secret):

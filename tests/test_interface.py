@@ -290,7 +290,8 @@ def test_cli_verify_credential_cmd_2_of_3(runner, tmp_path):
         serialize_public_key,
         sign,
     )
-    from swarmsec.registrar.credential import issue_credential
+
+    from .registrar_helpers import issue_credential
 
     reg_keys = [generate_keypair() for _ in range(3)]
     pub_paths = []

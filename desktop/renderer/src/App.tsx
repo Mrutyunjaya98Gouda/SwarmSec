@@ -79,6 +79,17 @@ export default function App() {
     setDbStatus(status);
   }, []);
 
+  // Messages from the history of a peer arrive by the hundred.
+  const refreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const refreshStoreSoon = useCallback(() => {
+    refreshTimerRef.current ??= setTimeout(() => {
+      refreshTimerRef.current = null;
+      void refreshStore();
+    }, 150);
+  }, [refreshStore]);
+
+  useEffect(() => window.swarmsec?.onStoreChanged?.(refreshStoreSoon), [refreshStoreSoon]);
+
   const attachAdapter = useCallback(
     (adapter: TransportAdapter, localPeerId: string) => {
       void adapterRef.current?.disconnect();
@@ -101,14 +112,12 @@ export default function App() {
         } else if (evt.type === "threat_message_received") {
           const bridge = window.swarmsec;
           if (bridge) {
-            void bridge.verifyAndStoreMessage(evt.message, evt.mode).then(() => {
-              void refreshStore();
-            });
+            void bridge.verifyAndStoreMessage(evt.message, evt.mode).then(refreshStoreSoon);
           }
         }
       });
     },
-    [refreshStore, showToast]
+    [refreshStoreSoon, showToast]
   );
 
   // Initial load from Electron Preload Bridge
@@ -310,6 +319,7 @@ export default function App() {
     registrarUrl: string;
     orgId: string;
     enrolmentSecret?: string;
+    expectedFingerprints?: string[];
   }) => {
     const bridge = window.swarmsec;
     if (!bridge) return;
@@ -318,7 +328,7 @@ export default function App() {
     const updatedCfg = await bridge.getSettings();
     settingsRef.current = updatedCfg;
     setSettings(updatedCfg);
-    showToast("Registered with Python Registrar & verified 2-of-3 credential + Merkle proof.");
+    showToast("Registered. Your credential is in the registrar's log.");
   };
 
   const handleRefreshRegistrarStatus = async () => {

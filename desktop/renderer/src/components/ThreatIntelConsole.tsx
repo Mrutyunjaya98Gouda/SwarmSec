@@ -81,7 +81,7 @@ export function ThreatIntelConsole({
       computeAllIndicatorTrust(
         storedMessages.map((m) => ({
           message: m.message,
-          signatureValid: m.signatureValid,
+          counts: m.counts,
           // Simulated reports are created with past dates on purpose.
           ...(m.transportMode === "simulation" ? {} : { receivedAt: m.receivedAt }),
         })),

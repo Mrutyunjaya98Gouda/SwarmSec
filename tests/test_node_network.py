@@ -109,7 +109,7 @@ def feed(net, url, name):
 def test_a_node_pins_the_fingerprints_that_the_registrar_prints(network):
     log = (network.root / "registrar" / "output.log").read_text()
     printed = re.search(r"Registrar key fingerprints: (\S+)", log).group(1)
-    for pins, expected in ((printed, 200), (",".join(["0" * 64] * 3), 400)):
+    for pins, expected in ((printed, 200), (",".join(c * 64 for c in "012"), 400)):
         name = f"node-{expected}"
         url = network.node(name, "org-a", free_port(), pins=pins)
         author = network.node(f"author-{expected}", "org-b", free_port(), peers=())
@@ -152,3 +152,28 @@ def test_nodes_share_corroborate_restart_and_revoke(network):
     assert reply.status_code == 200
     network.node("b", "org-b", port_b)
     assert feed(network, url_b, "b")[PATTERN]["independent_sources"] == 1
+
+
+def test_anyone_can_check_the_log_and_notices_a_rewritten_one(network, tmp_path):
+    def check(*extra):
+        env = {**os.environ, "PYTHONPATH": str(SRC)}
+        return subprocess.run(
+            [sys.executable, "-m", "swarmsec.cli.main", "log-verify", "--registrar",
+             network.registrar, "--copy", str(tmp_path / "copy.jsonl"), *extra],
+            env=env, capture_output=True, text=True, timeout=30, check=False,
+        )
+
+    network.node("a", "org-a", free_port())
+    assert check("--fingerprints", ",".join(c * 64 for c in "012")).returncode == 2
+    first = check()
+    assert first.returncode == 0 and "Credentials: 1" in first.stdout
+
+    # The registrar's operator removes the credential from the log and restarts.
+    network.stop("registrar")
+    log = network.root / "registrar" / "transparency_log.jsonl"
+    log.write_text(log.read_text().splitlines(keepends=True)[0])
+    port = int(network.registrar.rsplit(":", 1)[1])
+    network.start("registrar", "swarmsec.registrar.app:app", port, {
+        "SWARMSEC_REGISTRAR_KEY_DIR": str(network.root / "registrar")})
+    second = check()
+    assert second.returncode == 2 and "DO NOT TRUST" in second.stdout

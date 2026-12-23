@@ -27,6 +27,7 @@ import {
   MAX_FAILED_JOINS_PER_MINUTE,
   MAX_SESSION_PEERS,
   MAX_SIGNALING_MESSAGE_BYTES,
+  isPeerToPeer,
   parseInternetInviteToken,
   PROTOCOL_VERSION,
   SignalingMessageSchema,
@@ -365,15 +366,8 @@ export class InternetRelayHost {
       return;
     }
 
-    if (msg.type === "relay_threat_message") {
-      if (msg.toPeerId) {
-        const target = this.admitted.get(msg.toPeerId);
-        if (!target) return;
-        this.sendGroupEncrypted(msg, msg.toPeerId);
-      } else {
-        this.sendGroupEncrypted(msg);
-      }
-      return;
+    if (isPeerToPeer(msg) && (!msg.toPeerId || this.admitted.has(msg.toPeerId))) {
+      this.sendGroupEncrypted(msg, msg.toPeerId);
     }
   }
 
@@ -722,19 +716,9 @@ export class InternetRelayHost {
       return;
     }
 
-    if (msg.type === "rtc_offer" || msg.type === "rtc_answer" || msg.type === "rtc_ice") {
-      if (msg.fromPeerId !== frame.fromPeerId) return;
-      if (msg.toPeerId === this.hostPeer.peerId) {
-        this.callbacks.onSignalingMessage(msg);
-      }
-      return;
-    }
-
-    if (msg.type === "relay_threat_message") {
-      if (msg.fromPeerId !== frame.fromPeerId) return;
-      if (!msg.toPeerId || msg.toPeerId === this.hostPeer.peerId) {
-        this.callbacks.onSignalingMessage(msg);
-      }
+    if (!isPeerToPeer(msg) || msg.fromPeerId !== frame.fromPeerId) return;
+    if (!msg.toPeerId || msg.toPeerId === this.hostPeer.peerId) {
+      this.callbacks.onSignalingMessage(msg);
     }
   }
 

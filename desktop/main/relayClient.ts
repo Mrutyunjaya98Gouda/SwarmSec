@@ -16,6 +16,7 @@ import {
   HEARTBEAT_INTERVAL_MS,
   joinProof,
   MAX_SIGNALING_MESSAGE_BYTES,
+  isPeerToPeer,
   parseInternetInviteToken,
   PROTOCOL_VERSION,
   type SessionPeer,
@@ -195,12 +196,7 @@ export class InternetRelayClient {
     const groupKey = this.groupKeys.get(this.currentGroupEpoch);
     if (!groupKey) return;
 
-    const toPeerId =
-      msg.type === "rtc_offer" || msg.type === "rtc_answer" || msg.type === "rtc_ice"
-        ? msg.toPeerId
-        : msg.type === "relay_threat_message"
-          ? msg.toPeerId
-          : undefined;
+    const toPeerId = isPeerToPeer(msg) ? msg.toPeerId : undefined;
 
     const aad = {
       roomId: this.roomId,
@@ -612,15 +608,7 @@ export class InternetRelayClient {
     }
 
     // Verify inner sender matches outer authenticated relay sender when present
-    if (
-      (msg.type === "rtc_offer" ||
-        msg.type === "rtc_answer" ||
-        msg.type === "rtc_ice" ||
-        msg.type === "relay_threat_message") &&
-      msg.fromPeerId !== frame.fromPeerId
-    ) {
-      return;
-    }
+    if (isPeerToPeer(msg) && msg.fromPeerId !== frame.fromPeerId) return;
 
     this.callbacks.onSignalingMessage(msg);
   }

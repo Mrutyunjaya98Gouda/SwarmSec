@@ -3,6 +3,8 @@
 import json
 from pathlib import Path
 
+import pytest
+
 from swarmsec.node.models import (
     SignableEnvelopeFields,
     StixExternalReference,
@@ -106,3 +108,25 @@ def test_shared_content_ids():
     message = SwarmSecMessage(envelope=envelope, payload=examples["objects"][-1]["object"])
     assert message.derive_message_id() == envelope["message_id"]
     assert message.compute_payload_hash() == envelope["payload_hash"]
+
+
+def test_registrar_logs_are_read_like_in_the_desktop_app():
+    from swarmsec.registrar.models import TransparencyLogEntry
+    from swarmsec.registrar.verified_log import LogError, VerifiedLog, fingerprints, first_keys
+
+    vectors = json.loads((VECTORS_PATH.with_name("registrar_log.json")).read_text())
+
+    def read(raw):
+        entries = [TransparencyLogEntry(**entry) for entry in raw]
+        return VerifiedLog(first_keys(entries)).extended(entries)
+
+    view = read(vectors["good"])
+    assert view.keys == vectors["keys"]
+    assert sorted(fingerprints(view.keys)) == vectors["fingerprints"]
+    for credential_id, _, status in vectors["statuses"]:
+        if credential_id:
+            assert (credential_id in view.revocations) == (status == "revoked")
+    for name, raw in vectors["refused"].items():
+        with pytest.raises(LogError):
+            read(raw)
+            pytest.fail(f"accepted: {name}")

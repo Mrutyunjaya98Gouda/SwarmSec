@@ -103,23 +103,21 @@ describe.skipIf(!fs.existsSync(venvPython))(
         })
       ).rejects.toThrow(/403/);
 
-      // 2. Register Host (org-a) and Peer B (org-b) -> verifies 2-of-3 signatures & Merkle inclusion proof
+      // 2. Register Host (org-a) and Peer B (org-b) -> checks the signed log
       const hostRec = await regClient.registerOrganization({
         registrarUrl,
         orgId: "org-a",
         localSpkiPublicKeyB64: hostKs.getSummary().publicKeyB64,
       });
-      expect(hostRec.merkleVerified).toBe(true);
       expect(hostRec.resolvedStatus).toBe("active");
-      expect(hostRec.logEntry.index).toBe(0);
+      expect(hostRec.logEntry.index).toBe(1);
 
       const peerBRec = await regClient.registerOrganization({
         registrarUrl,
         orgId: "org-b",
         localSpkiPublicKeyB64: peerBKs.getSummary().publicKeyB64,
       });
-      expect(peerBRec.merkleVerified).toBe(true);
-      expect(peerBRec.logEntry.index).toBe(1);
+      expect(peerBRec.logEntry.index).toBe(2);
 
       // 3. Spin up strict Host LanSignalingServer enforcing Registrar 2-of-3 verification
       const strictVerifier: JoinerCredentialVerifier = async (cred, peerSpkiPubB64) => {
@@ -131,10 +129,7 @@ describe.skipIf(!fs.existsSync(venvPython))(
             errorMessage: "Credential required",
           };
         }
-        const check = await regClient.verifyPeerCredential(cred, peerSpkiPubB64, {
-          registrarUrl,
-          checkRemoteStatus: true,
-        });
+        const check = await regClient.verifyPeerCredential(cred, peerSpkiPubB64, registrarUrl);
         if (check.status === "verified") return { ok: true, status: "verified" };
         return {
           ok: false,
@@ -203,13 +198,23 @@ describe.skipIf(!fs.existsSync(venvPython))(
         const refreshed = await regClient.refreshLocalRecord(peerBRec, peerBKs.getSummary().publicKeyB64);
         expect(refreshed.resolvedStatus).toBe("revoked");
 
-        regClient.clearCaches();
-        const msgCheck = await regClient.verifyCredentialById(
+        const msgCheck = regClient.knownStatus(
           peerBRec.credential.credential_id,
           peerBKs.getSummary().publicKeyB64,
           registrarUrl
         );
         expect(msgCheck).toBe("revoked");
+
+        // Another app reads the same log for the first time and knows it too.
+        const newcomer = new RegistrarClient();
+        const seen = [hostRec, peerBRec].map((rec) =>
+          newcomer.checkCredential(
+            rec.credential.credential_id,
+            rec === hostRec ? hostKs.getSummary().publicKeyB64 : peerBKs.getSummary().publicKeyB64,
+            registrarUrl
+          )
+        );
+        expect(await Promise.all(seen)).toEqual(["verified", "revoked"]);
 
         // Host rejects revoked Peer B on next join attempt
         await expect(
