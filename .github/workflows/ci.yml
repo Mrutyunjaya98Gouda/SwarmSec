@@ -118,6 +118,12 @@ jobs:
       - run: pytest -v
         env:
           PYTHONPATH: src
+      - name: Repeat the collusion study and compare it with the published numbers
+        env:
+          PYTHONPATH: src
+        run: |
+          python -m swarmsec.evaluation.study --output docs/collusion-study
+          git diff --exit-code docs/collusion-study
 
   dependencies:
     name: Known vulnerabilities

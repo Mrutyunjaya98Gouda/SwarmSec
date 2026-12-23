@@ -89,6 +89,7 @@ def compute_corroboration_score(
     all_messages: dict = None,
     revoked_credentials: set[str] = None,
     first_seen: dict[str, str] | None = None,
+    endorsements: tuple[dict, dict] | None = None,
 ) -> dict:
     """
     Compute the local corroboration score for a set of messages reporting the same indicator.
@@ -100,6 +101,9 @@ def compute_corroboration_score(
 
     ``first_seen`` maps message IDs to when this node received them. Senders
     choose their own timestamps, so vesting must not rely on those alone.
+
+    ``endorsements`` is the result of ``build_endorsement_graph(all_messages)``. Pass it when scoring
+    many indicators, because building it reads every message.
     """
     if not messages:
         return {
@@ -180,7 +184,7 @@ def compute_corroboration_score(
             build_endorsement_graph,
             get_feedback_weight,
         )
-        graph, totals = build_endorsement_graph(all_messages)
+        graph, totals = endorsements or build_endorsement_graph(all_messages)
         
         # Map indicator IDs and message IDs to their creators' credential IDs
         indicator_creators = {}

@@ -99,9 +99,9 @@ final_feedback_weight = graph_weight * time_decay * burst_penalty
 
 The dense cluster scenario (4+ pseudonyms densely cross-endorsing each other's indicators) is **reliably caught and down-weighted** (`graph_weight` drops to `0.0`, raising `feedback_downweighted`).
 
-### Staggered Cluster Attack Results — Honest Assessment
+### Colluding Members Are Not Stopped
 
-The staggered variant (~50% sparse endorsement coverage + camouflage endorsements to decoy non-cluster indicators) is **not reliably detected** by the current fixed-parameter formula when cluster members also submit primary reports or dilute cluster density below threshold. This is a documented limitation. Potential future work includes graph community detection (Louvain/label propagation) and endorsement-entropy scoring.
+If enough members agree to report the same false indicator, it reaches the highest ranking. With file hashes, four are enough. The rule only sees credentials, and these look like independent organizations. We tested two defences in simulations, and neither was good enough: see [docs/collusion-study](docs/collusion-study/README.md) for the method and all results.
 
 ### False-Positive Assessment
 
@@ -118,7 +118,7 @@ The interactive desktop UI now lives in [desktop/](desktop/) (an Electron + Reac
 
 ## Sprint 6
 
-### Evaluation Harness & Honest Findings
+### Comparison With Two Simple Rules
 
 Run via `python -m swarmsec.evaluation.report` (or `swarmsec-eval`), comparing **SwarmSec** against **Quorum (`quorum=3`)** and **PlainReputation (`saturation=10, threshold=2.0`)** across 4 synthetic scenarios:
 
@@ -128,9 +128,9 @@ Run via `python -m swarmsec.evaluation.report` (or `swarmsec-eval`), comparing *
 | **Quorum (3)** | ACCEPTED (5/3) | ACCEPTED (6/3) | ACCEPTED (6/3) | REJECTED (1/3 — ignores feedback) | **67%** | **3 msgs** |
 | **PlainReputation** | REJECTED (cold-start rep 0.5/2.0) | ACCEPTED (3.6/2.0) | ACCEPTED (2.1/2.0) | REJECTED (0.1/2.0) | **67%** | **Never (cold start)** |
 
-**Honest takeaways:**
-- SwarmSec cuts attack FAR in half (**33% vs 67%**) while matching Quorum's practical acceptance speed on legitimate high-entropy indicators (TTA 4 vs 3) and avoiding PlainReputation's cold-start rejection failure.
-- SwarmSec **does not catch `staggered_cluster_attack`** when 6 colluding credentials act as primary reporters of a medium-entropy domain (`5 * 0.7 = 3.5 >= 3.0`) with no shared `external_references` — because primary reporting without feed overlap is indistinguishable from 6 independent orgs at the data plane alone.
+The 33% is not a success rate. There are only three attacks, and the outcome depends on how they were written: the dense group fails here because it reports an address, which has a low weight. With a file hash it would be accepted. The [collusion study](docs/collusion-study/README.md) measures this with many random communities and an attacker who knows the rules: the current formula then accepts every false indicator that four members report.
+
+What the comparison does show: endorsements from a group that endorses itself add nothing, and PlainReputation accepts nobody at the start.
 
 ## Sprint 7
 
