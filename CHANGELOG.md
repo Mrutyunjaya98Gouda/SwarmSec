@@ -4,7 +4,11 @@ Versions follow [Semantic Versioning](https://semver.org/). Before 1.0, a new mi
 
 ## Unreleased
 
+### Changed
+- The weight of an opinion no longer depends on the "cluster density". A group that only endorses itself counts as one voice instead. **Members with 0.4.0 can see other scores for reports with opinions, so update together.** The messages did not change.
+
 ### Fixed
+- One member could take away every confirmation that others gave by agreeing with a report, with one opinion on another report of the same author. Opinions of honest members also lost their weight over time.
 - The Windows installer has a name without spaces. In 0.4.0 the checksum list had another name for it than GitHub. That list was replaced on 23 December 2026. The programs did not change.
 
 ## 0.4.0 (23 Dec 2026)

@@ -95,7 +95,7 @@ Each app and node checks every signature itself and keeps its own store. [docs/T
 
 ## The score
 
-The first report of an indicator counts 0. Each further independent member adds the weight of its type, from 0.5 for an address to 1.0 for a file hash and more for exact patterns. Members who share a source or a text, or who mostly endorse each other, add less or nothing. The weight depends on the structure of a pattern, not on the words in it, and is at most 1.4. Members who disagree lower the score by as much as others raise it. From 1.0 the ranking says "medium corroboration", from 2.0 "high". The full formula is in [NOTES.md](NOTES.md). The app and the node calculate the same score, which 55 shared test cases check.
+The first report of an indicator counts 0. Each further independent member adds the weight of its type, from 0.5 for an address to 1.0 for a file hash and more for exact patterns. Members who share a source or a text, or who only endorse each other, add less or nothing. The weight depends on the structure of a pattern, not on the words in it, and is at most 1.4. Members who disagree lower the score by as much as others raise it. From 1.0 the ranking says "medium corroboration", from 2.0 "high". The full formula is in [NOTES.md](NOTES.md). The app and the node calculate the same score, which 58 shared test cases check.
 
 Reports about private or reserved addresses, public DNS servers and the addresses that you enter as your own get a warning, whatever their score.
 
@@ -105,7 +105,7 @@ Reports about private or reserved addresses, public DNS servers and the addresse
 |---|---|
 | The packages work on Linux, Windows and macOS | CI installs each one, starts two copies and lets them exchange signed reports: [smoke-packaged.cjs](scripts/smoke-packaged.cjs) |
 | Ten members who copy one source count as one, and two members never reach "high corroboration" | [test_member_attacks.py](tests/test_member_attacks.py) |
-| App and node calculate the same score | 55 shared cases: [vectors](tests/vectors/trust_scoring_vectors.json) |
+| App and node calculate the same score | 58 shared cases: [vectors](tests/vectors/trust_scoring_vectors.json) |
 | A relay can't read reports | [internetRelay.test.ts](desktop/tests/internetRelay.test.ts) |
 | Three members who lie together succeed, and two defences against it were not good enough | [Collusion study](docs/collusion-study/README.md), which CI repeats |
 

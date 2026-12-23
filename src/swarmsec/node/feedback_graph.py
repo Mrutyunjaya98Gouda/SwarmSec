@@ -54,41 +54,33 @@ def build_endorsement_graph(
     return graph, totals
 
 
-def _get_cluster_density(
-    giver_cred: str,
-    target_cred: str,
-    graph: dict[str, dict[str, int]],
-) -> float:
+def get_repeated_voices(
+    givers: Collection[str], reporters: Collection[str], graph: dict[str, dict[str, int]]
+) -> set[str]:
     """
-    Measure how densely the giver's endorsement targets form a mutual cluster
-    with the target.
+    Find members who say the same thing as a group that only endorses itself.
 
-    For each of the giver's endorsement targets (besides the target itself),
-    check if they also endorse the target. The ratio of such mutual endorsers
-    to total endorsement targets gives the cluster density.
+    ``givers`` gave the same verdict on one indicator, and ``reporters`` reported it. A giver belongs
+    to a group if it endorsed at least two other members, and each of them endorsed it back and is
+    among the givers. One voice of a group counts, or none if a reporter belongs to it too.
 
-    Returns a value in [0.0, 1.0]:
-      - 0.0: none of the giver's other endorsees also endorse the target
-      - 1.0: all of the giver's other endorsees also endorse the target (dense cluster)
+    A member can add links that point to others, but not links that others give. So this asks for
+    links in both directions, and for all of a giver's endorsements. Otherwise a single member could
+    make independent givers look like a group. Those with the fewest links are counted first.
     """
-    giver_targets: set[str] = set(graph.get(giver_cred, {}).keys())
-    if len(giver_targets) <= 1:
-        # Only one endorsement target: can't measure cluster density from graph structure alone
-        # Fall back to mutual-endorsement check only
-        return 0.0
-
-    other_targets = giver_targets - {target_cred}
-    if not other_targets:
-        return 0.0
-
-    # Count how many of giver's other endorsees also endorse the target
-    mutual_endorsers = 0
-    for other in other_targets:
-        other_graph = graph.get(other, {})
-        if target_cred in other_graph:
-            mutual_endorsers += 1
-
-    return mutual_endorsers / len(other_targets)
+    givers, reporters = set(givers), set(reporters)
+    others = {giver: graph.get(giver, {}).keys() - reporters for giver in givers}
+    links = {g: {o for o in others[g] if o in givers and g in graph.get(o, {})} for g in givers}
+    counted: set[str] = set()
+    repeated: set[str] = set()
+    for giver in sorted(givers, key=lambda g: (len(links[g]), g)):
+        in_group = len(others[giver]) >= 2 and links[giver] == others[giver]
+        with_reporter = any(giver in graph.get(r, {}) for r in graph.get(giver, {}).keys() & reporters)
+        if in_group and (with_reporter or links[giver] & counted):
+            repeated.add(giver)
+        else:
+            counted.add(giver)
+    return repeated
 
 
 def get_feedback_weight(
@@ -96,22 +88,32 @@ def get_feedback_weight(
     target_cred: str,
     graph: dict[str, dict[str, int]],
     totals: dict[str, int],
+    repeated: Collection[str] | None = None,
 ) -> float:
     """
     Computes the weight of feedback from giver_cred toward target_cred.
 
+    ``repeated`` is the result of ``get_repeated_voices`` for one indicator. Without it, everybody
+    who endorsed the target is compared.
+
     Down-weights when any of these signals are present:
       1. Repeat endorsement: giver endorses the same target multiple times.
       2. Mutual endorsement: target also endorses the giver (bidirectional edge).
-      3. Cluster density: the giver's other endorsees also endorse the target
-         (evidence of a coordinated cluster).
+      3. Repeated voice: the giver belongs to a group that only endorses itself, and another
+         voice of the group already counts.
 
     Formula:
       repeat_penalty = (endorsements_to_target - 1) / max(1, total - 1)
       mutual_penalty = amplifier based on target->giver edge weight
-      cluster_penalty = fraction of giver's other targets that also endorse target
-      final_weight = max(0, 1 - repeat_penalty - mutual_amplification - cluster_penalty)
+      final_weight = 0 for a repeated voice, otherwise
+                     max(0, 1 - repeat_penalty - mutual_amplification)
     """
+    if repeated is None:
+        givers = [giver for giver, targets in graph.items() if target_cred in targets]
+        repeated = get_repeated_voices(givers, {target_cred}, graph)
+    if giver_cred in repeated:
+        return 0.0
+
     giver_graph = graph.get(giver_cred, {})
     endorsements_to_target = giver_graph.get(target_cred, 0)
     total_endorsements = totals.get(giver_cred, 0)
@@ -138,14 +140,6 @@ def get_feedback_weight(
     # Amplify repeat penalty by mutual signal
     mutual_amplification = repeat_penalty * mutual_penalty
 
-    # --- Signal 3: Cluster density penalty ---
-    cluster_density = _get_cluster_density(giver_cred, target_cred, graph)
-    # Scale cluster density: if >50% of giver's other targets also endorse the target,
-    # that's strong evidence of a coordinated cluster. A fully dense cluster gets penalty 1.0.
-    cluster_penalty = cluster_density * 1.0
-
-    # --- Combined penalty ---
-    total_penalty = repeat_penalty + mutual_amplification + cluster_penalty
-    final_weight = max(0.0, 1.0 - total_penalty)
+    final_weight = max(0.0, 1.0 - repeat_penalty - mutual_amplification)
 
     return math.floor(final_weight * 100 + 0.5) / 100  # rounds like the desktop app

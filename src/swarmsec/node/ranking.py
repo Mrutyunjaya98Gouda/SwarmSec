@@ -4,7 +4,11 @@ import os
 from collections.abc import Collection, Iterable
 from typing import NamedTuple
 
-from swarmsec.node.feedback_graph import build_endorsement_graph, get_feedback_weight
+from swarmsec.node.feedback_graph import (
+    build_endorsement_graph,
+    get_feedback_weight,
+    get_repeated_voices,
+)
 from swarmsec.node.known_addresses import known_address
 from swarmsec.node.models import SwarmSecMessage
 from swarmsec.node.scoring import HIGH_PRIORITY_THRESHOLD, compute_corroboration_score
@@ -113,10 +117,15 @@ class Snapshot(NamedTuple):
     def topology(self, feed: list[dict]) -> dict:
         """Who endorsed whom and who reported what, for a drawing."""
         graph, totals = build_endorsement_graph(self.messages, self.revoked)
+        givers: dict[str, list[str]] = {}
+        for giver, targets in graph.items():
+            for target in targets:
+                givers.setdefault(target, []).append(giver)
+        repeated = {target: get_repeated_voices(g, {target}, graph) for target, g in givers.items()}
         endorsement_edges = []
         for giver, targets in graph.items():
             for target, count in targets.items():
-                weight = get_feedback_weight(giver, target, graph, totals)
+                weight = get_feedback_weight(giver, target, graph, totals, repeated[target])
                 endorsement_edges.append({
                     "source": giver,
                     "target": target,

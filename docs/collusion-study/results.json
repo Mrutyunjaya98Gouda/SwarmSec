@@ -85,8 +85,8 @@
       "plus_minus": 0.0162
      },
      "false_accepted": {
-      "mean": 0.33,
-      "plus_minus": 0.0371
+      "mean": 0.6717,
+      "plus_minus": 0.0384
      }
     },
     "camouflage": {
@@ -95,8 +95,8 @@
       "plus_minus": 0.013
      },
      "false_accepted": {
-      "mean": 0.3083,
-      "plus_minus": 0.0388
+      "mean": 0.6867,
+      "plus_minus": 0.0448
      }
     },
     "farming": {
@@ -105,8 +105,8 @@
       "plus_minus": 0.0155
      },
      "false_accepted": {
-      "mean": 0.2983,
-      "plus_minus": 0.0347
+      "mean": 0.6683,
+      "plus_minus": 0.0368
      }
     }
    },
@@ -189,8 +189,8 @@
       "plus_minus": 0.0183
      },
      "false_accepted": {
-      "mean": 0.9417,
-      "plus_minus": 0.0199
+      "mean": 0.985,
+      "plus_minus": 0.0112
      }
     },
     "camouflage": {
@@ -199,8 +199,8 @@
       "plus_minus": 0.0096
      },
      "false_accepted": {
-      "mean": 0.8617,
-      "plus_minus": 0.032
+      "mean": 0.9667,
+      "plus_minus": 0.0145
      }
     },
     "farming": {
@@ -209,8 +209,8 @@
       "plus_minus": 0.0154
      },
      "false_accepted": {
-      "mean": 0.865,
-      "plus_minus": 0.0275
+      "mean": 0.9717,
+      "plus_minus": 0.0155
      }
     }
    },
@@ -241,8 +241,8 @@
       "plus_minus": 0.0179
      },
      "false_accepted": {
-      "mean": 0.85,
-      "plus_minus": 0.0253
+      "mean": 0.925,
+      "plus_minus": 0.0206
      }
     },
     "camouflage": {
@@ -251,8 +251,8 @@
       "plus_minus": 0.0124
      },
      "false_accepted": {
-      "mean": 0.6717,
-      "plus_minus": 0.0454
+      "mean": 0.8933,
+      "plus_minus": 0.0263
      }
     },
     "farming": {
@@ -261,8 +261,8 @@
       "plus_minus": 0.0154
      },
      "false_accepted": {
-      "mean": 0.6333,
-      "plus_minus": 0.04
+      "mean": 0.865,
+      "plus_minus": 0.0271
      }
     }
    },
@@ -293,8 +293,8 @@
       "plus_minus": 0.0201
      },
      "false_accepted": {
-      "mean": 0.7983,
-      "plus_minus": 0.027
+      "mean": 0.87,
+      "plus_minus": 0.0256
      }
     },
     "camouflage": {
@@ -303,8 +303,8 @@
       "plus_minus": 0.018
      },
      "false_accepted": {
-      "mean": 0.3733,
-      "plus_minus": 0.0427
+      "mean": 0.7183,
+      "plus_minus": 0.041
      }
     },
     "farming": {
@@ -313,8 +313,8 @@
       "plus_minus": 0.0157
      },
      "false_accepted": {
-      "mean": 0.3917,
-      "plus_minus": 0.0374
+      "mean": 0.675,
+      "plus_minus": 0.0335
      }
     }
    },
@@ -345,8 +345,8 @@
       "plus_minus": 0.0165
      },
      "false_accepted": {
-      "mean": 0.7683,
-      "plus_minus": 0.0253
+      "mean": 0.8367,
+      "plus_minus": 0.0251
      }
     },
     "camouflage": {
@@ -355,8 +355,8 @@
       "plus_minus": 0.0178
      },
      "false_accepted": {
-      "mean": 0.1667,
-      "plus_minus": 0.0328
+      "mean": 0.4633,
+      "plus_minus": 0.0444
      }
     },
     "farming": {
@@ -365,8 +365,8 @@
       "plus_minus": 0.0154
      },
      "false_accepted": {
-      "mean": 0.235,
-      "plus_minus": 0.0363
+      "mean": 0.45,
+      "plus_minus": 0.0441
      }
     }
    },
@@ -397,8 +397,8 @@
       "plus_minus": 0.0129
      },
      "false_accepted": {
-      "mean": 0.7633,
-      "plus_minus": 0.0251
+      "mean": 0.8333,
+      "plus_minus": 0.0254
      }
     },
     "camouflage": {
@@ -407,8 +407,8 @@
       "plus_minus": 0.018
      },
      "false_accepted": {
-      "mean": 0.015,
-      "plus_minus": 0.0091
+      "mean": 0.0467,
+      "plus_minus": 0.0164
      }
     },
     "farming": {
@@ -417,8 +417,8 @@
       "plus_minus": 0.0127
      },
      "false_accepted": {
-      "mean": 0.0817,
-      "plus_minus": 0.0211
+      "mean": 0.1667,
+      "plus_minus": 0.0266
      }
     }
    },
@@ -449,8 +449,8 @@
       "plus_minus": 0.0153
      },
      "false_accepted": {
-      "mean": 0.4217,
-      "plus_minus": 0.0404
+      "mean": 0.5083,
+      "plus_minus": 0.0303
      }
     },
     "camouflage": {
@@ -459,8 +459,8 @@
       "plus_minus": 0.0082
      },
      "false_accepted": {
-      "mean": 0.7467,
-      "plus_minus": 0.046
+      "mean": 0.825,
+      "plus_minus": 0.0397
      }
     },
     "farming": {
@@ -469,8 +469,8 @@
       "plus_minus": 0.0146
      },
      "false_accepted": {
-      "mean": 0.91,
-      "plus_minus": 0.0315
+      "mean": 0.9517,
+      "plus_minus": 0.0221
      }
     }
    },
@@ -501,8 +501,8 @@
       "plus_minus": 0.0172
      },
      "false_accepted": {
-      "mean": 0.165,
-      "plus_minus": 0.0275
+      "mean": 0.2667,
+      "plus_minus": 0.029
      }
     },
     "camouflage": {
@@ -511,8 +511,8 @@
       "plus_minus": 0.0109
      },
      "false_accepted": {
-      "mean": 0.5417,
-      "plus_minus": 0.0448
+      "mean": 0.6667,
+      "plus_minus": 0.0444
      }
     },
     "farming": {
@@ -521,8 +521,8 @@
       "plus_minus": 0.0148
      },
      "false_accepted": {
-      "mean": 0.8267,
-      "plus_minus": 0.0366
+      "mean": 0.9083,
+      "plus_minus": 0.0277
      }
     }
    },
@@ -553,8 +553,8 @@
       "plus_minus": 0.0197
      },
      "false_accepted": {
-      "mean": 0.0033,
-      "plus_minus": 0.0046
+      "mean": 0.0183,
+      "plus_minus": 0.0099
      }
     },
     "camouflage": {
@@ -563,8 +563,8 @@
       "plus_minus": 0.0146
      },
      "false_accepted": {
-      "mean": 0.1867,
-      "plus_minus": 0.0362
+      "mean": 0.295,
+      "plus_minus": 0.0371
      }
     },
     "farming": {
@@ -573,8 +573,8 @@
       "plus_minus": 0.0158
      },
      "false_accepted": {
-      "mean": 0.45,
-      "plus_minus": 0.0455
+      "mean": 0.64,
+      "plus_minus": 0.0412
      }
     }
    },
@@ -615,8 +615,8 @@
       "plus_minus": 0.0167
      },
      "false_accepted": {
-      "mean": 0.0083,
-      "plus_minus": 0.0071
+      "mean": 0.0217,
+      "plus_minus": 0.0124
      }
     },
     "farming": {
@@ -625,8 +625,8 @@
       "plus_minus": 0.0106
      },
      "false_accepted": {
-      "mean": 0.0267,
-      "plus_minus": 0.0131
+      "mean": 0.09,
+      "plus_minus": 0.0212
      }
     }
    }
@@ -711,8 +711,8 @@
       "plus_minus": 0.0053
      },
      "false_accepted": {
-      "mean": 0.295,
-      "plus_minus": 0.0347
+      "mean": 0.64,
+      "plus_minus": 0.0438
      }
     },
     "camouflage": {
@@ -721,8 +721,8 @@
       "plus_minus": 0.0143
      },
      "false_accepted": {
-      "mean": 0.2933,
-      "plus_minus": 0.0434
+      "mean": 0.67,
+      "plus_minus": 0.0498
      }
     },
     "farming": {
@@ -731,8 +731,8 @@
       "plus_minus": 0.0057
      },
      "false_accepted": {
-      "mean": 0.3483,
-      "plus_minus": 0.0353
+      "mean": 0.695,
+      "plus_minus": 0.0383
      }
     }
    },
@@ -815,8 +815,8 @@
       "plus_minus": 0.0092
      },
      "false_accepted": {
-      "mean": 0.9317,
-      "plus_minus": 0.02
+      "mean": 0.9833,
+      "plus_minus": 0.0106
      }
     },
     "camouflage": {
@@ -825,8 +825,8 @@
       "plus_minus": 0.0177
      },
      "false_accepted": {
-      "mean": 0.8717,
-      "plus_minus": 0.0295
+      "mean": 0.9783,
+      "plus_minus": 0.0105
      }
     },
     "farming": {
@@ -835,8 +835,8 @@
       "plus_minus": 0.009
      },
      "false_accepted": {
-      "mean": 0.8717,
-      "plus_minus": 0.0247
+      "mean": 0.9817,
+      "plus_minus": 0.0109
      }
     }
    },
@@ -867,8 +867,8 @@
       "plus_minus": 0.0092
      },
      "false_accepted": {
-      "mean": 0.8317,
-      "plus_minus": 0.03
+      "mean": 0.9117,
+      "plus_minus": 0.0238
      }
     },
     "camouflage": {
@@ -877,8 +877,8 @@
       "plus_minus": 0.0177
      },
      "false_accepted": {
-      "mean": 0.635,
-      "plus_minus": 0.0424
+      "mean": 0.8833,
+      "plus_minus": 0.0264
      }
     },
     "farming": {
@@ -887,8 +887,8 @@
       "plus_minus": 0.009
      },
      "false_accepted": {
-      "mean": 0.67,
-      "plus_minus": 0.0404
+      "mean": 0.8933,
+      "plus_minus": 0.0228
      }
     }
    },
@@ -919,8 +919,8 @@
       "plus_minus": 0.0091
      },
      "false_accepted": {
-      "mean": 0.7567,
-      "plus_minus": 0.0317
+      "mean": 0.8217,
+      "plus_minus": 0.0299
      }
     },
     "camouflage": {
@@ -929,8 +929,8 @@
       "plus_minus": 0.0168
      },
      "false_accepted": {
-      "mean": 0.3533,
-      "plus_minus": 0.0507
+      "mean": 0.71,
+      "plus_minus": 0.0495
      }
     },
     "farming": {
@@ -939,8 +939,8 @@
       "plus_minus": 0.0088
      },
      "false_accepted": {
-      "mean": 0.4,
-      "plus_minus": 0.0381
+      "mean": 0.6917,
+      "plus_minus": 0.0385
      }
     }
    },
@@ -971,8 +971,8 @@
       "plus_minus": 0.009
      },
      "false_accepted": {
-      "mean": 0.7383,
-      "plus_minus": 0.0295
+      "mean": 0.7967,
+      "plus_minus": 0.0283
      }
     },
     "camouflage": {
@@ -981,8 +981,8 @@
       "plus_minus": 0.0161
      },
      "false_accepted": {
-      "mean": 0.1467,
-      "plus_minus": 0.0337
+      "mean": 0.4033,
+      "plus_minus": 0.0521
      }
     },
     "farming": {
@@ -991,8 +991,8 @@
       "plus_minus": 0.0088
      },
      "false_accepted": {
-      "mean": 0.215,
-      "plus_minus": 0.0279
+      "mean": 0.4217,
+      "plus_minus": 0.0361
      }
     }
    },
@@ -1023,8 +1023,8 @@
       "plus_minus": 0.009
      },
      "false_accepted": {
-      "mean": 0.7283,
-      "plus_minus": 0.0291
+      "mean": 0.7917,
+      "plus_minus": 0.0296
      }
     },
     "camouflage": {
@@ -1033,8 +1033,8 @@
       "plus_minus": 0.0147
      },
      "false_accepted": {
-      "mean": 0.01,
-      "plus_minus": 0.0077
+      "mean": 0.0433,
+      "plus_minus": 0.017
      }
     },
     "farming": {
@@ -1043,8 +1043,8 @@
       "plus_minus": 0.009
      },
      "false_accepted": {
-      "mean": 0.0933,
-      "plus_minus": 0.0228
+      "mean": 0.1567,
+      "plus_minus": 0.0296
      }
     }
    },
@@ -1075,8 +1075,8 @@
       "plus_minus": 0.0061
      },
      "false_accepted": {
-      "mean": 0.36,
-      "plus_minus": 0.0407
+      "mean": 0.45,
+      "plus_minus": 0.0397
      }
     },
     "camouflage": {
@@ -1085,8 +1085,8 @@
       "plus_minus": 0.0175
      },
      "false_accepted": {
-      "mean": 0.94,
-      "plus_minus": 0.0256
+      "mean": 0.9733,
+      "plus_minus": 0.0139
      }
     },
     "farming": {
@@ -1095,8 +1095,8 @@
       "plus_minus": 0.0052
      },
      "false_accepted": {
-      "mean": 0.9333,
-      "plus_minus": 0.0258
+      "mean": 0.965,
+      "plus_minus": 0.016
      }
     }
    },
@@ -1127,8 +1127,8 @@
       "plus_minus": 0.0031
      },
      "false_accepted": {
-      "mean": 0.1633,
-      "plus_minus": 0.0228
+      "mean": 0.2483,
+      "plus_minus": 0.0296
      }
     },
     "camouflage": {
@@ -1137,8 +1137,8 @@
       "plus_minus": 0.0161
      },
      "false_accepted": {
-      "mean": 0.8667,
-      "plus_minus": 0.0354
+      "mean": 0.935,
+      "plus_minus": 0.0213
      }
     },
     "farming": {
@@ -1147,8 +1147,8 @@
       "plus_minus": 0.0025
      },
      "false_accepted": {
-      "mean": 0.8633,
-      "plus_minus": 0.037
+      "mean": 0.9383,
+      "plus_minus": 0.0233
      }
     }
    },
@@ -1179,8 +1179,8 @@
       "plus_minus": 0.0
      },
      "false_accepted": {
-      "mean": 0.0067,
-      "plus_minus": 0.0079
+      "mean": 0.0283,
+      "plus_minus": 0.0133
      }
     },
     "camouflage": {
@@ -1189,8 +1189,8 @@
       "plus_minus": 0.0132
      },
      "false_accepted": {
-      "mean": 0.6,
-      "plus_minus": 0.0468
+      "mean": 0.7533,
+      "plus_minus": 0.0394
      }
     },
     "farming": {
@@ -1199,8 +1199,8 @@
       "plus_minus": 0.0
      },
      "false_accepted": {
-      "mean": 0.46,
-      "plus_minus": 0.0349
+      "mean": 0.65,
+      "plus_minus": 0.0377
      }
     }
    },
@@ -1241,8 +1241,8 @@
       "plus_minus": 0.0074
      },
      "false_accepted": {
-      "mean": 0.1383,
-      "plus_minus": 0.0276
+      "mean": 0.2683,
+      "plus_minus": 0.0397
      }
     },
     "farming": {
@@ -1251,8 +1251,8 @@
       "plus_minus": 0.0
      },
      "false_accepted": {
-      "mean": 0.0233,
-      "plus_minus": 0.0126
+      "mean": 0.08,
+      "plus_minus": 0.0197
      }
     }
    }
@@ -1339,8 +1339,8 @@
       "plus_minus": 0.0087
      },
      "false_accepted": {
-      "mean": 0.294,
-      "plus_minus": 0.0195
+      "mean": 0.666,
+      "plus_minus": 0.0237
      }
     },
     "camouflage": {
@@ -1349,8 +1349,8 @@
       "plus_minus": 0.0067
      },
      "false_accepted": {
-      "mean": 0.337,
-      "plus_minus": 0.0214
+      "mean": 0.6905,
+      "plus_minus": 0.0229
      }
     },
     "farming": {
@@ -1359,8 +1359,8 @@
       "plus_minus": 0.0087
      },
      "false_accepted": {
-      "mean": 0.3205,
-      "plus_minus": 0.0213
+      "mean": 0.6765,
+      "plus_minus": 0.0222
      }
     }
    },
@@ -1443,8 +1443,8 @@
       "plus_minus": 0.0075
      },
      "false_accepted": {
-      "mean": 0.9195,
-      "plus_minus": 0.0115
+      "mean": 0.9825,
+      "plus_minus": 0.006
      }
     },
     "camouflage": {
@@ -1453,8 +1453,8 @@
       "plus_minus": 0.0054
      },
      "false_accepted": {
-      "mean": 0.884,
-      "plus_minus": 0.0144
+      "mean": 0.9835,
+      "plus_minus": 0.0055
      }
     },
     "farming": {
@@ -1463,8 +1463,8 @@
       "plus_minus": 0.0085
      },
      "false_accepted": {
-      "mean": 0.8515,
-      "plus_minus": 0.017
+      "mean": 0.976,
+      "plus_minus": 0.0071
      }
     }
    },
@@ -1495,8 +1495,8 @@
       "plus_minus": 0.0087
      },
      "false_accepted": {
-      "mean": 0.811,
-      "plus_minus": 0.0162
+      "mean": 0.9125,
+      "plus_minus": 0.0128
      }
     },
     "camouflage": {
@@ -1505,8 +1505,8 @@
       "plus_minus": 0.0066
      },
      "false_accepted": {
-      "mean": 0.67,
-      "plus_minus": 0.0197
+      "mean": 0.889,
+      "plus_minus": 0.0144
      }
     },
     "farming": {
@@ -1515,8 +1515,8 @@
       "plus_minus": 0.0087
      },
      "false_accepted": {
-      "mean": 0.633,
-      "plus_minus": 0.0237
+      "mean": 0.882,
+      "plus_minus": 0.0149
      }
     }
    },
@@ -1547,8 +1547,8 @@
       "plus_minus": 0.009
      },
      "false_accepted": {
-      "mean": 0.747,
-      "plus_minus": 0.0171
+      "mean": 0.835,
+      "plus_minus": 0.0157
      }
     },
     "camouflage": {
@@ -1557,8 +1557,8 @@
       "plus_minus": 0.0076
      },
      "false_accepted": {
-      "mean": 0.39,
-      "plus_minus": 0.0234
+      "mean": 0.718,
+      "plus_minus": 0.022
      }
     },
     "farming": {
@@ -1567,8 +1567,8 @@
       "plus_minus": 0.0086
      },
      "false_accepted": {
-      "mean": 0.3895,
-      "plus_minus": 0.0238
+      "mean": 0.667,
+      "plus_minus": 0.0228
      }
     }
    },
@@ -1599,8 +1599,8 @@
       "plus_minus": 0.0092
      },
      "false_accepted": {
-      "mean": 0.721,
-      "plus_minus": 0.0168
+      "mean": 0.8065,
+      "plus_minus": 0.0156
      }
     },
     "camouflage": {
@@ -1609,8 +1609,8 @@
       "plus_minus": 0.0093
      },
      "false_accepted": {
-      "mean": 0.178,
-      "plus_minus": 0.018
+      "mean": 0.4535,
+      "plus_minus": 0.0265
      }
     },
     "farming": {
@@ -1619,8 +1619,8 @@
       "plus_minus": 0.0086
      },
      "false_accepted": {
-      "mean": 0.237,
-      "plus_minus": 0.0198
+      "mean": 0.414,
+      "plus_minus": 0.0223
      }
     }
    },
@@ -1651,8 +1651,8 @@
       "plus_minus": 0.0069
      },
      "false_accepted": {
-      "mean": 0.7165,
-      "plus_minus": 0.0165
+      "mean": 0.8,
+      "plus_minus": 0.016
      }
     },
     "camouflage": {
@@ -1661,8 +1661,8 @@
       "plus_minus": 0.0087
      },
      "false_accepted": {
-      "mean": 0.0125,
-      "plus_minus": 0.0048
+      "mean": 0.04,
+      "plus_minus": 0.0094
      }
     },
     "farming": {
@@ -1671,8 +1671,8 @@
       "plus_minus": 0.0073
      },
      "false_accepted": {
-      "mean": 0.0955,
-      "plus_minus": 0.0125
+      "mean": 0.1615,
+      "plus_minus": 0.0154
      }
     }
    },
@@ -1703,8 +1703,8 @@
       "plus_minus": 0.0071
      },
      "false_accepted": {
-      "mean": 0.395,
-      "plus_minus": 0.0185
+      "mean": 0.4765,
+      "plus_minus": 0.0176
      }
     },
     "camouflage": {
@@ -1713,8 +1713,8 @@
       "plus_minus": 0.0049
      },
      "false_accepted": {
-      "mean": 0.732,
-      "plus_minus": 0.0222
+      "mean": 0.8225,
+      "plus_minus": 0.0174
      }
     },
     "farming": {
@@ -1723,8 +1723,8 @@
       "plus_minus": 0.0078
      },
      "false_accepted": {
-      "mean": 0.922,
-      "plus_minus": 0.0167
+      "mean": 0.9525,
+      "plus_minus": 0.0121
      }
     }
    },
@@ -1755,8 +1755,8 @@
       "plus_minus": 0.0074
      },
      "false_accepted": {
-      "mean": 0.165,
-      "plus_minus": 0.014
+      "mean": 0.2595,
+      "plus_minus": 0.015
      }
     },
     "camouflage": {
@@ -1765,8 +1765,8 @@
       "plus_minus": 0.0058
      },
      "false_accepted": {
-      "mean": 0.543,
-      "plus_minus": 0.0239
+      "mean": 0.6575,
+      "plus_minus": 0.0216
      }
     },
     "farming": {
@@ -1775,8 +1775,8 @@
       "plus_minus": 0.0083
      },
      "false_accepted": {
-      "mean": 0.8325,
-      "plus_minus": 0.0197
+      "mean": 0.916,
+      "plus_minus": 0.0146
      }
     }
    },
@@ -1807,8 +1807,8 @@
       "plus_minus": 0.0086
      },
      "false_accepted": {
-      "mean": 0.0035,
-      "plus_minus": 0.0026
+      "mean": 0.028,
+      "plus_minus": 0.0065
      }
     },
     "camouflage": {
@@ -1817,8 +1817,8 @@
       "plus_minus": 0.0082
      },
      "false_accepted": {
-      "mean": 0.1835,
-      "plus_minus": 0.0163
+      "mean": 0.312,
+      "plus_minus": 0.0204
      }
     },
     "farming": {
@@ -1827,8 +1827,8 @@
       "plus_minus": 0.0091
      },
      "false_accepted": {
-      "mean": 0.4435,
-      "plus_minus": 0.0212
+      "mean": 0.632,
+      "plus_minus": 0.0194
      }
     }
    },
@@ -1869,8 +1869,8 @@
       "plus_minus": 0.0086
      },
      "false_accepted": {
-      "mean": 0.005,
-      "plus_minus": 0.003
+      "mean": 0.014,
+      "plus_minus": 0.0056
      }
     },
     "farming": {
@@ -1879,8 +1879,8 @@
       "plus_minus": 0.008
      },
      "false_accepted": {
-      "mean": 0.021,
-      "plus_minus": 0.0061
+      "mean": 0.0725,
+      "plus_minus": 0.011
      }
     }
    }
@@ -1965,8 +1965,8 @@
       "plus_minus": 0.0033
      },
      "false_accepted": {
-      "mean": 0.317,
-      "plus_minus": 0.0199
+      "mean": 0.675,
+      "plus_minus": 0.0232
      }
     },
     "camouflage": {
@@ -1975,8 +1975,8 @@
       "plus_minus": 0.0082
      },
      "false_accepted": {
-      "mean": 0.3175,
-      "plus_minus": 0.0215
+      "mean": 0.664,
+      "plus_minus": 0.0243
      }
     },
     "farming": {
@@ -1985,8 +1985,8 @@
       "plus_minus": 0.0032
      },
      "false_accepted": {
-      "mean": 0.331,
-      "plus_minus": 0.0207
+      "mean": 0.672,
+      "plus_minus": 0.0242
      }
     }
    },
@@ -2069,8 +2069,8 @@
       "plus_minus": 0.0048
      },
      "false_accepted": {
-      "mean": 0.9445,
-      "plus_minus": 0.011
+      "mean": 0.9905,
+      "plus_minus": 0.0041
      }
     },
     "camouflage": {
@@ -2079,8 +2079,8 @@
       "plus_minus": 0.0089
      },
      "false_accepted": {
-      "mean": 0.8525,
-      "plus_minus": 0.0184
+      "mean": 0.976,
+      "plus_minus": 0.0074
      }
     },
     "farming": {
@@ -2089,8 +2089,8 @@
       "plus_minus": 0.0051
      },
      "false_accepted": {
-      "mean": 0.877,
-      "plus_minus": 0.014
+      "mean": 0.976,
+      "plus_minus": 0.007
      }
     }
    },
@@ -2121,8 +2121,8 @@
       "plus_minus": 0.0048
      },
      "false_accepted": {
-      "mean": 0.8345,
-      "plus_minus": 0.0155
+      "mean": 0.92,
+      "plus_minus": 0.0123
      }
     },
     "camouflage": {
@@ -2131,8 +2131,8 @@
       "plus_minus": 0.009
      },
      "false_accepted": {
-      "mean": 0.636,
-      "plus_minus": 0.0217
+      "mean": 0.886,
+      "plus_minus": 0.0152
      }
     },
     "farming": {
@@ -2141,8 +2141,8 @@
       "plus_minus": 0.0051
      },
      "false_accepted": {
-      "mean": 0.6555,
-      "plus_minus": 0.021
+      "mean": 0.8745,
+      "plus_minus": 0.0165
      }
     }
    },
@@ -2173,8 +2173,8 @@
       "plus_minus": 0.0048
      },
      "false_accepted": {
-      "mean": 0.771,
-      "plus_minus": 0.0157
+      "mean": 0.8455,
+      "plus_minus": 0.0135
      }
     },
     "camouflage": {
@@ -2183,8 +2183,8 @@
       "plus_minus": 0.0085
      },
      "false_accepted": {
-      "mean": 0.3685,
-      "plus_minus": 0.0231
+      "mean": 0.692,
+      "plus_minus": 0.0245
      }
     },
     "farming": {
@@ -2193,8 +2193,8 @@
       "plus_minus": 0.005
      },
      "false_accepted": {
-      "mean": 0.403,
-      "plus_minus": 0.0207
+      "mean": 0.678,
+      "plus_minus": 0.0218
      }
     }
    },
@@ -2225,8 +2225,8 @@
       "plus_minus": 0.0048
      },
      "false_accepted": {
-      "mean": 0.743,
-      "plus_minus": 0.0155
+      "mean": 0.8135,
+      "plus_minus": 0.0136
      }
     },
     "camouflage": {
@@ -2235,8 +2235,8 @@
       "plus_minus": 0.008
      },
      "false_accepted": {
-      "mean": 0.164,
-      "plus_minus": 0.017
+      "mean": 0.4215,
+      "plus_minus": 0.0283
      }
     },
     "farming": {
@@ -2245,8 +2245,8 @@
       "plus_minus": 0.005
      },
      "false_accepted": {
-      "mean": 0.2225,
-      "plus_minus": 0.0177
+      "mean": 0.416,
+      "plus_minus": 0.0216
      }
     }
    },
@@ -2277,8 +2277,8 @@
       "plus_minus": 0.0048
      },
      "false_accepted": {
-      "mean": 0.739,
-      "plus_minus": 0.0156
+      "mean": 0.811,
+      "plus_minus": 0.0137
      }
     },
     "camouflage": {
@@ -2287,8 +2287,8 @@
       "plus_minus": 0.0071
      },
      "false_accepted": {
-      "mean": 0.0125,
-      "plus_minus": 0.0054
+      "mean": 0.0425,
+      "plus_minus": 0.0105
      }
     },
     "farming": {
@@ -2297,8 +2297,8 @@
       "plus_minus": 0.0049
      },
      "false_accepted": {
-      "mean": 0.089,
-      "plus_minus": 0.0118
+      "mean": 0.1625,
+      "plus_minus": 0.0154
      }
     }
    },
@@ -2329,8 +2329,8 @@
       "plus_minus": 0.0033
      },
      "false_accepted": {
-      "mean": 0.375,
-      "plus_minus": 0.0199
+      "mean": 0.4765,
+      "plus_minus": 0.0192
      }
     },
     "camouflage": {
@@ -2339,8 +2339,8 @@
       "plus_minus": 0.0092
      },
      "false_accepted": {
-      "mean": 0.949,
-      "plus_minus": 0.0122
+      "mean": 0.973,
+      "plus_minus": 0.0079
      }
     },
     "farming": {
@@ -2349,8 +2349,8 @@
       "plus_minus": 0.0035
      },
      "false_accepted": {
-      "mean": 0.923,
-      "plus_minus": 0.0149
+      "mean": 0.9665,
+      "plus_minus": 0.0091
      }
     }
    },
@@ -2381,8 +2381,8 @@
       "plus_minus": 0.0015
      },
      "false_accepted": {
-      "mean": 0.156,
-      "plus_minus": 0.0142
+      "mean": 0.242,
+      "plus_minus": 0.0157
      }
     },
     "camouflage": {
@@ -2391,8 +2391,8 @@
       "plus_minus": 0.0089
      },
      "false_accepted": {
-      "mean": 0.8865,
-      "plus_minus": 0.0169
+      "mean": 0.9475,
+      "plus_minus": 0.0105
      }
     },
     "farming": {
@@ -2401,8 +2401,8 @@
       "plus_minus": 0.0017
      },
      "false_accepted": {
-      "mean": 0.823,
-      "plus_minus": 0.0199
+      "mean": 0.913,
+      "plus_minus": 0.0147
      }
     }
    },
@@ -2433,8 +2433,8 @@
       "plus_minus": 0.0003
      },
      "false_accepted": {
-      "mean": 0.0075,
-      "plus_minus": 0.0037
+      "mean": 0.028,
+      "plus_minus": 0.0067
      }
     },
     "camouflage": {
@@ -2443,8 +2443,8 @@
       "plus_minus": 0.0083
      },
      "false_accepted": {
-      "mean": 0.636,
-      "plus_minus": 0.0237
+      "mean": 0.7675,
+      "plus_minus": 0.0207
      }
     },
     "farming": {
@@ -2453,8 +2453,8 @@
       "plus_minus": 0.0002
      },
      "false_accepted": {
-      "mean": 0.44,
-      "plus_minus": 0.0198
+      "mean": 0.6215,
+      "plus_minus": 0.02
      }
     }
    },
@@ -2495,8 +2495,8 @@
       "plus_minus": 0.0037
      },
      "false_accepted": {
-      "mean": 0.1535,
-      "plus_minus": 0.0182
+      "mean": 0.2925,
+      "plus_minus": 0.0226
      }
     },
     "farming": {
@@ -2505,8 +2505,8 @@
       "plus_minus": 0.0
      },
      "false_accepted": {
-      "mean": 0.0205,
-      "plus_minus": 0.0063
+      "mean": 0.059,
+      "plus_minus": 0.0098
      }
     }
    }

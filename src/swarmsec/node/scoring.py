@@ -130,6 +130,10 @@ def _source_hosts(message: SwarmSecMessage) -> set[str]:
     return {host_and_path(url)[0] or url.strip(SPACE).lower() for url in urls}
 
 
+def _sentiment(feedback: SwarmSecMessage) -> float:
+    return {"disagree": -1.0, "strongly-disagree": -1.0, "neutral": 0.0}.get(feedback.payload.opinion, 1.0)
+
+
 def compute_corroboration_score(
     messages: list[SwarmSecMessage], 
     feedbacks: list[SwarmSecMessage] = None,
@@ -209,6 +213,7 @@ def compute_corroboration_score(
         from swarmsec.node.feedback_graph import (
             build_endorsement_graph,
             get_feedback_weight,
+            get_repeated_voices,
         )
         graph, totals = endorsements or build_endorsement_graph(all_messages, revoked)
         
@@ -221,17 +226,24 @@ def compute_corroboration_score(
         # Sort feedbacks chronologically to calculate inter-arrival velocity
         sorted_feedbacks = sorted(feedbacks, key=_sent_at)
         
+        # The first verdict of each member that is for or against. Groups are looked for on each side.
+        verdicts: dict[str, float] = {}
+        for fb in sorted_feedbacks:
+            giver_id = fb.envelope.credential_id
+            if giver_id not in first_reports and _sentiment(fb):
+                verdicts.setdefault(giver_id, _sentiment(fb))
+        repeated = set()
+        for side in (1.0, -1.0):
+            givers = [giver_id for giver_id, verdict in verdicts.items() if verdict == side]
+            repeated |= get_repeated_voices(givers, first_reports, graph)
+
         # Keep track of previous feedback time to detect bursts
         prev_feedback_dt = None
         
         for fb in sorted_feedbacks:
             giver_id = fb.envelope.credential_id
             
-            sentiment = 1.0
-            if fb.payload.opinion in ("disagree", "strongly-disagree"):
-                sentiment = -1.0
-            elif fb.payload.opinion == "neutral":
-                sentiment = 0.0
+            sentiment = _sentiment(fb)
             
             # Find the actual target credential ID for this specific feedback
             target_cred_id = None
@@ -247,11 +259,11 @@ def compute_corroboration_score(
             if giver_id == target_cred_id or giver_id in seen_credentials:
                 continue
                 
-            # Graph-based correlated-evidence penalty (repeat, mutual, cluster density).
+            # Graph-based correlated-evidence penalty (repeat, mutual, repeated voice of a group).
             # This is the ONLY signal that raises "feedback_downweighted".
             # Time-decay and burst-velocity penalties are informational multipliers
             # — they should NOT be confused with correlated-evidence down-weighting.
-            graph_weight = get_feedback_weight(giver_id, target_cred_id, graph, totals)
+            graph_weight = get_feedback_weight(giver_id, target_cred_id, graph, totals, repeated)
             if graph_weight < 1.0:
                 flags.add("feedback_downweighted")
 
