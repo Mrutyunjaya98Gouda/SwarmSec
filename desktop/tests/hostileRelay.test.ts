@@ -311,6 +311,27 @@ describe("the host of a session", () => {
   });
 });
 
+describe("a full session", () => {
+  it("still works for all others when many members leave at once", async () => {
+    const { host, inviteCode } = await appHost();
+    const members = Array.from({ length: 31 }, (_, i) => appMember(`member-${i}`));
+    await Promise.all(members.map(({ client }) => client.connect(inviteCode)));
+    const leaving = members.splice(0, 8);
+    await Promise.all(leaving.map(({ client }) => client.disconnect()));
+    // Everybody else needs the new key that the host sends after each of them.
+    await vi.waitFor(() => {
+      const epochs = new Set(members.map(({ client }) => client.getGroupKeyEpoch()));
+      expect([...epochs]).toEqual([1 + leaving.length]);
+    });
+    const { peerId } = keyStore("host").getSummary();
+    host.sendFromHost({
+      v: PROTOCOL_VERSION, type: "history_ids", after: null, upTo: null, ids: [], fromPeerId: peerId,
+      toPeerId: keyStore("member-30").getSummary().peerId,
+    });
+    await vi.waitFor(() => expect(members.at(-1)?.events.at(-1)?.type).toBe("history_ids"));
+  });
+});
+
 describe("a member of a session", () => {
   it("notices a silent relay, joins again, and gives up at some point", async () => {
     const { host, inviteCode } = await appHost();

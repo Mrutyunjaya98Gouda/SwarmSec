@@ -244,8 +244,10 @@ export class SwarmSecRelayServer {
     const now = Date.now();
     const windowMs = 1_000;
     ctx.msgTimestamps = ctx.msgTimestamps.filter((ts) => now - ts < windowMs);
+    // The host writes to every member when somebody comes or leaves, for example the new key.
+    const members = ctx.role === "host" ? (this.rooms.get(ctx.roomId ?? "")?.peers.size ?? 0) : 0;
     // Allow 2x burst over 1s average
-    if (ctx.msgTimestamps.length >= this.maxMsgPerSec * 2) {
+    if (ctx.msgTimestamps.length >= this.maxMsgPerSec * 2 * (members + 1)) {
       return false;
     }
     ctx.msgTimestamps.push(now);
@@ -295,11 +297,7 @@ export class SwarmSecRelayServer {
         return;
       }
 
-      const buf = Buffer.isBuffer(raw)
-        ? raw
-        : Array.isArray(raw)
-          ? Buffer.concat(raw)
-          : Buffer.from(raw as ArrayBuffer);
+      const buf = raw as Buffer; // the default "binaryType" of ws
 
       if (this.onRawFrame) {
         this.onRawFrame(buf.toString("utf8"), { roomId: ctx.roomId, peerId: ctx.peerId });
