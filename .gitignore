@@ -60,3 +60,6 @@ release/
 coverage/
 .coverage.*
 coverage.json
+
+# Quick start of the README
+/demo/

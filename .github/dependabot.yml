@@ -5,6 +5,11 @@ updates:
     schedule: { interval: weekly }
     groups:
       npm: { patterns: ["*"], update-types: [minor, patch] }
+    ignore:
+      # The types must be those of the Node version that runs the code, which is 22.
+      - { dependency-name: "@types/node", update-types: ["version-update:semver-major"] }
+      # TypeScript 7 breaks the build of the relay image, and typescript-eslint does not support it.
+      - { dependency-name: "typescript", update-types: ["version-update:semver-major"] }
   - package-ecosystem: pip
     directory: /
     schedule: { interval: monthly }
