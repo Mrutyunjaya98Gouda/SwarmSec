@@ -105,8 +105,15 @@ async function main() {
   assert(stored.counts === true, `the host received a verified report (${stored.transportMode})`);
   await host.click("Threat Intel");
   await host.sees("203.0.113.77");
-  await host.screenshot("report");
   assert(true, "the host shows the report");
+  assert(!/Score 0\.50/.test(await host.text()), "a single report counts nothing");
+  await guest.fill("#ind-val", "203.0.113.76"); // what the host has reported too
+  await guest.click("Sign & Broadcast Report");
+  await host.sees("Score 0.50");
+  await host.click("Why?");
+  await host.sees("severity:high");
+  await host.screenshot("report");
+  assert(true, "a second report of the same address raises its score");
   await new Promise((resolve) => setTimeout(resolve, 5000));
   assert(outside.requests.length === 0, `the app asks nobody outside (${outside.requests})`);
 }

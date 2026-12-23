@@ -31,7 +31,7 @@ Up to 0.3 the log had Merkle roots and inclusion proofs. The registrar did not s
 
 ### HTTP/mTLS Push-Gossip (Stated Simplification vs. py-libp2p)
 
-While `docs/DESIGN.md` references `py-libp2p` + GossipSub as the conceptual transport, this Python capstone build uses **FastAPI + httpx push-gossip over Mutual TLS (mTLS)** with optional peer announcements (`/peers/register`, off by default) and startup history sync (`/messages`). This avoids `py-libp2p` ecosystem instability on modern Python 3.11–3.14 while preserving identical first-hop cryptographic verification, envelope/payload separation, RFC 8785 canonicalization, SQLite replay prevention, and per-epoch rate limiting.
+While `docs/DESIGN.md` references `py-libp2p` + GossipSub as the conceptual transport, this Python capstone build uses **FastAPI + httpx push-gossip over Mutual TLS (mTLS)** with optional peer announcements (`/peers/register`, off by default) and history sync every minute (`/messages/ids`, `/messages/fetch`). This avoids `py-libp2p` ecosystem instability on modern Python 3.11–3.14 while preserving identical first-hop cryptographic verification, envelope/payload separation, RFC 8785 canonicalization, SQLite replay prevention, and per-epoch rate limiting.
 
 ## Sprint 3
 
@@ -43,7 +43,7 @@ Trust ranking is computed locally by each node using one published, deterministi
 1. Base score for a newly seen indicator from a single source = `0.0` (`UNCONFIRMED — single source, awaiting corroboration`).
 2. For each additional report of the exact same STIX pattern from a *distinct, non-revoked credential*:
    - **Feed overlap check:** If the report shares an `external_references[].url` domain with a prior report, it is flagged `feed_overlap` (`weight = 0.0`).
-   - **Semantic overlap check:** If report `name`/`description` tokens exceed 0.8 Jaccard similarity with an earlier report, it is flagged `semantic_overlap` (`weight = 0.0`).
+   - **Semantic overlap check:** If report `name`/`description` tokens exceed 0.8 Jaccard similarity with an earlier report, it is flagged `semantic_overlap` (`weight = 0.0`). So a program must never fill in `name` by itself: the app did until 0.4, and independent reports counted as copies.
    - **Entropy & specificity weight (`get_pattern_entropy_weight`):**
      - Registry key / mutex: base `1.2`; SHA-256 / MD5 file hashes: base `1.0`; URLs: `0.8`; domain names: `0.7`; IPv4/IPv6 addresses: `0.5`.
      - Specificity multipliers: composite `AND` (`1.2x`), deep URL path (`1.5x`), port constraint (`1.2x`), X.509 hash / JARM (`1.5x`).
@@ -101,7 +101,7 @@ The dense cluster scenario (4+ pseudonyms densely cross-endorsing each other's i
 
 ### Colluding Members Are Not Stopped
 
-If enough members agree to report the same false indicator, it reaches the highest ranking. With file hashes, four are enough. The rule only sees credentials, and these look like independent organizations. We tested two defences in simulations, and neither was good enough: see [docs/collusion-study](docs/collusion-study/README.md) for the method and all results.
+If enough members agree to report the same false indicator, it reaches the highest ranking. With file hashes, three are enough for "high corroboration" and four for an alert. The rule only sees credentials, and these look like independent organizations. We tested two defences in simulations, and neither was good enough: see [docs/collusion-study](docs/collusion-study/README.md) for the method and all results.
 
 ### False-Positive Assessment
 
