@@ -502,6 +502,7 @@ export default function App() {
           <ThreatIntelConsole
             storedMessages={storedMessages}
             thresholds={settings.thresholds}
+            ownAddresses={settings.ownAddresses}
             localPeerId={identity?.peerId ?? null}
             isConnected={
               meshState.connectionState === "hosting" || meshState.connectionState === "connected"

@@ -159,6 +159,7 @@ const SettingsPatchSchema = z.object({
     }, "Registrar URL must use https:// (or http://localhost / http://127.0.0.1 for local dev)")
     .optional(),
   requireRegistrarCredential: z.boolean().optional(),
+  ownAddresses: z.array(z.string().min(1).max(255)).max(500).optional(),
 });
 
 const RegisterOrgSchema = z.object({

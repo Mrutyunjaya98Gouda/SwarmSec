@@ -26,6 +26,7 @@ from swarmsec.node.access import (
 )
 from swarmsec.node.feedback_graph import build_endorsement_graph, get_feedback_weight
 from swarmsec.node.history import MAX_FETCH, HistorySync
+from swarmsec.node.known_addresses import known_address
 from swarmsec.node.models import (
     MESSAGE_VERSION,
     SignableEnvelopeFields,
@@ -448,6 +449,13 @@ def _feedback_on(messages: list[SwarmSecMessage]) -> list[SwarmSecMessage]:
     return [_MESSAGES[i] for i in ids if i in _MESSAGES]
 
 
+def _warning(pattern: str) -> str | None:
+    own = os.environ.get("SWARMSEC_OWN_ADDRESSES", "").split(",")
+    if name := known_address(pattern, own):
+        return f"Do not block this without a check. It is, or contains, {name}."
+    return None
+
+
 @app.get("/query", dependencies=operator)
 def query_indicator(pattern: str):
     """Query the local node for an indicator."""
@@ -470,6 +478,7 @@ def query_indicator(pattern: str):
     # Add sources for reference
     result["sources"] = message_ids
     result["pattern"] = pattern
+    result["warning"] = _warning(pattern)
     result["advisory_disclaimer"] = (
         "ADVISORY ONLY: SwarmSec computes local corroboration scores and trust rankings. "
         "This is NOT an automated block/allow decision; a human analyst must make that call."
@@ -479,12 +488,21 @@ def query_indicator(pattern: str):
 
 @app.get("/feed", dependencies=operator)
 def get_feed(format: str = "json"):
-    """Retrieve all indicators ranked by local corroboration score."""
+    """Retrieve all indicators ranked by local corroboration score.
+
+    The STIX format is for other programs. It leaves out revoked senders and what `known_address`
+    warns about, because a program would not read the warning.
+    """
     if format.lower() == "stix":
         return {
             "type": "bundle",
             "id": f"bundle--{uuid4()}",
-            "objects": [msg.payload.model_dump() for msg in _MESSAGES.values()]
+            "objects": [
+                msg.payload.model_dump()
+                for msg in _MESSAGES.values()
+                if msg.envelope.credential_id not in _REVOKED_CREDENTIALS
+                and not _warning(getattr(msg.payload, "pattern", ""))
+            ],
         }
 
     global _FEED
@@ -561,6 +579,7 @@ def _rank_indicators() -> list[dict]:
 
         item = {
             "pattern": pattern,
+            "warning": _warning(pattern),
             "local_corroboration_score": score_data["local_corroboration_score"],
             "status": score_data["status"],
             "independent_sources": score_data["independent_sources"],

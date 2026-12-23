@@ -9,6 +9,7 @@ import { RegistrarCard } from "@renderer/components/RegistrarCard";
 import { StartJoinView } from "@renderer/components/StartJoinView";
 import { ThreatIntelConsole } from "@renderer/components/ThreatIntelConsole";
 import { formatInternetInviteToken, hexDigestToBase64Url } from "@shared/protocol";
+import type { StoredThreatRecord } from "@shared/events";
 import type { LocalRegistrarRecord } from "@shared/registrar";
 import { DEFAULT_TRUST_THRESHOLDS } from "@shared/trust";
 
@@ -87,6 +88,7 @@ describe("SwarmSec Desktop UI components", () => {
       <ThreatIntelConsole
         storedMessages={[]}
         thresholds={DEFAULT_TRUST_THRESHOLDS}
+        ownAddresses={[]}
         localPeerId="peer-00000000000000000000000000000000"
         isConnected={false}
         onPublishReport={onPublish}
@@ -101,6 +103,46 @@ describe("SwarmSec Desktop UI components", () => {
     fireEvent.click(screen.getByRole("button", { name: /Sign & Broadcast Report/i }));
     expect(screen.getByText(/Invalid IPv4 address/i)).toBeInTheDocument();
     expect(onPublish).not.toHaveBeenCalled();
+  });
+
+  it("warns about what must not be blocked, and copies one CEF event", async () => {
+    const payload = {
+      type: "indicator",
+      id: "indicator--1",
+      pattern: "[url:value = 'http://8.8.8.8/?a=1\\\\ cs1=x']",
+      created: "2026-12-01T00:00:00Z",
+      valid_until: "2099-01-01T00:00:00Z",
+      external_references: [],
+    };
+    const envelope = { message_id: "m", credential_id: "peer-1", timestamp: "2026-12-01T00:00:00Z" };
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.assign(navigator, { clipboard: { writeText } });
+    render(
+      <ThreatIntelConsole
+        storedMessages={[
+          { message: { envelope, payload, signature: "" }, counts: true, receivedAt: "2026-12-01T00:00:00Z", transportMode: "local" },
+        ] as unknown as StoredThreatRecord[]}
+        thresholds={DEFAULT_TRUST_THRESHOLDS}
+        ownAddresses={["shop.acme.net"]}
+        localPeerId={null}
+        isConnected={false}
+        onPublishReport={vi.fn()}
+        onPublishSighting={vi.fn()}
+        onPublishOpinion={vi.fn()}
+      />
+    );
+    expect(screen.getByText("DO NOT BLOCK: Google Public DNS")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /Why/ }));
+    fireEvent.click(screen.getByRole("button", { name: /Copy CEF/ }));
+    await waitFor(() => expect(writeText).toHaveBeenCalled());
+    expect(writeText.mock.calls[0][0].split("|")[7]).toMatch(
+      /^pattern=\[url:value \\= 'http:\/\/8\.8\.8\.8\/\?a\\=1\\\\\\\\ cs1\\=x'\] sources=/
+    );
+
+    expect(screen.queryByRole("status")).toBeNull();
+    fireEvent.change(screen.getByLabelText(/Indicator Type/), { target: { value: "domain" } });
+    fireEvent.change(screen.getByLabelText(/Indicator Value/), { target: { value: "www.shop.acme.net" } });
+    expect(screen.getByRole("status")).toHaveTextContent(/one of your own addresses/);
   });
 
   it("renders fail-closed Keystore Lock screen when safeStorage is unavailable", async () => {
@@ -226,6 +268,7 @@ describe("SwarmSec Desktop UI components", () => {
           iceServers: [{ urls: "stun:stun.cloudflare.com:3478" }],
           registrarUrl: "",
           requireRegistrarCredential: false,
+          ownAddresses: [],
         }}
         dbStatus={null}
         onUpdateSettings={onUpdateSettings}

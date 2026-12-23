@@ -1,0 +1,232 @@
+[
+ [
+  "[ipv4-addr:value = '8.8.8.8']",
+  [],
+  "Google Public DNS"
+ ],
+ [
+  "[ipv4-addr:value = '8.8.8.9']",
+  [],
+  null
+ ],
+ [
+  "[ipv4-addr:value = '8.8.8.0/24']",
+  [],
+  "Google Public DNS"
+ ],
+ [
+  "[ipv4-addr:value = '0.0.0.0/0']",
+  [],
+  "an address of this network (RFC 791)"
+ ],
+ [
+  "[ipv4-addr:value = '10.1.2.3']",
+  [],
+  "a private address (RFC 1918)"
+ ],
+ [
+  "[ipv4-addr:value = '172.32.0.1']",
+  [],
+  null
+ ],
+ [
+  "[ipv4-addr:value = '172.31.255.255']",
+  [],
+  "a private address (RFC 1918)"
+ ],
+ [
+  "[ipv4-addr:value = '45.83.64.1']",
+  [],
+  null
+ ],
+ [
+  "[ipv6-addr:value = '::ffff:8.8.4.4']",
+  [],
+  "Google Public DNS"
+ ],
+ [
+  "[ipv6-addr:value = '2001:4860:4860:0:0:0:0:8888']",
+  [],
+  "Google Public DNS"
+ ],
+ [
+  "[ipv6-addr:value = '2001:4860:4860::8887']",
+  [],
+  null
+ ],
+ [
+  "[ipv6-addr:value = 'FE80::1']",
+  [],
+  "a link-local address (RFC 4291)"
+ ],
+ [
+  "[ipv6-addr:value = '::1']",
+  [],
+  "this computer (RFC 4291)"
+ ],
+ [
+  "[ipv6-addr:value = '1::2::3']",
+  [],
+  null
+ ],
+ [
+  "[ipv6-addr:value = '::1.2.3']",
+  [],
+  null
+ ],
+ [
+  "[ipv6-addr:value = '1:2:3:4:5:6:7:8::']",
+  [],
+  null
+ ],
+ [
+  "[ipv4-addr:value = '010.0.0.1']",
+  [],
+  null
+ ],
+ [
+  "[ipv4-addr:value = '10.0.0.0/33']",
+  [],
+  null
+ ],
+ [
+  "[ipv4-addr:value = '8.8.8.8/x']",
+  [],
+  null
+ ],
+ [
+  "[domain-name:value = 'Example.COM.']",
+  [],
+  "a name for tests and examples (RFC 2606)"
+ ],
+ [
+  "[domain-name:value = 'evil-example.com']",
+  [],
+  null
+ ],
+ [
+  "[domain-name:value = 'a.b.localhost']",
+  [],
+  "this computer (RFC 6761)"
+ ],
+ [
+  "[domain-name:value = 'evil.net']",
+  [
+   "shop.acme.co.uk",
+   "198.41.0.0/24",
+   "2a00::/16",
+   " "
+  ],
+  null
+ ],
+ [
+  "[domain-name:value = 'www.shop.acme.co.uk']",
+  [
+   "shop.acme.co.uk",
+   "198.41.0.0/24",
+   "2a00::/16",
+   " "
+  ],
+  "one of your own addresses"
+ ],
+ [
+  "[domain-name:value = 'acme.co.uk']",
+  [
+   "shop.acme.co.uk",
+   "198.41.0.0/24",
+   "2a00::/16",
+   " "
+  ],
+  "one of your own addresses"
+ ],
+ [
+  "[domain-name:value = 'notacme.co.uk']",
+  [
+   "shop.acme.co.uk",
+   "198.41.0.0/24",
+   "2a00::/16",
+   " "
+  ],
+  null
+ ],
+ [
+  "[ipv4-addr:value = '198.41.0.4']",
+  [
+   "shop.acme.co.uk",
+   "198.41.0.0/24",
+   "2a00::/16",
+   " "
+  ],
+  "one of your own addresses"
+ ],
+ [
+  "[ipv4-addr:value = '198.41.1.4']",
+  [
+   "shop.acme.co.uk",
+   "198.41.0.0/24",
+   "2a00::/16",
+   " "
+  ],
+  null
+ ],
+ [
+  "[ipv6-addr:value = '2a00:1::1']",
+  [
+   "shop.acme.co.uk",
+   "198.41.0.0/24",
+   "2a00::/16",
+   " "
+  ],
+  "one of your own addresses"
+ ],
+ [
+  "[url:value = 'https://user:pw@SHOP.acme.co.uk:8443/x?y']",
+  [
+   "shop.acme.co.uk",
+   "198.41.0.0/24",
+   "2a00::/16",
+   " "
+  ],
+  "one of your own addresses"
+ ],
+ [
+  "[url:value = 'http://[::1]:8080/x']",
+  [],
+  "this computer (RFC 4291)"
+ ],
+ [
+  "[url:value = 'http://1.1.1.1']",
+  [],
+  "Cloudflare's public DNS"
+ ],
+ [
+  "[url:value = 'https://evil.net/?u=http://1.1.1.1/']",
+  [],
+  null
+ ],
+ [
+  "[file:hashes.'SHA-256' = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa']",
+  [
+   "shop.acme.co.uk",
+   "198.41.0.0/24",
+   "2a00::/16",
+   " "
+  ],
+  null
+ ],
+ [
+  "8.8.8.8",
+  [],
+  null
+ ],
+ [
+  "[url:value = 'http://evil.net/' AND ipv4-addr:value = '9.9.9.9']",
+  [],
+  "Quad9's public DNS"
+ ],
+ [
+  "",
+  [],
+  null
+ ]
+]

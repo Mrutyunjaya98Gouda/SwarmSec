@@ -16,4 +16,5 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   ],
   registrarUrl: "",
   requireRegistrarCredential: false,
+  ownAddresses: [],
 };
