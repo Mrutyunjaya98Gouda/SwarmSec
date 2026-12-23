@@ -228,6 +228,18 @@ def test_dashboard_renderable():
         render_dashboard_once("http://localhost:8001")
 
 
+
+def test_dashboard_names_the_rule_that_lowered_a_weight():
+    """0.4.1 removed the "cluster density", but the dashboard still named it."""
+    item = {"pattern": "[ipv4-addr:value = '198.51.100.7']", "local_corroboration_score": 0.4,
+            "downweighted": True}
+    feed = {"ranked_indicators": [item], "total_indicators": 1, "total_messages": 2}
+    console = Console(width=200, record=True, file=StringIO())
+    console.print(generate_dashboard_renderable("http://localhost", feed))
+    shown = console.export_text()
+    assert "repeated, mutual or same-group endorsements" in shown
+    assert "density" not in shown
+
 def test_topology_analytics_endpoint(client):
     from swarmsec.node.models import StixOpinion
 
