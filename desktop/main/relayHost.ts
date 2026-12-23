@@ -366,7 +366,7 @@ export class InternetRelayHost {
 
   /** Removes members that may no longer take part, such as revoked ones, and changes the key. */
   public removeMembers(mayStay: (peer: SessionPeer) => boolean): void {
-    for (const [peerId, { peer }] of [...this.admitted]) {
+    for (const [peerId, { peer }] of this.admitted) {
       if (mayStay(peer)) continue;
       this.members.delete(peerId);
       this.evict(peerId, "Your credential is no longer valid.");

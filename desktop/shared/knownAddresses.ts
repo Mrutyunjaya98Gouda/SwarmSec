@@ -44,7 +44,8 @@ function parseIPv6(text: string): bigint | null {
 
 /** A network, or a domain name if it is none. */
 function parse(text: string): Network | string {
-  const name = trimSpace(text).toLowerCase().replace(/\.+$/, "");
+  let name = trimSpace(text).toLowerCase();
+  while (name.endsWith(".")) name = name.slice(0, -1);
   const [address, length, ...rest] = name.split("/");
   const bits = address.includes(":") ? 128 : 32;
   const value = bits === 128 ? parseIPv6(address) : parseIPv4(address);

@@ -21,6 +21,22 @@ const ROOM_TO_MAKE = 1_000;
 const NEXT_TRY_MS = 60_000;
 const lastFailure = new WeakMap<SwarmSecDatabase, { at: number; own: number }>();
 
+/** At most `count` IDs, always the oldest of who has the most, until nobody has more than `keep`. */
+function oldestOfTheLoudest(senders: string[][], keep: number, count: number): string[] {
+  const taken = senders.map(() => 0);
+  const result: string[] = [];
+  while (result.length < count) {
+    let loudest = -1;
+    let most = keep;
+    senders.forEach((ids, i) => {
+      if (ids.length - taken[i] > most) [loudest, most] = [i, ids.length - taken[i]];
+    });
+    if (loudest < 0) break;
+    result.push(senders[loudest][taken[loudest]++]);
+  }
+  return result;
+}
+
 /**
  * Makes room in a full store: first what does not count anyway, then the oldest messages of the
  * senders that have the most, as long as those have more than the new sender. So a few loud members
@@ -45,13 +61,7 @@ function makeRoom(sender: string, context: Context): boolean {
     if (ids) ids.push(id);
     else bySender.set(from, [id]);
   }
-  const queues = [...bySender.values()].map((ids) => ({ ids, next: 0 }));
-  const left = (queue: (typeof queues)[number]) => queue.ids.length - queue.next;
-  while (remove.length < ROOM_TO_MAKE && queues.length > 0) {
-    const loudest = queues.reduce((a, b) => (left(b) > left(a) ? b : a));
-    if (left(loudest) <= own + 1) break;
-    remove.push(loudest.ids[loudest.next++]);
-  }
+  remove.push(...oldestOfTheLoudest([...bySender.values()], own + 1, ROOM_TO_MAKE - remove.length));
   context.database.removeMessages(remove.slice(0, ROOM_TO_MAKE));
   if (remove.length > 0) logger.warn("The store was full", { removed: Math.min(remove.length, ROOM_TO_MAKE) });
   else lastFailure.set(context.database, { at: Date.now(), own });

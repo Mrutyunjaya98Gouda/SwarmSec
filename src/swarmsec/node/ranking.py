@@ -27,7 +27,7 @@ class Snapshot(NamedTuple):
     revoked: Collection[str]
 
     def not_revoked(self, message_ids: Iterable[str]) -> list[SwarmSecMessage]:
-        messages = [self.messages[i] for i in list(message_ids) if i in self.messages]
+        messages = [self.messages[i] for i in message_ids if i in self.messages]
         return [m for m in messages if m.envelope.credential_id not in self.revoked]
 
     def feedback_on(self, messages: list[SwarmSecMessage]) -> list[SwarmSecMessage]:
@@ -35,7 +35,7 @@ class Snapshot(NamedTuple):
             feedback
             for message in messages
             for target in (message.payload.id, message.envelope.message_id)
-            for feedback in list(self.feedbacks.get(target, ()))
+            for feedback in self.feedbacks.get(target, ())
         )
         return self.not_revoked(ids)
 

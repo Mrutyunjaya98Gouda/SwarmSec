@@ -264,7 +264,7 @@ export class LanSignalingServer {
 
   /** Ends the connections of members that may no longer take part, such as revoked ones. */
   public removeMembers(mayStay: (peer: SessionPeer) => boolean): void {
-    for (const [peerId, { ws, peer }] of [...this.clients]) {
+    for (const [peerId, { ws, peer }] of this.clients) {
       if (mayStay(peer)) continue;
       this.clients.delete(peerId);
       this.members.delete(peerId);

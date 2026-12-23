@@ -48,6 +48,14 @@ def _overlap(a: IPv4Network | IPv6Network | str, b: IPv4Network | IPv6Network | 
 _KNOWN_PARSED = [(_parse(address), name) for address, name in _KNOWN]
 
 
+def _target(quoted: str, is_url: bool) -> IPv4Network | IPv6Network | str:
+    value = re.sub(r"\\(.)", r"\1", quoted, flags=re.S)
+    if is_url or "://" in value:
+        host = re.sub(r":[0-9]*\Z", "", host_and_path(value)[0])
+        value = host[1:-1] if host.startswith("[") and host.endswith("]") else host
+    return _parse(value)
+
+
 def known_address(pattern: str, own: Iterable[str] = ()) -> str | None:
     """Say what a STIX pattern points at if that is a well-known or an own address.
 
@@ -61,16 +69,10 @@ def known_address(pattern: str, own: Iterable[str] = ()) -> str | None:
     about_addresses = is_text or bool(_ADDRESS.search(structure))
     values = [m[2] for m in LITERAL.finditer(pattern) if m[2] is not None and not m[1]]
     for quoted in [pattern] if is_text else values:
-        value = re.sub(r"\\(.)", r"\1", quoted, flags=re.S)
-        if "url:value" in structure or "://" in value:
-            host = re.sub(r":[0-9]*\Z", "", host_and_path(value)[0])
-            value = host[1:-1] if host.startswith("[") and host.endswith("]") else host
-        target = _parse(value)
-        if not target or (isinstance(target, str) and not about_addresses):
-            continue
-        for address, name in known:
-            if _overlap(target, address):
-                return name
-    if _NEGATION.search(structure) or (about_addresses and _WILDCARD.search(structure)):
-        return None if is_text else MORE
-    return None
+        target = _target(quoted, "url:value" in structure)
+        if target and (about_addresses or not isinstance(target, str)):
+            for address, name in known:
+                if _overlap(target, address):
+                    return name
+    is_open = _NEGATION.search(structure) or (about_addresses and _WILDCARD.search(structure))
+    return MORE if is_open and not is_text else None

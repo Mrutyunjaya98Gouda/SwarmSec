@@ -49,7 +49,7 @@ def _round(value: float) -> float:
 
 # A text in quotes, or a comment. After a dot it belongs to a path, such as file:hashes.'SHA-256'.
 # One without an end reaches to the end of the pattern, so that nothing is searched twice.
-LITERAL = re.compile(r"(\.?)'((?:[^'\\]|\\.)*)(?:'|\\?\Z)|/\*.*?(?:\*/|\Z)", re.S)
+LITERAL = re.compile(r"(?:(\.?)'((?:[^'\\]|\\.)*)(?:'|\\?\Z))|(?:/\*(?:[^*]|\*(?!/))*(?:\*/)?)", re.S)
 
 # With this, two members never reach "high corroboration" and three never cause an alert, whatever
 # pattern they choose.
