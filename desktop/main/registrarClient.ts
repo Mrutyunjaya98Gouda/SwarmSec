@@ -105,7 +105,10 @@ export class RegistrarClient {
   }
 
   private async syncNow(url: string, expectedFingerprints?: string[]): Promise<boolean> {
-    const pins = expectedFingerprints?.map((f) => f.toLowerCase()).sort().join();
+    const pins = expectedFingerprints
+      ?.map((f) => f.toLowerCase())
+      .sort((a, b) => (a < b ? -1 : 1))
+      .join();
     const known = this.view(url);
     if (known && pins && !known.keyHistory.includes(pins)) {
       throw new LogError("The registrar's keys do not have the expected fingerprints.");
