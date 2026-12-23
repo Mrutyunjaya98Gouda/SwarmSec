@@ -75,9 +75,17 @@ export interface CorroborationSummary {
 // split words and order messages alike, or two members see different scores for the same reports.
 const ADDRESS = /^(?:[a-z][a-z0-9+.-]*:\/\/)?(?:[^/?#]*@)?([^/?#]*)(\/[^?#]*)?/;
 
+/** Python and JavaScript disagree about what else is a space. */
+export function trimSpace(text: string): string {
+  let [start, end] = [0, text.length];
+  while (start < end && " \t\r\n".includes(text[start])) start += 1;
+  while (end > start && " \t\r\n".includes(text[end - 1])) end -= 1;
+  return text.slice(start, end);
+}
+
 /** The host with a port that is not the usual one, and the path. */
 export function hostAndPath(url: string): [string, string] {
-  const [, host, path = ""] = ADDRESS.exec(url.trim().toLowerCase())!;
+  const [, host, path = ""] = ADDRESS.exec(trimSpace(url).toLowerCase())!;
   return [host.replace(/:(80|443)?$/, ""), path];
 }
 
@@ -97,67 +105,54 @@ function bySendingTime(a: { message: SignedThreatMessage }, b: { message: Signed
 }
 
 /**
+ * A text in quotes, or a comment. After a dot it belongs to a path, such as file:hashes.'SHA-256'.
+ * One without an end reaches to the end of the pattern, so that nothing is searched twice.
+ */
+export const LITERAL = /(\.?)'((?:[^'\\]|\\.)*)(?:'|\\?$)|\/\*.*?(?:\*\/|$)/gs;
+
+/**
+ * With this, two members never reach "high corroboration" and three never cause an alert, whatever
+ * pattern they choose.
+ */
+const MAX_ENTROPY_WEIGHT = 1.4;
+
+/** The pattern in lower case, without the values that its author could fill with anything. */
+export function withoutValues(pattern: string): string {
+  return pattern.replace(LITERAL, (all, dot?: string) => (dot ? all : "''")).toLowerCase();
+}
+
+const BASE_WEIGHTS: [number, string[]][] = [
+  [1.0, ["file:hashes", "sha-256", "md5"]],
+  [1.2, ["windows-registry-key", "mutex:name"]],
+  [0.8, ["url:value"]],
+  [0.7, ["domain-name:value"]],
+  [0.5, ["ipv4-addr:value", "ipv6-addr:value"]],
+];
+
+/**
  * Matches Python `get_pattern_entropy_weight(pattern)` in `src/swarmsec/node/scoring.py`.
+ *
+ * Only the structure counts, not the words in values. If a pattern has alternatives (OR), the
+ * weakest one decides, because it is enough for a match.
  */
 export function getPatternEntropyWeight(pattern: string): number {
-  const patternLower = pattern.toLowerCase();
-  const trimmed = pattern.trim();
-  let baseWeight = 0.5;
+  const structure = withoutValues(pattern);
+  const has = (...names: string[]) => names.some((name) => structure.includes(name));
 
-  // 1. Base Entity Entropy
-  if (
-    patternLower.includes("file:hashes") ||
-    patternLower.includes("sha-256") ||
-    patternLower.includes("md5")
-  ) {
-    baseWeight = 1.0;
-  } else if (trimmed.length === 64 && /^[0-9a-f]+$/i.test(trimmed)) {
-    baseWeight = 1.0;
-  } else if (
-    patternLower.includes("windows-registry-key") ||
-    patternLower.includes("mutex:name")
-  ) {
-    baseWeight = 1.2;
-  } else if (patternLower.includes("url:value")) {
-    baseWeight = 0.8;
-  } else if (patternLower.includes("domain-name:value")) {
-    baseWeight = 0.7;
-  } else if (
-    patternLower.includes("ipv4-addr:value") ||
-    patternLower.includes("ipv6-addr:value")
-  ) {
-    baseWeight = 0.5;
-  }
+  const bases = BASE_WEIGHTS.filter(([, names]) => has(...names)).map(([weight]) => weight);
+  if (bases.length === 0) bases.push(/^[0-9a-f]{64}$/.test(trimSpace(structure)) ? 1.0 : 0.5);
+  if (/\bor\b/.test(structure)) return Math.min(...bases);
 
-  // 2. Specificity Multipliers
   let multiplier = 1.0;
-
-  if (patternLower.includes(" and ")) {
-    multiplier *= 1.2;
+  if (/\band\b/.test(structure)) multiplier *= 1.2;
+  if (has("url:value")) {
+    const urls = [...pattern.toLowerCase().matchAll(/url:value\s*=\s*'([^']+)'/g)];
+    if (urls.some(([, url]) => hostAndPath(url)[1].length > 1)) multiplier *= 1.5;
   }
+  if (has("network-traffic:dst_port", "network-traffic:src_port")) multiplier *= 1.2;
+  if (has("x509-certificate:hashes", "jarm")) multiplier *= 1.5;
 
-  if (patternLower.includes("url:value")) {
-    const urls = [...patternLower.matchAll(/url:value\s*=\s*'([^']+)'/g)];
-    if (urls.some(([, url]) => hostAndPath(url)[1].length > 1)) {
-      multiplier *= 1.5;
-    }
-  }
-
-  if (
-    patternLower.includes("network-traffic:dst_port") ||
-    patternLower.includes("network-traffic:src_port")
-  ) {
-    multiplier *= 1.2;
-  }
-
-  if (
-    patternLower.includes("x509-certificate:hashes") ||
-    patternLower.includes("jarm")
-  ) {
-    multiplier *= 1.5;
-  }
-
-  return roundScore(baseWeight * multiplier);
+  return Math.min(MAX_ENTROPY_WEIGHT, roundScore(bases[0] * multiplier));
 }
 
 export interface EndorsementGraph {
@@ -397,9 +392,6 @@ function summarize(
     payload: StixIndicator | StixSighting;
   }[] = [...activeIndicators, ...activeSightings].sort(bySendingTime);
 
-  const seenCredentials = new Set<string>();
-  const seenFeeds = new Set<string>();
-  const seenDescriptions: Set<string>[] = [];
   const flags = new Set<string>();
   const explanation: string[] = [];
 
@@ -409,75 +401,65 @@ function summarize(
     observationCreators.set(obs.message.envelope.message_id, obs.message.envelope.credential_id);
   }
 
-  let independentSources = 0;
-  let score = 0;
-
-  for (const obs of sortedObservations) {
-    const credId = obs.message.envelope.credential_id;
+  // One report for each member, the earliest one.
+  const seenCredentials = new Set<string>();
+  const reports: { type: string; credId: string; hosts: Set<string>; text: Set<string> }[] = [];
+  for (const { message, payload } of sortedObservations) {
+    const credId = message.envelope.credential_id;
     if (seenCredentials.has(credId)) {
-      explanation.push(`Deduplicated repeat ${obs.payload.type} from ${credId}.`);
+      explanation.push(`Deduplicated repeat ${payload.type} from ${credId}.`);
       continue;
     }
     seenCredentials.add(credId);
+    const urls = (payload.external_references ?? []).flatMap(({ url }) => (url ? [url] : []));
+    reports.push({
+      type: payload.type,
+      credId,
+      hosts: new Set(urls.map((url) => hostAndPath(url)[0] || trimSpace(url).toLowerCase())),
+      text: words(payload.description || ("name" in payload ? (payload.name ?? "") : "")),
+    });
+  }
 
-    let isIndependent = true;
-    let hasReferences = false;
+  // Reports that name the fewest sources are counted first. Otherwise one member could name the
+  // sources of all others and an early date, and turn their reports into copies of its own.
+  reports.sort((a, b) => a.hosts.size - b.hosts.size);
+  if (reports.length > 1 && reports[0].hosts.size === 0) flags.add("missing_external_references");
 
-    for (const ref of obs.payload.external_references ?? []) {
-      if (ref.url) {
-        hasReferences = true;
-        const domain = hostAndPath(ref.url)[0] || ref.url.trim().toLowerCase();
-        if (seenFeeds.has(domain)) {
-          isIndependent = false;
-          flags.add("feed_overlap");
-          explanation.push(
-            `${obs.payload.type} from ${credId} shares external reference host "${domain}" (flagged feed_overlap, +0.00).`
-          );
-        } else {
-          seenFeeds.add(domain);
-        }
-      }
+  let independentSources = 0;
+  let score = 0;
+  const countedHosts = new Set<string>();
+  const countedTexts: Set<string>[] = [];
+
+  for (const { type, credId, hosts, text } of reports) {
+    const sharedHost = [...hosts].find((host) => countedHosts.has(host));
+    if (sharedHost !== undefined) {
+      flags.add("feed_overlap");
+      explanation.push(
+        `${type} from ${credId} shares external reference host "${sharedHost}" (flagged feed_overlap, +0.00).`
+      );
     }
-
-    const desc =
-      obs.payload.description || ("name" in obs.payload ? obs.payload.name ?? "" : "");
-    if (desc) {
-      const tokens = words(desc);
-      if (tokens.size > 0) {
-        for (const seenDesc of seenDescriptions) {
-          let intersection = 0;
-          for (const t of tokens) {
-            if (seenDesc.has(t)) intersection += 1;
-          }
-          const union = tokens.size + seenDesc.size - intersection;
-          if (intersection / union > 0.8) {
-            isIndependent = false;
-            flags.add("semantic_overlap");
-            explanation.push(
-              `${obs.payload.type} from ${credId} exhibits >80% text similarity to prior report (flagged semantic_overlap, +0.00).`
-            );
-          }
-        }
-        seenDescriptions.push(tokens);
-      }
+    const sameText = text.size > 0 && countedTexts.some((other) => {
+      const shared = [...text].filter((word) => other.has(word)).length;
+      return shared / (text.size + other.size - shared) > 0.8;
+    });
+    if (sameText) {
+      flags.add("semantic_overlap");
+      explanation.push(
+        `${type} from ${credId} exhibits >80% text similarity to a counted report (flagged semantic_overlap, +0.00).`
+      );
     }
+    if (sharedHost !== undefined || sameText) continue;
 
-    if (independentSources > 0 && !hasReferences) {
-      flags.add("missing_external_references");
-    }
-
-    if (isIndependent) {
-      independentSources += 1;
-      if (independentSources === 1) {
-        explanation.push(
-          `Initial verified ${obs.payload.type} by ${credId} (entropy weight ${entropyWeight.toFixed(2)}; base score 0.00).`
-        );
-      } else {
-        score += entropyWeight;
-        explanation.push(
-          `Independent corroborating ${obs.payload.type} from ${credId} added +${entropyWeight.toFixed(2)}.`
-        );
-      }
+    hosts.forEach((host) => countedHosts.add(host));
+    if (text.size > 0) countedTexts.push(text);
+    independentSources += 1;
+    if (independentSources === 1) {
+      explanation.push(
+        `First counted ${type} by ${credId} (entropy weight ${entropyWeight.toFixed(2)}; base score 0.00).`
+      );
+    } else {
+      score += entropyWeight;
+      explanation.push(`Independent corroborating ${type} from ${credId} added +${entropyWeight.toFixed(2)}.`);
     }
   }
 

@@ -10,15 +10,16 @@ Terminology per AGENTS.md:
 """
 
 import math
+from collections.abc import Collection
 
 from swarmsec.node.models import SwarmSecMessage
 
 
 def build_endorsement_graph(
-    all_messages: dict[str, SwarmSecMessage]
+    all_messages: dict[str, SwarmSecMessage], revoked: Collection[str] = ()
 ) -> tuple[dict[str, dict[str, int]], dict[str, int]]:
     """
-    Builds a directed graph of who endorsed whom.
+    Builds a directed graph of who endorsed whom, without the members in ``revoked``.
 
     Returns:
       graph: giver_cred -> (target_cred -> count)
@@ -27,15 +28,17 @@ def build_endorsement_graph(
     graph: dict[str, dict[str, int]] = {}
     totals: dict[str, int] = {}
 
+    messages = [m for m in all_messages.values() if m.envelope.credential_id not in revoked]
+
     # First, map indicator IDs to their creator's credential ID
     indicator_creators: dict[str, str] = {}
-    for msg in all_messages.values():
+    for msg in messages:
         if msg.payload.type == "indicator":
             indicator_creators[msg.payload.id] = msg.envelope.credential_id
             indicator_creators[msg.envelope.message_id] = msg.envelope.credential_id
 
     # Then, tally the feedback (Opinions)
-    for msg in all_messages.values():
+    for msg in messages:
         if msg.payload.type == "opinion":
             giver = msg.envelope.credential_id
 

@@ -20,12 +20,13 @@ HIGH_PRIORITY_THRESHOLD = 3.0
 
 # The desktop app has the same three functions in shared/trust.ts. Both sides must split addresses,
 # split words and round alike, or two members see different scores for the same reports.
+SPACE = " \t\r\n"  # Python and JavaScript disagree about what else is one
 _SCHEME = re.compile(r"[a-z][a-z0-9+.-]*", re.ASCII)
 
 
 def host_and_path(url: str) -> tuple[str, str]:
     """Return the host with a port that is not the usual one, and the path."""
-    address = url.strip().lower()
+    address = url.strip(SPACE).lower()
     scheme, separator, rest = address.partition("://")
     if separator and _SCHEME.fullmatch(scheme):
         address = rest
@@ -46,52 +47,63 @@ def _round(value: float) -> float:
     return math.floor(value * 100 + 0.5) / 100
 
 
+# A text in quotes, or a comment. After a dot it belongs to a path, such as file:hashes.'SHA-256'.
+# One without an end reaches to the end of the pattern, so that nothing is searched twice.
+LITERAL = re.compile(r"(\.?)'((?:[^'\\]|\\.)*)(?:'|\\?\Z)|/\*.*?(?:\*/|\Z)", re.S)
+
+# With this, two members never reach "high corroboration" and three never cause an alert, whatever
+# pattern they choose.
+MAX_ENTROPY_WEIGHT = 1.4
+
+
+def without_values(pattern: str) -> str:
+    """The pattern in lower case, without the values that its author could fill with anything."""
+    return LITERAL.sub(lambda m: m[0] if m[1] else "''", pattern).lower()
+
+
 def get_pattern_entropy_weight(pattern: str) -> float:
     """
-    Determine the entropy and specificity weight of a STIX pattern.
-    High entropy (e.g., hashes, registry keys, mutexes) = 1.0 to 1.5
-    Medium entropy (e.g., URLs, domains) = 0.8 to 1.2
-    Low entropy (e.g., IP addresses) = 0.5 to 0.6
+    Determine the entropy and specificity weight of a STIX pattern, from 0.5 to MAX_ENTROPY_WEIGHT.
+
+    Only the structure counts, not the words in values. If a pattern has alternatives (OR), the
+    weakest one decides, because it is enough for a match.
     """
-    pattern_lower = pattern.lower()
-    base_weight = 0.5
-    
-    # 1. Base Entity Entropy
-    if "file:hashes" in pattern_lower or "sha-256" in pattern_lower or "md5" in pattern_lower:
-        base_weight = 1.0
-    elif len(pattern.strip()) == 64 and all(c in "0123456789abcdefABCDEF" for c in pattern.strip()):
-        base_weight = 1.0  # Raw SHA-256 hash string
-    elif "windows-registry-key" in pattern_lower or "mutex:name" in pattern_lower:
-        base_weight = 1.2
-    elif "url:value" in pattern_lower:
-        base_weight = 0.8
-    elif "domain-name:value" in pattern_lower:
-        base_weight = 0.7
-    elif "ipv4-addr:value" in pattern_lower or "ipv6-addr:value" in pattern_lower:
-        base_weight = 0.5
-        
-    # 2. Specificity Multipliers
+    structure = without_values(pattern)
+    raw_hash = re.fullmatch(r"[0-9a-f]{64}", structure.strip(SPACE))
+    bases = [
+        weight
+        for weight, names in (
+            (1.0, ("file:hashes", "sha-256", "md5")),
+            (1.2, ("windows-registry-key", "mutex:name")),
+            (0.8, ("url:value",)),
+            (0.7, ("domain-name:value",)),
+            (0.5, ("ipv4-addr:value", "ipv6-addr:value")),
+        )
+        if any(name in structure for name in names)
+    ] or [1.0 if raw_hash else 0.5]
+    if re.search(r"\bor\b", structure, re.ASCII):
+        return min(bases)
+
     multiplier = 1.0
-    
+
     # Composite Indicators (AND combinations)
-    if " and " in pattern_lower:
+    if re.search(r"\band\b", structure, re.ASCII):
         multiplier *= 1.2
-        
+
     # Deep URI paths
-    if "url:value" in pattern_lower:
-        urls = re.findall(r"url:value\s*=\s*'([^']+)'", pattern_lower)
-        if any(len(host_and_path(u)[1]) > 1 for u in urls):
-            multiplier *= 1.5
-                
-    # Port constraints
-    if "network-traffic:dst_port" in pattern_lower or "network-traffic:src_port" in pattern_lower:
-        multiplier *= 1.2
-        
-    # TLS fingerprint / JARM
-    if "x509-certificate:hashes" in pattern_lower or "jarm" in pattern_lower:
+    urls = re.findall(r"url:value\s*=\s*'([^']+)'", pattern.lower())
+    if "url:value" in structure and any(len(host_and_path(u)[1]) > 1 for u in urls):
         multiplier *= 1.5
 
-    return _round(base_weight * multiplier)
+    # Port constraints
+    if "network-traffic:dst_port" in structure or "network-traffic:src_port" in structure:
+        multiplier *= 1.2
+
+    # TLS fingerprint / JARM
+    if "x509-certificate:hashes" in structure or "jarm" in structure:
+        multiplier *= 1.5
+
+    return min(MAX_ENTROPY_WEIGHT, _round(bases[0] * multiplier))
 
 
 def _sent_at(message: SwarmSecMessage) -> tuple[datetime, str]:
@@ -113,6 +125,11 @@ def _no_later_than_seen(message: SwarmSecMessage, first_seen: dict[str, str] | N
     return min(claimed, parse_iso8601(seen)) if seen else claimed
 
 
+def _source_hosts(message: SwarmSecMessage) -> set[str]:
+    urls = [ref.url for ref in message.payload.external_references if ref.url]
+    return {host_and_path(url)[0] or url.strip(SPACE).lower() for url in urls}
+
+
 def compute_corroboration_score(
     messages: list[SwarmSecMessage], 
     feedbacks: list[SwarmSecMessage] = None,
@@ -127,14 +144,20 @@ def compute_corroboration_score(
     Implements the fixed-parameter formula:
     1. Base score for a single source = 0.
     2. Additional sources (independent) add weight based on pattern entropy.
-    3. Overlapping external_references flag as not independent (weight = 0).
+    3. A report that shares a source or its text with a counted one is not independent (weight = 0).
+       Reports that name the fewest sources are counted first. Otherwise one member could name the
+       sources of all others and an early date, and turn their reports into copies of its own.
+    4. Revoked senders are left out before anything else.
 
     ``first_seen`` maps message IDs to when this node received them. Senders
     choose their own timestamps, so vesting must not rely on those alone.
 
-    ``endorsements`` is the result of ``build_endorsement_graph(all_messages)``. Pass it when scoring
+    ``endorsements`` is the result of ``build_endorsement_graph(all_messages, revoked)``. Pass it when scoring
     many indicators, because building it reads every message.
     """
+    revoked = revoked_credentials or set()
+    messages = [m for m in messages if m.envelope.credential_id not in revoked]
+    feedbacks = [f for f in feedbacks or [] if f.envelope.credential_id not in revoked]
     if not messages:
         return {
             "status": "UNKNOWN",
@@ -146,72 +169,48 @@ def compute_corroboration_score(
     pattern = messages[0].payload.pattern
     entropy_weight = get_pattern_entropy_weight(pattern)
     
-    seen_credentials = set()
-    seen_feeds = set()
-    seen_descriptions = []
     flags = set()
-    
-    independent_sources_count = 0
-    score = 0.0
-    
-    # Sort messages by timestamp to process the "first" reporter first
     sorted_messages = sorted(messages, key=_sent_at)
-    
+
+    # One report for each member, the earliest one.
+    first_reports: dict[str, SwarmSecMessage] = {}
     for msg in sorted_messages:
-        cred_id = msg.envelope.credential_id
-        
-        if revoked_credentials and cred_id in revoked_credentials:
-            continue
-            
-        # Deduplicate multiple messages from the same credential (they shouldn't exist due to 
-        # rate limits or they just don't add corroboration value)
-        if cred_id in seen_credentials:
-            continue
-            
-        seen_credentials.add(cred_id)
-        
-        # Independence check: do they share the same external_reference URL/domain?
-        is_independent = True
-        has_references = False
-        
-        for ref in getattr(msg.payload, "external_references", []):
-            if ref.url:
-                has_references = True
-                domain = host_and_path(ref.url)[0] or ref.url.strip().lower()
-                if domain in seen_feeds:
-                    is_independent = False
-                    flags.add("feed_overlap")
-                else:
-                    seen_feeds.add(domain)
-                    
-        desc = getattr(msg.payload, "description", "") or getattr(msg.payload, "name", "")
-        if desc:
-            desc_tokens = _words(desc)
-            if desc_tokens:
-                for seen_desc in seen_descriptions:
-                    intersection = len(desc_tokens & seen_desc)
-                    union = len(desc_tokens | seen_desc)
-                    if union > 0 and (intersection / union) > 0.8:
-                        is_independent = False
-                        flags.add("semantic_overlap")
-                seen_descriptions.append(desc_tokens)
-                
-        if independent_sources_count > 0 and not has_references:
-            flags.add("missing_external_references")
-            
-        if is_independent:
+        first_reports.setdefault(msg.envelope.credential_id, msg)
+    seen_credentials = set(first_reports)
+
+    reports = [
+        (_source_hosts(msg), _words(getattr(msg.payload, "description", "") or msg.payload.name or ""))
+        for msg in first_reports.values()
+    ]
+    reports.sort(key=lambda report: len(report[0]))  # stable, so the earlier one of two comes first
+    if len(reports) > 1 and not reports[0][0]:
+        flags.add("missing_external_references")
+
+    independent_sources_count = 0
+    counted_hosts: set[str] = set()
+    counted_texts: list[set[str]] = []
+    for hosts, text in reports:
+        same_source = bool(hosts & counted_hosts)
+        same_text = any(len(text & other) / len(text | other) > 0.8 for other in counted_texts if text)
+        if same_source:
+            flags.add("feed_overlap")
+        if same_text:
+            flags.add("semantic_overlap")
+        if not same_source and not same_text:
             independent_sources_count += 1
-            # Base score is 0 for the first source
-            if independent_sources_count > 1:
-                score += entropy_weight
-                
+            counted_hosts |= hosts
+            if text:
+                counted_texts.append(text)
+    # The first source counts 0.
+    score = sum(entropy_weight for _ in range(independent_sources_count - 1))
+
     # Process feedback (Opinions)
     if feedbacks and all_messages:
         from swarmsec.node.feedback_graph import (
             build_endorsement_graph,
             get_feedback_weight,
         )
-        graph, totals = endorsements or build_endorsement_graph(all_messages)
+        graph, totals = endorsements or build_endorsement_graph(all_messages, revoked)
         
         # Map indicator IDs and message IDs to their creators' credential IDs
         indicator_creators = {}
@@ -228,9 +227,6 @@ def compute_corroboration_score(
         for fb in sorted_feedbacks:
             giver_id = fb.envelope.credential_id
             
-            if revoked_credentials and giver_id in revoked_credentials:
-                continue
-                
             sentiment = 1.0
             if fb.payload.opinion in ("disagree", "strongly-disagree"):
                 sentiment = -1.0

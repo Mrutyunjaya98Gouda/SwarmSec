@@ -44,7 +44,7 @@ class MessageVerifier:
         self.registrar = registrar
         self.rate_limiter = RateLimiter()
 
-    async def _credential(self, credential_id: str) -> Credential | None:
+    async def credential(self, credential_id: str) -> Credential | None:
         view = self.registrar.view
         if view is None or credential_id not in view.credentials:
             await asyncio.to_thread(self.registrar.sync_for_unknown)
@@ -81,7 +81,7 @@ class MessageVerifier:
             return False, "ID does not belong to this content"
 
         # 2. The log's reader has checked the registrar's signatures on every credential in it.
-        cred = await self._credential(message.envelope.credential_id)
+        cred = await self.credential(message.envelope.credential_id)
         if cred is None:
             if self.registrar.view is None:
                 return False, "The registrar's log could not be read yet"

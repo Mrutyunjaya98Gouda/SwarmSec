@@ -8,24 +8,26 @@ import asyncio
 import base64
 import logging
 import os
-from collections.abc import Iterable
+from collections.abc import Awaitable, Callable, Iterable
 from contextlib import asynccontextmanager
-from uuid import uuid4
 
 import httpx
-from fastapi import Depends, FastAPI, HTTPException, Response, WebSocket, WebSocketDisconnect
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from fastapi import Depends, FastAPI, HTTPException, Request, Response, WebSocket, WebSocketDisconnect
 from fastapi.exceptions import RequestValidationError
 from pydantic import BaseModel, Field
 
 from swarmsec.crypto.keys import load_private_key, serialize_public_key
 from swarmsec.node.access import (
+    is_signed_by,
     load_or_create_token,
     require_operator,
     require_operator_ws,
+    sign_request,
     token_path,
 )
 from swarmsec.node.feedback_graph import build_endorsement_graph, get_feedback_weight
-from swarmsec.node.history import MAX_FETCH, HistorySync
+from swarmsec.node.history import MAX_FETCH, HistorySync, PeerError
 from swarmsec.node.known_addresses import known_address
 from swarmsec.node.models import (
     MESSAGE_VERSION,
@@ -35,7 +37,12 @@ from swarmsec.node.models import (
     SwarmSecMessage,
     TLPMarking,
 )
-from swarmsec.node.scoring import HIGH_PRIORITY_THRESHOLD, compute_corroboration_score
+from swarmsec.node.scoring import (
+    HIGH_PRIORITY_THRESHOLD,
+    MEDIUM_CORROBORATION_THRESHOLD,
+    compute_corroboration_score,
+)
+from swarmsec.node.stix_feed import bundle
 from swarmsec.node.store import NodeStore, StoredRegistrarLog
 from swarmsec.node.verify import MessageVerifier, pinned_fingerprints
 from swarmsec.registrar.credential import is_credential_expired, verify_status_update
@@ -50,6 +57,7 @@ logger = logging.getLogger(__name__)
 MAX_PEERS = 64
 MAX_WEBHOOKS = 16
 DEFAULT_POLL_SECONDS = 60
+FIRST_SYNC_SECONDS = 10
 MAX_REQUEST_BYTES = 64 * 1024
 # So that no member can fill the disk or the memory. Messages of this node are always stored.
 MAX_MESSAGES = 100_000
@@ -64,6 +72,7 @@ _FEEDBACKS: dict[str, list[str]] = {}  # indicator_id -> message_ids
 _REVOKED_CREDENTIALS: set[str] = set()
 _SEQ_NUMS: dict[str, int] = {}  # credential_id -> highest sequence number seen
 _SENDER_COUNTS: dict[str, int] = {}
+_OWN_CREDENTIALS: set[str] = set()
 _FEED: list[dict] | None = None  # the ranking, until something changes
 _WS_CONNECTIONS: set[WebSocket] = set()
 _WEBHOOKS: set[str] = set()
@@ -106,12 +115,52 @@ def _index(message: SwarmSecMessage, first_seen: str) -> set[str]:
     }
 
 
+def _unindex(mid: str) -> None:
+    global _FEED
+    _FEED = None
+    message = _MESSAGES.pop(mid)
+    _FIRST_SEEN.pop(mid, None)
+    cred = message.envelope.credential_id
+    _SENDER_COUNTS[cred] -= 1
+    if not _SENDER_COUNTS[cred]:
+        del _SENDER_COUNTS[cred]
+    if message.payload.type == "indicator":
+        index, keys = _INDICATORS, {message.payload.pattern}
+    else:
+        index, keys = _FEEDBACKS, set(message.payload.object_refs)
+    for key in keys:
+        index[key].remove(mid)
+        if not index[key]:
+            del index[key]
+
+
+def _whose_message_to_drop(credential_id: str) -> str | None:
+    """When the node is full: a revoked sender, or the one with the most messages, if that has more
+    than this sender would have. So a few loud members can't keep the others out."""
+    others = _SENDER_COUNTS.keys() - _OWN_CREDENTIALS
+    if not others:
+        return None
+    loudest = max(others, key=lambda c: (c in _REVOKED_CREDENTIALS, _SENDER_COUNTS[c]))
+    if loudest in _REVOKED_CREDENTIALS or _SENDER_COUNTS[loudest] > _SENDER_COUNTS.get(credential_id, 0) + 1:
+        return loudest
+    return None
+
+
 def _has_room_for(message: SwarmSecMessage) -> bool:
-    sender = _SENDER_COUNTS.get(message.envelope.credential_id, 0)
-    return len(_MESSAGES) < MAX_MESSAGES and sender < MAX_MESSAGES_PER_SENDER
+    cred = message.envelope.credential_id
+    if _SENDER_COUNTS.get(cred, 0) >= MAX_MESSAGES_PER_SENDER:
+        return False
+    return len(_MESSAGES) < MAX_MESSAGES or _whose_message_to_drop(cred) is not None
 
 
 def _accept(message: SwarmSecMessage) -> set[str]:
+    if len(_MESSAGES) >= MAX_MESSAGES and (
+        loudest := _whose_message_to_drop(message.envelope.credential_id)
+    ):
+        # Messages are in the order of their arrival, so this is the oldest one.
+        oldest = next(i for i, m in _MESSAGES.items() if m.envelope.credential_id == loudest)
+        _STORE.remove_message(oldest)
+        _unindex(oldest)
     # Saved before it is used, so a crash cannot lose a message that was scored.
     return _index(message, _STORE.add_message(message))
 
@@ -167,13 +216,25 @@ async def _offer_from_history(message: SwarmSecMessage) -> bool:
     return True
 
 
+def _sign_as_member(path: str, body: bytes) -> dict[str, str]:
+    key, credential = _own_identity()
+    return sign_request(key, credential.credential_id, path, body)
+
+
 async def _sync_history(history: HistorySync) -> None:
     """Get what this node missed: while it was off, or because of a lost or limited message."""
+    if not _PEERS:
+        return
+    try:
+        _own_identity()
+    except HTTPException as e:
+        logger.warning(f"Peers give their reports only to members. {e.detail}")
+        return
     async with httpx.AsyncClient(**tls_client_kwargs(), timeout=10.0) as client:
         for peer in list(_PEERS):
             try:
                 added = await history.fetch_from(client, peer)
-            except (httpx.HTTPError, ValueError, TypeError) as e:
+            except (httpx.HTTPError, PeerError) as e:
                 logger.warning(f"Could not get the history of {peer}: {e}")
                 continue
             if added:
@@ -192,14 +253,20 @@ def _poll_seconds() -> float:
     return seconds
 
 
-async def _poll(history: HistorySync, seconds: float) -> None:
+async def _repeat(work: Callable[[], Awaitable[None]], seconds: float) -> None:
     while True:
         await asyncio.sleep(seconds)
         try:
-            await _sync_registrar()
-            await _sync_history(history)
+            await work()
         except Exception:
             logger.exception("The regular update failed. It runs again.")
+
+
+async def _poll(history: HistorySync, seconds: float) -> None:
+    # Apart, so that no peer can delay the news about revoked members.
+    await asyncio.gather(
+        _repeat(_sync_registrar, seconds), _repeat(lambda: _sync_history(history), seconds)
+    )
 
 
 @asynccontextmanager
@@ -224,8 +291,12 @@ async def lifespan(app: FastAPI):
     if not os.environ.get("SWARMSEC_NODE_TOKEN"):
         logger.info(f"Operator token: {os.path.abspath(token_path())}")
 
-    for state in (_MESSAGES, _FIRST_SEEN, _INDICATORS, _FEEDBACKS, _SEQ_NUMS, _SENDER_COUNTS):
+    for state in (_MESSAGES, _FIRST_SEEN, _INDICATORS, _FEEDBACKS, _SEQ_NUMS, _SENDER_COUNTS, _OWN_CREDENTIALS):
         state.clear()
+    try:
+        _own_identity()
+    except HTTPException:
+        logger.info("No identity is set, so this node only receives.")
     for message, first_seen in _STORE.load_messages():
         _index(message, first_seen)
     _FEED = None
@@ -237,11 +308,14 @@ async def lifespan(app: FastAPI):
     announce_url = os.environ.get("ANNOUNCE_URL", "").strip()
     if announce_url:
         await _send_to_peers("/peers/register", {"peer_url": announce_url})
-    history = HistorySync(_MESSAGES, _offer_from_history)
-    await _sync_history(history)
+    history = HistorySync(_MESSAGES, _offer_from_history, _sign_as_member)
+    first_sync = asyncio.create_task(_sync_history(history))
+    # Usually this is done before anyone asks for the feed. A slow peer must not keep the node off.
+    await asyncio.wait({first_sync}, timeout=FIRST_SYNC_SECONDS)
 
     poll = asyncio.create_task(_poll(history, poll_seconds))
     yield
+    first_sync.cancel()
     poll.cancel()
 
 
@@ -273,18 +347,34 @@ def register_peer(req: PeerRegisterRequest):
     return {"status": "ok"}
 
 
+async def require_member(request: Request) -> None:
+    """Reports are for the community, so only its members can read them from a node."""
+    credential_id = request.headers.get("x-swarmsec-credential", "")
+    credential = await _VERIFIER.credential(credential_id) if credential_id else None
+    if (
+        credential is None
+        or credential_id in _REVOKED_CREDENTIALS
+        or is_credential_expired(credential)
+        or not is_signed_by(credential, request.headers, request.url.path, await request.body())
+    ):
+        raise HTTPException(status_code=401, detail="Only members can read the reports of this node.")
+
+
+member = [Depends(require_member)]
+
+
 class FetchRequest(BaseModel):
     ids: list[str] = Field(max_length=MAX_FETCH)
 
 
-@app.get("/messages/ids")
+@app.get("/messages/ids", dependencies=member)
 def get_message_ids() -> list[str]:
     """What this node can give to its peers."""
     # Peers refuse messages of version 1, which stay here only as this node's own history.
     return [i for i, m in list(_MESSAGES.items()) if m.envelope.schema_version == MESSAGE_VERSION]
 
 
-@app.post("/messages/fetch")
+@app.post("/messages/fetch", dependencies=member)
 def fetch_messages(req: FetchRequest):
     """Give a peer the messages that it misses."""
     return [_MESSAGES[i].model_dump(mode="json") for i in req.ids if i in _MESSAGES]
@@ -356,14 +446,14 @@ class PublishFeedbackRequest(BaseModel):
     )
 
 
-def _sign_as_this_node(payload: StixIndicator | StixOpinion) -> SwarmSecMessage:
-    """Sign with the node's own key. The key never travels in a request."""
+def _own_identity() -> tuple[Ed25519PrivateKey, Credential]:
+    """The node's key and credential. The key never travels in a request."""
     key_file = os.environ.get("SWARMSEC_NODE_KEY_FILE", "")
     credential_file = os.environ.get("SWARMSEC_NODE_CREDENTIAL_FILE", "")
     if not key_file or not credential_file:
         raise HTTPException(
             status_code=503,
-            detail="Set SWARMSEC_NODE_KEY_FILE and SWARMSEC_NODE_CREDENTIAL_FILE to publish.",
+            detail="Set SWARMSEC_NODE_KEY_FILE and SWARMSEC_NODE_CREDENTIAL_FILE.",
         )
     try:
         key = load_private_key(key_file)
@@ -372,11 +462,16 @@ def _sign_as_this_node(payload: StixIndicator | StixOpinion) -> SwarmSecMessage:
     except (OSError, ValueError) as e:
         logger.error(f"Cannot load the node identity: {e}")
         raise HTTPException(status_code=503, detail="The node identity cannot be loaded.") from e
-
-    # Peers would refuse these messages, so do not report them as published.
     public_key = base64.b64encode(serialize_public_key(key.public_key())).decode("ascii")
     if public_key != credential.pseudonym_public_key:
         raise HTTPException(status_code=503, detail="The node's key does not match its credential.")
+    _OWN_CREDENTIALS.add(credential.credential_id)
+    return key, credential
+
+
+def _sign_as_this_node(payload: StixIndicator | StixOpinion) -> SwarmSecMessage:
+    key, credential = _own_identity()
+    # Peers would refuse these messages, so do not report them as published.
     if credential.credential_id in _REVOKED_CREDENTIALS or is_credential_expired(credential):
         raise HTTPException(
             status_code=409, detail="The node's credential is revoked or expired. Register again."
@@ -439,6 +534,11 @@ def health(response: Response):
     return {"status": "failed" if failed else "ok", "problems": problems}
 
 
+def _not_revoked(message_ids: Iterable[str]) -> list[SwarmSecMessage]:
+    messages = [_MESSAGES[i] for i in message_ids if i in _MESSAGES]
+    return [m for m in messages if m.envelope.credential_id not in _REVOKED_CREDENTIALS]
+
+
 def _feedback_on(messages: list[SwarmSecMessage]) -> list[SwarmSecMessage]:
     ids = dict.fromkeys(
         feedback
@@ -446,7 +546,7 @@ def _feedback_on(messages: list[SwarmSecMessage]) -> list[SwarmSecMessage]:
         for target in (message.payload.id, message.envelope.message_id)
         for feedback in _FEEDBACKS.get(target, ())
     )
-    return [_MESSAGES[i] for i in ids if i in _MESSAGES]
+    return _not_revoked(ids)
 
 
 def _warning(pattern: str) -> str | None:
@@ -464,8 +564,8 @@ def query_indicator(pattern: str):
         raise HTTPException(status_code=404, detail="Indicator not found")
         
     message_ids = _INDICATORS[pattern]
-    messages = [_MESSAGES[mid] for mid in message_ids if mid in _MESSAGES]
-    
+    messages = _not_revoked(message_ids)
+
     feedback_messages = _feedback_on(messages)
     result = compute_corroboration_score(
         messages,
@@ -487,27 +587,23 @@ def query_indicator(pattern: str):
 
 
 @app.get("/feed", dependencies=operator)
-def get_feed(format: str = "json"):
+def get_feed(format: str = "json", min_score: float = MEDIUM_CORROBORATION_THRESHOLD):
     """Retrieve all indicators ranked by local corroboration score.
 
-    The STIX format is for other programs. It leaves out revoked senders and what `known_address`
-    warns about, because a program would not read the warning.
+    The STIX format is for other programs, which read neither a score nor a warning. So it leaves
+    out what scores less than `min_score` and what `known_address` warns about.
     """
-    if format.lower() == "stix":
-        return {
-            "type": "bundle",
-            "id": f"bundle--{uuid4()}",
-            "objects": [
-                msg.payload.model_dump()
-                for msg in _MESSAGES.values()
-                if msg.envelope.credential_id not in _REVOKED_CREDENTIALS
-                and not _warning(getattr(msg.payload, "pattern", ""))
-            ],
-        }
-
     global _FEED
     if _FEED is None:
         _FEED = _rank_indicators()
+    if format.lower() == "stix":
+        return bundle(
+            _MESSAGES[mid].payload
+            for item in _FEED
+            if item["local_corroboration_score"] >= min_score and not item["warning"]
+            for mid in item["sources"]
+        )
+
     return {
         "ranked_indicators": _FEED,
         "total_indicators": len(_FEED),
@@ -520,10 +616,10 @@ def get_feed(format: str = "json"):
 
 
 def _rank_indicators() -> list[dict]:
-    endorsements = build_endorsement_graph(_MESSAGES)
+    endorsements = build_endorsement_graph(_MESSAGES, _REVOKED_CREDENTIALS)
     items = []
     for pattern, message_ids in _INDICATORS.items():
-        messages = [_MESSAGES[mid] for mid in message_ids if mid in _MESSAGES]
+        messages = _not_revoked(message_ids)
         if not messages:
             continue
 
@@ -541,42 +637,6 @@ def _rank_indicators() -> list[dict]:
         first_msg = min(messages, key=lambda m: m.envelope.timestamp)
         latest_msg = max(messages, key=lambda m: m.envelope.timestamp)
 
-        # Build accurate incremental score progression timeline
-        all_events = []
-        for m in messages:
-            all_events.append({"time": m.envelope.timestamp, "type": "report", "peer": m.envelope.credential_id, "msg": m})
-        for fb in feedback_messages:
-            all_events.append({"time": fb.envelope.timestamp, "type": "feedback", "peer": fb.envelope.credential_id, "msg": fb})
-
-        all_events.sort(key=lambda x: x["time"])
-
-        timeline = []
-        seen_reports = []
-        seen_feedbacks = []
-        for ev in all_events:
-            if ev["type"] == "report":
-                seen_reports.append(ev["msg"])
-            else:
-                seen_feedbacks.append(ev["msg"])
-            step_score = (
-                compute_corroboration_score(
-                    seen_reports,
-                    feedbacks=seen_feedbacks if seen_feedbacks else None,
-                    all_messages=_MESSAGES if seen_feedbacks else None,
-                    revoked_credentials=_REVOKED_CREDENTIALS,
-                    first_seen=_FIRST_SEEN,
-                    endorsements=endorsements,
-                )["local_corroboration_score"]
-                if seen_reports
-                else 0.0
-            )
-            timeline.append({
-                "time": ev["time"],
-                "type": ev["type"],
-                "peer": ev["peer"],
-                "score": step_score,
-            })
-
         item = {
             "pattern": pattern,
             "warning": _warning(pattern),
@@ -589,10 +649,9 @@ def _rank_indicators() -> list[dict]:
             "feedback_count": len(feedback_messages),
             "first_seen": first_msg.envelope.timestamp,
             "last_seen": latest_msg.envelope.timestamp,
-            "sources": message_ids,
+            "sources": [m.envelope.message_id for m in messages],
             "indicator_ids": [m.payload.id for m in messages],
             "identities": list(set([m.envelope.credential_id for m in messages])),
-            "timeline": timeline,
         }
         items.append(item)
 
@@ -698,7 +757,7 @@ def get_peer_analytics():
     for msg in _MESSAGES.values():
         if msg.payload.type == "opinion":
             cred = msg.envelope.credential_id
-            if cred not in peers:
+            if cred not in peers and cred not in _REVOKED_CREDENTIALS:
                 peers[cred] = {"reports": 0, "high_trust_contributions": 0, "flagged_contributions": 0}
 
     return peers
@@ -707,7 +766,7 @@ def get_peer_analytics():
 @app.get("/analytics/topology", dependencies=operator)
 def get_topology_graph():
     """Return the P2P sighting & endorsement graph for interactive D3 visualization."""
-    graph, totals = build_endorsement_graph(_MESSAGES)
+    graph, totals = build_endorsement_graph(_MESSAGES, _REVOKED_CREDENTIALS)
     feed = get_feed(format="json").get("ranked_indicators", [])
     peer_stats = get_peer_analytics()
 

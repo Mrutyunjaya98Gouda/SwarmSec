@@ -123,7 +123,55 @@
     },
     {
       "pattern": "[url:value = 'https://a.example' OR url:value='https://b.example/x']",
+      "expected": 0.8
+    },
+    {
+      "pattern": "[ipv4-addr:value = '198.41.0.4' AND x:text = 'windows-registry-key network-traffic:dst_port jarm']",
+      "expected": 0.6
+    },
+    {
+      "pattern": "[ipv4-addr:value = '198.41.0.4' /* windows-registry-key jarm */]",
+      "expected": 0.5
+    },
+    {
+      "pattern": "[ipv4-addr:value = '1' /* md5",
+      "expected": 0.5
+    },
+    {
+      "pattern": "[ipv4-addr:value = '198.41.0.4' OR file:hashes.'SHA-256' = 'aa']",
+      "expected": 0.5
+    },
+    {
+      "pattern": "[domain-name:value = 'md5.net']",
+      "expected": 0.7
+    },
+    {
+      "pattern": "[windows-registry-key:key = 'a' AND network-traffic:dst_port = 1 AND x509-certificate:hashes.MD5 = 'a']",
+      "expected": 1.4
+    },
+    {
+      "pattern": "[file:name = 'it\\'s md5']",
+      "expected": 0.5
+    },
+    {
+      "pattern": "[file:name = 'md5",
+      "expected": 0.5
+    },
+    {
+      "pattern": "[file:hashes.'SHA-256' = 'aa'\tAND file:size = 1]",
       "expected": 1.2
+    },
+    {
+      "pattern": "[url:value = 'https://a.net/x' AND file:name = 'x']",
+      "expected": 1.4
+    },
+    {
+      "pattern": "[x:android = 'a']",
+      "expected": 0.5
+    },
+    {
+      "pattern": "[domain-name:value = '\u0130 md5']",
+      "expected": 0.7
     }
   ],
   "scoring_vectors": [
@@ -1653,7 +1701,9 @@
         "status": "CONFIRMED \u2014 medium corroboration",
         "local_corroboration_score": 1.2,
         "independent_sources": 2,
-        "flags": []
+        "flags": [
+          "missing_external_references"
+        ]
       }
     },
     {
@@ -2167,8 +2217,8 @@
         }
       ],
       "expected": {
-        "status": "CONFIRMED \u2014 medium corroboration",
-        "local_corroboration_score": 1.2,
+        "status": "UNCONFIRMED \u2014 insufficient corroboration score",
+        "local_corroboration_score": 0.8,
         "independent_sources": 2,
         "flags": [
           "missing_external_references"
@@ -2930,7 +2980,7 @@
       "expected": {
         "status": "UNCONFIRMED \u2014 single source, awaiting corroboration",
         "local_corroboration_score": 0.0,
-        "independent_sources": 0,
+        "independent_sources": 1,
         "flags": [
           "feed_overlap"
         ]
@@ -4575,7 +4625,8 @@
         "local_corroboration_score": 1.2,
         "independent_sources": 2,
         "flags": [
-          "feedback_downweighted"
+          "feedback_downweighted",
+          "missing_external_references"
         ]
       }
     },
@@ -5290,7 +5341,9 @@
         "status": "CONFIRMED \u2014 medium corroboration",
         "local_corroboration_score": 1.2,
         "independent_sources": 2,
-        "flags": []
+        "flags": [
+          "missing_external_references"
+        ]
       }
     },
     {
@@ -6088,9 +6141,9 @@
         }
       ],
       "expected": {
-        "status": "UNCONFIRMED \u2014 insufficient corroboration score",
-        "local_corroboration_score": 0.8,
-        "independent_sources": 2,
+        "status": "CONFIRMED \u2014 medium corroboration",
+        "local_corroboration_score": 1.6,
+        "independent_sources": 3,
         "flags": [
           "feed_overlap",
           "missing_external_references"

@@ -31,6 +31,15 @@ PATTERNS = [
     *(f"[url:value = '{address}']" for address in ADDRESSES),
     "[url:value = 'https://a.example' OR url:value='https://b.example/x']",
 ]
+# For the weight only. Each tries to weigh more than it should.
+DECORATED = [
+    "[ipv4-addr:value = '198.41.0.4' AND x:text = 'windows-registry-key network-traffic:dst_port jarm']",
+    "[ipv4-addr:value = '198.41.0.4' /* windows-registry-key jarm */]", "[ipv4-addr:value = '1' /* md5",
+    "[ipv4-addr:value = '198.41.0.4' OR file:hashes.'SHA-256' = 'aa']", "[domain-name:value = 'md5.net']",
+    "[windows-registry-key:key = 'a' AND network-traffic:dst_port = 1 AND x509-certificate:hashes.MD5 = 'a']",
+    "[file:name = 'it\\'s md5']", "[file:name = 'md5", "[file:hashes.'SHA-256' = 'aa'\tAND file:size = 1]",
+    "[url:value = 'https://a.net/x' AND file:name = 'x']", "[x:android = 'a']", "[domain-name:value = '\u0130 md5']",
+]
 WORDS = ["Loader", "loader", "of\tthe", "same", "campaign", "\u00e9t\u00e9", "x\u00a0y", "seen", "twice", " "]
 
 
@@ -75,14 +84,12 @@ def random_case(number: int) -> dict:
     return {**case, "expected": score_vector(case)}
 
 
-def main(count: int = 40, target: str = str(VECTORS)) -> None:
+def main(count: int | str = 40, target: str = str(VECTORS)) -> None:
     data = json.loads(VECTORS.read_text())
     by_hand = [v for v in data["scoring_vectors"] if not v["name"].startswith("random-")]
     data["scoring_vectors"] = by_hand + [random_case(n) for n in range(int(count))]
-    known = {case["pattern"] for case in data["entropy_cases"]}
-    data["entropy_cases"] += [
-        {"pattern": p, "expected": get_pattern_entropy_weight(p)} for p in PATTERNS if p not in known
-    ]
+    patterns = dict.fromkeys([case["pattern"] for case in data["entropy_cases"]] + PATTERNS + DECORATED)
+    data["entropy_cases"] = [{"pattern": p, "expected": get_pattern_entropy_weight(p)} for p in patterns]
     Path(target).write_text(json.dumps(data, indent=2) + "\n")
 
 
