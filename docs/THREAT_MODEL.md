@@ -56,6 +56,7 @@ Each test fails without the protection. Names of Python tests begin with `test_`
 - **A hostile host** sees all reports of its session, can drop messages and can end the session. Several hosts, or the next session, make up for it.
 - **A hostile relay** can drop messages and end sessions. Together with a member it can also forge messages about the session, such as "the host has left", but no reports.
 - **A report that copies on purpose.** If a member sends the same text or the only source of an honest report, one of the two does not count. In 40,000 random cases with at most one source in each honest report, a hostile report lowered the count in 28, each time by one.
+- **The peers that a node's operator enters in `PEERS`.** A node sends them every report without asking who they are. Such a peer can also pass on the node's signed questions to other nodes for five minutes and read the answers. Remove the address of a member whose credential is revoked.
 - **Withheld reports.** A member can keep what nobody else has. Nobody can detect that.
 - **A registrar that shows two different logs** to two groups. `swarmsec log-verify --copy` on two machines reveals it, but the apps don't compare by themselves.
 - **Two stolen registrar keys** can do everything that a registrar can.

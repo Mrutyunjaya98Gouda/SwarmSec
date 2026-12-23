@@ -64,26 +64,31 @@ export async function receiveMessage(
   context: Context
 ): Promise<ReceivedMessageResult> {
   const { database, registrar, registrarUrl } = context;
-  const check = verifyMessage(message);
-  let refusal = check.ok ? database.refusal(message) : check.reason;
   const {
     credential_id: sender,
     registrar_credential_id: credentialId,
     sender_public_key_b64: publicKey,
   } = message.envelope;
-  if (refusal === null) {
-    // The status is not stored. This only gives a new credential the chance to be known already.
+  // The status is not stored. This only gives a new credential the chance to be known already.
+  const lookUp = async () => {
     if (credentialId) await registrar.checkCredential(credentialId, publicKey, registrarUrl);
-    const { requireRegistrarCredential } = database.getSettings();
+  };
+  const check = verifyMessage(message);
+  let refusal = check.ok ? database.refusal(message) : check.reason;
+  if (refusal === null && database.isFull()) {
+    await lookUp();
     const status = registrar.knownStatus(credentialId, publicKey, registrarUrl);
-    const counts = countsInRanking(status, requireRegistrarCredential);
+    const counts = countsInRanking(status, database.getSettings().requireRegistrarCredential);
+    // Others may have arrived in the meantime. Nothing waits between these checks and the store.
     if (database.isFull() && !(counts && makeRoom(sender, context))) refusal = "The store is full.";
+    else refusal = database.refusal(message);
   }
   if (refusal !== null) {
     logger.warn("Refused a message", { reason: refusal });
     return { stored: false, reason: refusal };
   }
   database.saveMessage(message, transportMode);
+  await lookUp();
   return { stored: true };
 }
 
