@@ -52,14 +52,14 @@ No setting of either defence was acceptable, and neither was a higher threshold.
 | Rule, related world | Genuine accepted | sleeper | repeat | rotate | camouflage | farming |
 |---|---|---|---|---|---|---|
 | current rule | 77 | 100 | 100 | 100 | 100 | 100 |
-| threshold 4 | 59 | 0 | 100 | 32 | 33 | 31 |
-| shared history 1 | 59 | 100 | 30 | 84 | 67 | 64 |
-| shared history 3 | 16 | 100 | 30 | 74 | 2 | 9 |
-| track record 2 | 73 | 0 | 56 | 16 | 53 | 84 |
-| track record 4 | 57 | 0 | 18 | 1 | 19 | 45 |
+| threshold 4 | 59 | 0 | 100 | 29 | 34 | 32 |
+| shared history 1 | 59 | 100 | 30 | 81 | 67 | 63 |
+| shared history 3 | 16 | 100 | 30 | 72 | 1 | 10 |
+| track record 2 | 73 | 0 | 56 | 16 | 54 | 83 |
+| track record 4 | 57 | 0 | 18 | 0 | 18 | 44 |
 
 - **Shared history** can't see a group that acts for the first time, and it always lets the first three false indicators of a group through. Organizations of one sector look like a group too, so in the related world it costs many genuine reports. In the sparse world it costs few (8 % become 7 %), but 74 % of the rotating attack still gets through.
-- **Track record** is the better of the two. In the related world with two credits it stops every group of newcomers and costs 4 of 77 points. In the sparse world almost nobody can earn credits: accepted genuine indicators fall from 8 % to under 1 %. A group that prepares gets its credits from itself, and then 84 % of its false indicators pass.
+- **Track record** is the better of the two. In the related world with two credits it stops every group of newcomers and costs 4 of 77 points. In the sparse world almost nobody can earn credits: accepted genuine indicators fall from 8 % to under 1 %. A group that prepares gets its credits from itself, and then 83 % of its false indicators pass.
 - **A higher threshold** only sets the price. The attacker needs one more member for each point.
 - **Today's rule** offers no protection against a group with enough members. In the sparse world it also accepts only 8 % of the genuine indicators, because few organizations see the same attack.
 

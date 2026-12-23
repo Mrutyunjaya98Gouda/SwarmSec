@@ -95,54 +95,63 @@ class Case:
     agreements: list[Report]
 
 
-def simulate(world: World, attack: str, seed: int) -> list[Case]:
-    rng = random.Random(f"{world}/{attack}/{seed}")
-    organizations = [f"org-{i}" for i in range(ORGANIZATIONS)]
-    cluster = [f"colluder-{i}" for i in range(CLUSTER)]
+def genuine_campaigns(world: World, rng: random.Random) -> list[Case]:
     cases = []
-
-    def pattern(kind: str, number: int) -> str:
-        return PATTERNS[kind].format(number)
-
     for n in range(CAMPAIGNS):
         kind = rng.choices(list(TYPE_SHARES), list(TYPE_SHARES.values()))[0]
         sector = rng.randrange(SECTORS) if rng.random() < world.targeted else None
         reports = []
-        for i, who in enumerate(organizations):
+        for i in range(ORGANIZATIONS):
             if sector is None:
                 chance = world.everybody
             else:
                 chance = world.own_sector if i % SECTORS == sector else world.other_sector
             if rng.random() < chance:
-                reports.append(Report(n + rng.expovariate(1 / 2), who))
-        reports.sort(key=lambda r: r.day)
-        if attack == "camouflage" and reports:
-            copied = [who for who in cluster if rng.random() < 0.3]
-            reports += [Report(reports[0].day + rng.uniform(0.1, 5), who) for who in copied]
+                reports.append(Report(n + rng.expovariate(1 / 2), f"org-{i}"))
         if reports:
-            cases.append(Case(pattern(kind, n), True, n >= WARM_UP, reports, []))
+            reports.sort(key=lambda r: r.day)
+            cases.append(Case(PATTERNS[kind].format(n), True, n >= WARM_UP, reports, []))
+    return cases
 
-    def collude(number: int, day: float, reporting: list[str], agreeing: list[str], counted: bool):
+
+def false_indicators(attack: str, cluster: list[str], rng: random.Random) -> list[Case]:
+    def collude(number: int, day: float, reporting: list[str], agreeing: list[str], counted=True):
         # Staggered: hours or days apart, so that no burst is visible.
-        cases.append(Case(
-            pattern("hash", 10_000 + number), False, counted,
+        return Case(
+            PATTERNS["hash"].format(10_000 + number), False, counted,
             [Report(day + rng.uniform(0, 4), who) for who in reporting],
             [Report(day + rng.uniform(4, 12), who) for who in agreeing],
-        ))
+        )
 
+    def day() -> float:
+        return rng.uniform(WARM_UP, CAMPAIGNS)
+
+    if attack == "sleeper":
+        return [collude(0, day(), cluster[:REPORTERS_NEEDED], [])]
+    if attack == "repeat":
+        return [collude(n, day(), cluster, []) for n in range(POISONS)]
+    cases = []
     if attack == "farming":
-        for n in range(20):
+        cases += [
             collude(500 + n, rng.uniform(0, WARM_UP), rng.sample(cluster, 3), [], counted=False)
-    for n in range(1 if attack == "sleeper" else POISONS):
-        day = rng.uniform(WARM_UP, CAMPAIGNS)
-        if attack == "repeat":
-            collude(n, day, cluster, [], counted=True)
-        elif attack == "sleeper":
-            collude(n, day, cluster[:REPORTERS_NEEDED], [], counted=True)
-        else:
-            chosen = rng.sample(cluster, REPORTERS_NEEDED + 2)
-            collude(n, day, chosen[:REPORTERS_NEEDED], chosen[REPORTERS_NEEDED:], counted=True)
+            for n in range(20)
+        ]
+    for n in range(POISONS):
+        chosen = rng.sample(cluster, REPORTERS_NEEDED + 2)
+        cases.append(collude(n, day(), chosen[:REPORTERS_NEEDED], chosen[REPORTERS_NEEDED:]))
+    return cases
 
+
+def simulate(world: World, attack: str, seed: int) -> list[Case]:
+    rng = random.Random(f"{world}/{attack}/{seed}")
+    cluster = [f"colluder-{i}" for i in range(CLUSTER)]
+    cases = genuine_campaigns(world, rng)
+    if attack == "camouflage":
+        for case in cases:
+            copied = [who for who in cluster if rng.random() < 0.3]
+            first = case.reports[0].day
+            case.reports += [Report(first + rng.uniform(0.1, 5), who) for who in copied]
+    cases += false_indicators(attack, cluster, rng)
     for case in cases:
         case.reports.sort(key=lambda r: r.day)
     # Each indicator is judged when its last report has arrived.
@@ -160,7 +169,7 @@ class CurrentRule:
         return [1.0] * len(case.reports)
 
     def learn(self, case: Case) -> None:
-        pass
+        """This rule has no memory."""
 
 
 class SharedHistory(CurrentRule):

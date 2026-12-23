@@ -21,7 +21,8 @@ def case(name, *who):
 
 @pytest.mark.parametrize("attack", ATTACKS)
 def test_the_same_seed_gives_the_same_result(attack):
-    assert run(("related", attack, 7)) == run(("related", attack, 7))
+    first = run(("related", attack, 7))
+    assert run(("related", attack, 7)) == first
     assert simulate(WORLDS["related"], attack, 7) != simulate(WORLDS["related"], attack, 8)
 
 
