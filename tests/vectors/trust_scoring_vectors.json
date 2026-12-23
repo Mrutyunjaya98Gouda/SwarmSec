@@ -593,7 +593,7 @@
       }
     },
     {
-      "name": "dense_cluster_feedback_downweighted",
+      "name": "three_members_who_endorse_each_other_are_no_group",
       "target_pattern": "[ipv4-addr:value = '198.51.100.10']",
       "messages": [
         {
@@ -733,9 +733,693 @@
         }
       ],
       "expected": {
+        "status": "UNCONFIRMED \u2014 insufficient corroboration score",
+        "local_corroboration_score": 0.52,
+        "independent_sources": 3,
+        "flags": []
+      }
+    },
+    {
+      "name": "dense_cluster_feedback_downweighted",
+      "target_pattern": "[file:hashes.'SHA-256' = 'abababababababababababababababababababababababababababababababab']",
+      "messages": [
+        {
+          "kind": "indicator",
+          "credential_id": "peer-dddd00000001",
+          "timestamp": "2026-06-01T00:00:01Z",
+          "message_id": "msg-20000010-i1",
+          "payload": {
+            "id": "indicator--20000010-0000-4000-8000-000000000001",
+            "tlp": "GREEN",
+            "pattern": "[file:hashes.'SHA-256' = 'abababababababababababababababababababababababababababababababab']",
+            "external_references": []
+          }
+        },
+        {
+          "kind": "indicator",
+          "credential_id": "peer-dddd00000002",
+          "timestamp": "2026-06-01T00:00:02Z",
+          "message_id": "msg-20000010-i2",
+          "payload": {
+            "id": "indicator--20000010-0000-4000-8000-000000000002",
+            "tlp": "GREEN",
+            "pattern": "[ipv4-addr:value = '198.51.100.2']",
+            "external_references": []
+          }
+        },
+        {
+          "kind": "indicator",
+          "credential_id": "peer-dddd00000003",
+          "timestamp": "2026-06-01T00:00:03Z",
+          "message_id": "msg-20000010-i3",
+          "payload": {
+            "id": "indicator--20000010-0000-4000-8000-000000000003",
+            "tlp": "GREEN",
+            "pattern": "[ipv4-addr:value = '198.51.100.3']",
+            "external_references": []
+          }
+        },
+        {
+          "kind": "indicator",
+          "credential_id": "peer-dddd00000004",
+          "timestamp": "2026-06-01T00:00:04Z",
+          "message_id": "msg-20000010-i4",
+          "payload": {
+            "id": "indicator--20000010-0000-4000-8000-000000000004",
+            "tlp": "GREEN",
+            "pattern": "[ipv4-addr:value = '198.51.100.4']",
+            "external_references": []
+          }
+        },
+        {
+          "kind": "opinion",
+          "credential_id": "peer-dddd00000001",
+          "timestamp": "2026-06-02T00:00:00Z",
+          "message_id": "msg-20000010-o0",
+          "payload": {
+            "id": "opinion--20000010-0000-4000-8000-000000000064",
+            "tlp": "GREEN",
+            "opinion": "agree",
+            "object_refs": [
+              "indicator--20000010-0000-4000-8000-000000000002"
+            ]
+          }
+        },
+        {
+          "kind": "opinion",
+          "credential_id": "peer-dddd00000001",
+          "timestamp": "2026-06-02T02:00:00Z",
+          "message_id": "msg-20000010-o1",
+          "payload": {
+            "id": "opinion--20000010-0000-4000-8000-000000000065",
+            "tlp": "GREEN",
+            "opinion": "agree",
+            "object_refs": [
+              "indicator--20000010-0000-4000-8000-000000000003"
+            ]
+          }
+        },
+        {
+          "kind": "opinion",
+          "credential_id": "peer-dddd00000001",
+          "timestamp": "2026-06-02T04:00:00Z",
+          "message_id": "msg-20000010-o2",
+          "payload": {
+            "id": "opinion--20000010-0000-4000-8000-000000000066",
+            "tlp": "GREEN",
+            "opinion": "agree",
+            "object_refs": [
+              "indicator--20000010-0000-4000-8000-000000000004"
+            ]
+          }
+        },
+        {
+          "kind": "opinion",
+          "credential_id": "peer-dddd00000002",
+          "timestamp": "2026-06-02T06:00:00Z",
+          "message_id": "msg-20000010-o3",
+          "payload": {
+            "id": "opinion--20000010-0000-4000-8000-000000000067",
+            "tlp": "GREEN",
+            "opinion": "agree",
+            "object_refs": [
+              "indicator--20000010-0000-4000-8000-000000000001"
+            ]
+          }
+        },
+        {
+          "kind": "opinion",
+          "credential_id": "peer-dddd00000002",
+          "timestamp": "2026-06-02T08:00:00Z",
+          "message_id": "msg-20000010-o4",
+          "payload": {
+            "id": "opinion--20000010-0000-4000-8000-000000000068",
+            "tlp": "GREEN",
+            "opinion": "agree",
+            "object_refs": [
+              "indicator--20000010-0000-4000-8000-000000000003"
+            ]
+          }
+        },
+        {
+          "kind": "opinion",
+          "credential_id": "peer-dddd00000002",
+          "timestamp": "2026-06-02T10:00:00Z",
+          "message_id": "msg-20000010-o5",
+          "payload": {
+            "id": "opinion--20000010-0000-4000-8000-000000000069",
+            "tlp": "GREEN",
+            "opinion": "agree",
+            "object_refs": [
+              "indicator--20000010-0000-4000-8000-000000000004"
+            ]
+          }
+        },
+        {
+          "kind": "opinion",
+          "credential_id": "peer-dddd00000003",
+          "timestamp": "2026-06-02T12:00:00Z",
+          "message_id": "msg-20000010-o6",
+          "payload": {
+            "id": "opinion--20000010-0000-4000-8000-00000000006a",
+            "tlp": "GREEN",
+            "opinion": "agree",
+            "object_refs": [
+              "indicator--20000010-0000-4000-8000-000000000001"
+            ]
+          }
+        },
+        {
+          "kind": "opinion",
+          "credential_id": "peer-dddd00000003",
+          "timestamp": "2026-06-02T14:00:00Z",
+          "message_id": "msg-20000010-o7",
+          "payload": {
+            "id": "opinion--20000010-0000-4000-8000-00000000006b",
+            "tlp": "GREEN",
+            "opinion": "agree",
+            "object_refs": [
+              "indicator--20000010-0000-4000-8000-000000000002"
+            ]
+          }
+        },
+        {
+          "kind": "opinion",
+          "credential_id": "peer-dddd00000003",
+          "timestamp": "2026-06-02T16:00:00Z",
+          "message_id": "msg-20000010-o8",
+          "payload": {
+            "id": "opinion--20000010-0000-4000-8000-00000000006c",
+            "tlp": "GREEN",
+            "opinion": "agree",
+            "object_refs": [
+              "indicator--20000010-0000-4000-8000-000000000004"
+            ]
+          }
+        },
+        {
+          "kind": "opinion",
+          "credential_id": "peer-dddd00000004",
+          "timestamp": "2026-06-02T18:00:00Z",
+          "message_id": "msg-20000010-o9",
+          "payload": {
+            "id": "opinion--20000010-0000-4000-8000-00000000006d",
+            "tlp": "GREEN",
+            "opinion": "agree",
+            "object_refs": [
+              "indicator--20000010-0000-4000-8000-000000000001"
+            ]
+          }
+        },
+        {
+          "kind": "opinion",
+          "credential_id": "peer-dddd00000004",
+          "timestamp": "2026-06-02T20:00:00Z",
+          "message_id": "msg-20000010-o10",
+          "payload": {
+            "id": "opinion--20000010-0000-4000-8000-00000000006e",
+            "tlp": "GREEN",
+            "opinion": "agree",
+            "object_refs": [
+              "indicator--20000010-0000-4000-8000-000000000002"
+            ]
+          }
+        },
+        {
+          "kind": "opinion",
+          "credential_id": "peer-dddd00000004",
+          "timestamp": "2026-06-02T22:00:00Z",
+          "message_id": "msg-20000010-o11",
+          "payload": {
+            "id": "opinion--20000010-0000-4000-8000-00000000006f",
+            "tlp": "GREEN",
+            "opinion": "agree",
+            "object_refs": [
+              "indicator--20000010-0000-4000-8000-000000000003"
+            ]
+          }
+        }
+      ],
+      "expected": {
         "status": "UNCONFIRMED \u2014 single source, awaiting corroboration",
         "local_corroboration_score": 0.0,
         "independent_sources": 1,
+        "flags": [
+          "feedback_downweighted"
+        ]
+      }
+    },
+    {
+      "name": "group_that_endorses_itself_counts_once",
+      "target_pattern": "[file:hashes.'SHA-256' = 'abababababababababababababababababababababababababababababababab']",
+      "messages": [
+        {
+          "kind": "indicator",
+          "credential_id": "peer-dddd00000001",
+          "timestamp": "2026-06-01T00:00:01Z",
+          "message_id": "msg-20000011-i1",
+          "payload": {
+            "id": "indicator--20000011-0000-4000-8000-000000000001",
+            "tlp": "GREEN",
+            "pattern": "[file:hashes.'SHA-256' = 'abababababababababababababababababababababababababababababababab']",
+            "external_references": []
+          }
+        },
+        {
+          "kind": "indicator",
+          "credential_id": "peer-dddd00000002",
+          "timestamp": "2026-06-01T00:00:02Z",
+          "message_id": "msg-20000011-i2",
+          "payload": {
+            "id": "indicator--20000011-0000-4000-8000-000000000002",
+            "tlp": "GREEN",
+            "pattern": "[ipv4-addr:value = '198.51.100.2']",
+            "external_references": []
+          }
+        },
+        {
+          "kind": "indicator",
+          "credential_id": "peer-dddd00000003",
+          "timestamp": "2026-06-01T00:00:03Z",
+          "message_id": "msg-20000011-i3",
+          "payload": {
+            "id": "indicator--20000011-0000-4000-8000-000000000003",
+            "tlp": "GREEN",
+            "pattern": "[ipv4-addr:value = '198.51.100.3']",
+            "external_references": []
+          }
+        },
+        {
+          "kind": "indicator",
+          "credential_id": "peer-dddd00000004",
+          "timestamp": "2026-06-01T00:00:04Z",
+          "message_id": "msg-20000011-i4",
+          "payload": {
+            "id": "indicator--20000011-0000-4000-8000-000000000004",
+            "tlp": "GREEN",
+            "pattern": "[ipv4-addr:value = '198.51.100.4']",
+            "external_references": []
+          }
+        },
+        {
+          "kind": "opinion",
+          "credential_id": "peer-dddd00000002",
+          "timestamp": "2026-06-02T00:00:00Z",
+          "message_id": "msg-20000011-o0",
+          "payload": {
+            "id": "opinion--20000011-0000-4000-8000-000000000064",
+            "tlp": "GREEN",
+            "opinion": "agree",
+            "object_refs": [
+              "indicator--20000011-0000-4000-8000-000000000003"
+            ]
+          }
+        },
+        {
+          "kind": "opinion",
+          "credential_id": "peer-dddd00000002",
+          "timestamp": "2026-06-02T02:00:00Z",
+          "message_id": "msg-20000011-o1",
+          "payload": {
+            "id": "opinion--20000011-0000-4000-8000-000000000065",
+            "tlp": "GREEN",
+            "opinion": "agree",
+            "object_refs": [
+              "indicator--20000011-0000-4000-8000-000000000004"
+            ]
+          }
+        },
+        {
+          "kind": "opinion",
+          "credential_id": "peer-dddd00000002",
+          "timestamp": "2026-06-02T04:00:00Z",
+          "message_id": "msg-20000011-o2",
+          "payload": {
+            "id": "opinion--20000011-0000-4000-8000-000000000066",
+            "tlp": "GREEN",
+            "opinion": "agree",
+            "object_refs": [
+              "indicator--20000011-0000-4000-8000-000000000001"
+            ]
+          }
+        },
+        {
+          "kind": "opinion",
+          "credential_id": "peer-dddd00000003",
+          "timestamp": "2026-06-02T06:00:00Z",
+          "message_id": "msg-20000011-o3",
+          "payload": {
+            "id": "opinion--20000011-0000-4000-8000-000000000067",
+            "tlp": "GREEN",
+            "opinion": "agree",
+            "object_refs": [
+              "indicator--20000011-0000-4000-8000-000000000002"
+            ]
+          }
+        },
+        {
+          "kind": "opinion",
+          "credential_id": "peer-dddd00000003",
+          "timestamp": "2026-06-02T08:00:00Z",
+          "message_id": "msg-20000011-o4",
+          "payload": {
+            "id": "opinion--20000011-0000-4000-8000-000000000068",
+            "tlp": "GREEN",
+            "opinion": "agree",
+            "object_refs": [
+              "indicator--20000011-0000-4000-8000-000000000004"
+            ]
+          }
+        },
+        {
+          "kind": "opinion",
+          "credential_id": "peer-dddd00000003",
+          "timestamp": "2026-06-02T10:00:00Z",
+          "message_id": "msg-20000011-o5",
+          "payload": {
+            "id": "opinion--20000011-0000-4000-8000-000000000069",
+            "tlp": "GREEN",
+            "opinion": "agree",
+            "object_refs": [
+              "indicator--20000011-0000-4000-8000-000000000001"
+            ]
+          }
+        },
+        {
+          "kind": "opinion",
+          "credential_id": "peer-dddd00000004",
+          "timestamp": "2026-06-02T12:00:00Z",
+          "message_id": "msg-20000011-o6",
+          "payload": {
+            "id": "opinion--20000011-0000-4000-8000-00000000006a",
+            "tlp": "GREEN",
+            "opinion": "agree",
+            "object_refs": [
+              "indicator--20000011-0000-4000-8000-000000000002"
+            ]
+          }
+        },
+        {
+          "kind": "opinion",
+          "credential_id": "peer-dddd00000004",
+          "timestamp": "2026-06-02T14:00:00Z",
+          "message_id": "msg-20000011-o7",
+          "payload": {
+            "id": "opinion--20000011-0000-4000-8000-00000000006b",
+            "tlp": "GREEN",
+            "opinion": "agree",
+            "object_refs": [
+              "indicator--20000011-0000-4000-8000-000000000003"
+            ]
+          }
+        },
+        {
+          "kind": "opinion",
+          "credential_id": "peer-dddd00000004",
+          "timestamp": "2026-06-02T16:00:00Z",
+          "message_id": "msg-20000011-o8",
+          "payload": {
+            "id": "opinion--20000011-0000-4000-8000-00000000006c",
+            "tlp": "GREEN",
+            "opinion": "agree",
+            "object_refs": [
+              "indicator--20000011-0000-4000-8000-000000000001"
+            ]
+          }
+        }
+      ],
+      "expected": {
+        "status": "UNCONFIRMED \u2014 insufficient corroboration score",
+        "local_corroboration_score": 0.58,
+        "independent_sources": 2,
+        "flags": [
+          "feedback_downweighted"
+        ]
+      }
+    },
+    {
+      "name": "one_member_can_not_make_others_look_like_a_group",
+      "target_pattern": "[file:hashes.'SHA-256' = 'abababababababababababababababababababababababababababababababab']",
+      "messages": [
+        {
+          "kind": "indicator",
+          "credential_id": "peer-dddd00000001",
+          "timestamp": "2026-06-01T00:00:01Z",
+          "message_id": "msg-20000012-i1",
+          "payload": {
+            "id": "indicator--20000012-0000-4000-8000-000000000001",
+            "tlp": "GREEN",
+            "pattern": "[file:hashes.'SHA-256' = 'abababababababababababababababababababababababababababababababab']",
+            "external_references": []
+          }
+        },
+        {
+          "kind": "indicator",
+          "credential_id": "peer-dddd00000002",
+          "timestamp": "2026-06-01T00:00:02Z",
+          "message_id": "msg-20000012-i2",
+          "payload": {
+            "id": "indicator--20000012-0000-4000-8000-000000000002",
+            "tlp": "GREEN",
+            "pattern": "[ipv4-addr:value = '198.51.100.2']",
+            "external_references": []
+          }
+        },
+        {
+          "kind": "indicator",
+          "credential_id": "peer-dddd00000003",
+          "timestamp": "2026-06-01T00:00:03Z",
+          "message_id": "msg-20000012-i3",
+          "payload": {
+            "id": "indicator--20000012-0000-4000-8000-000000000003",
+            "tlp": "GREEN",
+            "pattern": "[ipv4-addr:value = '198.51.100.3']",
+            "external_references": []
+          }
+        },
+        {
+          "kind": "indicator",
+          "credential_id": "peer-dddd00000004",
+          "timestamp": "2026-06-01T00:00:04Z",
+          "message_id": "msg-20000012-i4",
+          "payload": {
+            "id": "indicator--20000012-0000-4000-8000-000000000004",
+            "tlp": "GREEN",
+            "pattern": "[ipv4-addr:value = '198.51.100.4']",
+            "external_references": []
+          }
+        },
+        {
+          "kind": "indicator",
+          "credential_id": "peer-dddd00000005",
+          "timestamp": "2026-06-01T00:00:05Z",
+          "message_id": "msg-20000012-i5",
+          "payload": {
+            "id": "indicator--20000012-0000-4000-8000-000000000005",
+            "tlp": "GREEN",
+            "pattern": "[ipv4-addr:value = '198.51.100.5']",
+            "external_references": []
+          }
+        },
+        {
+          "kind": "indicator",
+          "credential_id": "peer-dddd00000006",
+          "timestamp": "2026-06-01T00:00:06Z",
+          "message_id": "msg-20000012-i6",
+          "payload": {
+            "id": "indicator--20000012-0000-4000-8000-000000000006",
+            "tlp": "GREEN",
+            "pattern": "[ipv4-addr:value = '198.51.100.6']",
+            "external_references": []
+          }
+        },
+        {
+          "kind": "opinion",
+          "credential_id": "peer-dddd00000002",
+          "timestamp": "2026-06-02T00:00:00Z",
+          "message_id": "msg-20000012-o0",
+          "payload": {
+            "id": "opinion--20000012-0000-4000-8000-000000000064",
+            "tlp": "GREEN",
+            "opinion": "agree",
+            "object_refs": [
+              "indicator--20000012-0000-4000-8000-000000000006"
+            ]
+          }
+        },
+        {
+          "kind": "opinion",
+          "credential_id": "peer-dddd00000002",
+          "timestamp": "2026-06-02T02:00:00Z",
+          "message_id": "msg-20000012-o1",
+          "payload": {
+            "id": "opinion--20000012-0000-4000-8000-000000000065",
+            "tlp": "GREEN",
+            "opinion": "agree",
+            "object_refs": [
+              "indicator--20000012-0000-4000-8000-000000000001"
+            ]
+          }
+        },
+        {
+          "kind": "opinion",
+          "credential_id": "peer-dddd00000003",
+          "timestamp": "2026-06-02T04:00:00Z",
+          "message_id": "msg-20000012-o2",
+          "payload": {
+            "id": "opinion--20000012-0000-4000-8000-000000000066",
+            "tlp": "GREEN",
+            "opinion": "agree",
+            "object_refs": [
+              "indicator--20000012-0000-4000-8000-000000000006"
+            ]
+          }
+        },
+        {
+          "kind": "opinion",
+          "credential_id": "peer-dddd00000003",
+          "timestamp": "2026-06-02T06:00:00Z",
+          "message_id": "msg-20000012-o3",
+          "payload": {
+            "id": "opinion--20000012-0000-4000-8000-000000000067",
+            "tlp": "GREEN",
+            "opinion": "agree",
+            "object_refs": [
+              "indicator--20000012-0000-4000-8000-000000000001"
+            ]
+          }
+        },
+        {
+          "kind": "opinion",
+          "credential_id": "peer-dddd00000004",
+          "timestamp": "2026-06-02T08:00:00Z",
+          "message_id": "msg-20000012-o4",
+          "payload": {
+            "id": "opinion--20000012-0000-4000-8000-000000000068",
+            "tlp": "GREEN",
+            "opinion": "agree",
+            "object_refs": [
+              "indicator--20000012-0000-4000-8000-000000000006"
+            ]
+          }
+        },
+        {
+          "kind": "opinion",
+          "credential_id": "peer-dddd00000004",
+          "timestamp": "2026-06-02T10:00:00Z",
+          "message_id": "msg-20000012-o5",
+          "payload": {
+            "id": "opinion--20000012-0000-4000-8000-000000000069",
+            "tlp": "GREEN",
+            "opinion": "agree",
+            "object_refs": [
+              "indicator--20000012-0000-4000-8000-000000000001"
+            ]
+          }
+        },
+        {
+          "kind": "opinion",
+          "credential_id": "peer-dddd00000005",
+          "timestamp": "2026-06-02T12:00:00Z",
+          "message_id": "msg-20000012-o6",
+          "payload": {
+            "id": "opinion--20000012-0000-4000-8000-00000000006a",
+            "tlp": "GREEN",
+            "opinion": "agree",
+            "object_refs": [
+              "indicator--20000012-0000-4000-8000-000000000006"
+            ]
+          }
+        },
+        {
+          "kind": "opinion",
+          "credential_id": "peer-dddd00000005",
+          "timestamp": "2026-06-02T14:00:00Z",
+          "message_id": "msg-20000012-o7",
+          "payload": {
+            "id": "opinion--20000012-0000-4000-8000-00000000006b",
+            "tlp": "GREEN",
+            "opinion": "agree",
+            "object_refs": [
+              "indicator--20000012-0000-4000-8000-000000000001"
+            ]
+          }
+        },
+        {
+          "kind": "opinion",
+          "credential_id": "peer-dddd00000006",
+          "timestamp": "2026-06-02T16:00:00Z",
+          "message_id": "msg-20000012-o8",
+          "payload": {
+            "id": "opinion--20000012-0000-4000-8000-00000000006c",
+            "tlp": "GREEN",
+            "opinion": "agree",
+            "object_refs": [
+              "indicator--20000012-0000-4000-8000-000000000001"
+            ]
+          }
+        },
+        {
+          "kind": "opinion",
+          "credential_id": "peer-dddd00000006",
+          "timestamp": "2026-06-02T18:00:00Z",
+          "message_id": "msg-20000012-o9",
+          "payload": {
+            "id": "opinion--20000012-0000-4000-8000-00000000006d",
+            "tlp": "GREEN",
+            "opinion": "agree",
+            "object_refs": [
+              "indicator--20000012-0000-4000-8000-000000000002"
+            ]
+          }
+        },
+        {
+          "kind": "opinion",
+          "credential_id": "peer-dddd00000006",
+          "timestamp": "2026-06-02T20:00:00Z",
+          "message_id": "msg-20000012-o10",
+          "payload": {
+            "id": "opinion--20000012-0000-4000-8000-00000000006e",
+            "tlp": "GREEN",
+            "opinion": "agree",
+            "object_refs": [
+              "indicator--20000012-0000-4000-8000-000000000003"
+            ]
+          }
+        },
+        {
+          "kind": "opinion",
+          "credential_id": "peer-dddd00000006",
+          "timestamp": "2026-06-02T22:00:00Z",
+          "message_id": "msg-20000012-o11",
+          "payload": {
+            "id": "opinion--20000012-0000-4000-8000-00000000006f",
+            "tlp": "GREEN",
+            "opinion": "agree",
+            "object_refs": [
+              "indicator--20000012-0000-4000-8000-000000000004"
+            ]
+          }
+        },
+        {
+          "kind": "opinion",
+          "credential_id": "peer-dddd00000006",
+          "timestamp": "2026-06-03T00:00:00Z",
+          "message_id": "msg-20000012-o12",
+          "payload": {
+            "id": "opinion--20000012-0000-4000-8000-000000000070",
+            "tlp": "GREEN",
+            "opinion": "agree",
+            "object_refs": [
+              "indicator--20000012-0000-4000-8000-000000000005"
+            ]
+          }
+        }
+      ],
+      "expected": {
+        "status": "CONFIRMED \u2014 high corroboration",
+        "local_corroboration_score": 2.38,
+        "independent_sources": 5,
         "flags": [
           "feedback_downweighted"
         ]
@@ -3351,10 +4035,9 @@
       ],
       "expected": {
         "status": "CONFIRMED \u2014 high corroboration",
-        "local_corroboration_score": 3.6,
-        "independent_sources": 4,
+        "local_corroboration_score": 4.9,
+        "independent_sources": 6,
         "flags": [
-          "feedback_downweighted",
           "missing_external_references"
         ]
       }
@@ -3616,11 +4299,9 @@
       ],
       "expected": {
         "status": "CONFIRMED \u2014 medium corroboration",
-        "local_corroboration_score": 1.25,
+        "local_corroboration_score": 1.5,
         "independent_sources": 3,
-        "flags": [
-          "feedback_downweighted"
-        ]
+        "flags": []
       }
     },
     {
@@ -4525,9 +5206,9 @@
         }
       ],
       "expected": {
-        "status": "UNCONFIRMED \u2014 single source, awaiting corroboration",
-        "local_corroboration_score": 0.0,
-        "independent_sources": 1,
+        "status": "UNCONFIRMED \u2014 insufficient corroboration score",
+        "local_corroboration_score": -0.11,
+        "independent_sources": 2,
         "flags": [
           "feedback_downweighted",
           "velocity_burst_penalty"
@@ -4790,7 +5471,6 @@
         "local_corroboration_score": 1.2,
         "independent_sources": 2,
         "flags": [
-          "feedback_downweighted",
           "missing_external_references"
         ]
       }
@@ -7393,7 +8073,7 @@
       ],
       "expected": {
         "status": "UNCONFIRMED \u2014 insufficient corroboration score",
-        "local_corroboration_score": 0.8,
+        "local_corroboration_score": 0.5,
         "independent_sources": 2,
         "flags": [
           "feedback_downweighted",

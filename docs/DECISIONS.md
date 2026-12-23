@@ -91,3 +91,7 @@ Anyone who reached a node's port could fetch all TLP:GREEN reports. A login woul
 ## 22. The STIX feed leaves out what one member alone says (23 Dec 2026)
 
 A program that reads the feed sees no score. So by default it gets only what has "medium corroboration", and only objects that the `stix2` library of OASIS accepts. We checked that with 5,540 random indicators in version 3.0.1. Longer patterns with `FOLLOWEDBY` or `WITHIN`, and rarer kinds of hash, stay in the ranking only.
+
+## 23. A group that endorses itself counts once (23 Dec 2026)
+
+Until 0.4.0 an opinion lost weight if other members whom its author had endorsed also gave an opinion on the same reporter. A hostile member controls its own opinions, so one of them could silence everybody who had endorsed it. In an active honest community almost every opinion lost its weight. Now a group needs endorsements in both directions, and all of a member's endorsements have to stay inside it. We compared this with no rule at all, and with limits of 50, 75 and 90 % instead of all endorsements. The limits gave one hostile member more influence. No rule would let a group of any size add its full weight without any effort to hide.

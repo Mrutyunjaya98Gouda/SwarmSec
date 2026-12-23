@@ -196,25 +196,39 @@ export function buildEndorsementGraph(records: VerifiedThreatRecord[]): Endorsem
   return { edges, totals };
 }
 
-export function computeClusterDensity(
-  giverCred: string,
-  targetCred: string,
-  graph: EndorsementGraph
-): number {
-  const giverTargets = graph.edges.get(giverCred);
-  if (!giverTargets || giverTargets.size <= 1) return 0;
+/**
+ * Matches Python `get_repeated_voices(...)` in `src/swarmsec/node/feedback_graph.py`.
+ *
+ * Finds members who say the same thing as a group that only endorses itself. A giver belongs to a
+ * group if it endorsed at least two other members, and each of them endorsed it back and gave the
+ * same verdict on this indicator. One voice of a group counts, or none if a reporter belongs to it.
+ *
+ * A member can add links that point to others, but not links that others give. So this asks for
+ * links in both directions, and for all of a giver's endorsements. Otherwise a single member could
+ * make independent givers look like a group. Those with the fewest links are counted first.
+ */
+export function findRepeatedVoices(
+  givers: Set<string>,
+  reporters: Set<string>,
+  { edges }: EndorsementGraph
+): Set<string> {
+  const endorsed = (giver: string, target: string) => edges.get(giver)?.has(target) ?? false;
+  const members = [...givers].map((id) => {
+    const targets = [...(edges.get(id)?.keys() ?? [])];
+    const others = targets.filter((target) => !reporters.has(target));
+    const links = others.filter((other) => givers.has(other) && endorsed(other, id));
+    const withReporter = targets.some((target) => reporters.has(target) && endorsed(target, id));
+    return { id, links, withReporter, inGroup: others.length >= 2 && links.length === others.length };
+  });
+  members.sort((a, b) => a.links.length - b.links.length || (a.id < b.id ? -1 : 1));
 
-  const otherTargets = Array.from(giverTargets.keys()).filter((id) => id !== targetCred);
-  if (otherTargets.length === 0) return 0;
-
-  let mutualCount = 0;
-  for (const other of otherTargets) {
-    const otherEdges = graph.edges.get(other);
-    if (otherEdges && otherEdges.has(targetCred)) {
-      mutualCount += 1;
-    }
+  const counted = new Set<string>();
+  const repeated = new Set<string>();
+  for (const { id, links, withReporter, inGroup } of members) {
+    const repeats = inGroup && (withReporter || links.some((other) => counted.has(other)));
+    (repeats ? repeated : counted).add(id);
   }
-  return mutualCount / otherTargets.length;
+  return repeated;
 }
 
 /**
@@ -223,8 +237,10 @@ export function computeClusterDensity(
 export function computeFeedbackGraphWeight(
   giverCred: string,
   targetCred: string,
-  graph: EndorsementGraph
+  graph: EndorsementGraph,
+  repeated: Set<string>
 ): number {
+  if (repeated.has(giverCred)) return 0;
   const giverEdges = graph.edges.get(giverCred);
   const endorsementsToTarget = giverEdges?.get(targetCred) ?? 0;
   const totalEndorsements = graph.totals.get(giverCred) ?? 0;
@@ -246,11 +262,7 @@ export function computeFeedbackGraphWeight(
   }
   const mutualAmplification = repeatPenalty * mutualPenalty;
 
-  // Signal 3: Cluster density penalty
-  const clusterPenalty = computeClusterDensity(giverCred, targetCred, graph);
-
-  const finalWeight = Math.max(0, 1 - repeatPenalty - mutualAmplification - clusterPenalty);
-  return roundScore(finalWeight);
+  return roundScore(Math.max(0, 1 - repeatPenalty - mutualAmplification));
 }
 
 /**
@@ -273,6 +285,11 @@ export function withoutReusedIds(records: VerifiedThreatRecord[]): VerifiedThrea
     }
   }
   return records.filter((r) => !refused.has(r));
+}
+
+function sentimentOf({ opinion }: StixOpinion): number {
+  if (opinion === "disagree" || opinion === "strongly-disagree") return -1;
+  return opinion === "neutral" ? 0 : 1;
 }
 
 /** What the ranking looks up. Without it, each indicator would need a pass over all records. */
@@ -477,6 +494,21 @@ function summarize(
     );
     let prevOpinionMs: number | null = null;
 
+    // The first verdict of each member that is for or against. Groups are looked for on each side.
+    const reporterIds = new Set(seenCredentials);
+    const verdicts = new Map<string, number>();
+    for (const { message, payload } of relevantOpinions) {
+      const giver = message.envelope.credential_id;
+      const sentiment = sentimentOf(payload);
+      if (sentiment !== 0 && !reporterIds.has(giver) && !verdicts.has(giver)) verdicts.set(giver, sentiment);
+    }
+    const repeated = new Set(
+      [1, -1].flatMap((side) => {
+        const givers = [...verdicts].filter(([, verdict]) => verdict === side).map(([giver]) => giver);
+        return [...findRepeatedVoices(new Set(givers), reporterIds, graph)];
+      })
+    );
+
     for (const op of relevantOpinions) {
       const giver = op.message.envelope.credential_id;
 
@@ -496,14 +528,8 @@ function summarize(
         continue;
       }
 
-      let sentiment = 1.0;
-      if (op.payload.opinion === "disagree" || op.payload.opinion === "strongly-disagree") {
-        sentiment = -1.0;
-      } else if (op.payload.opinion === "neutral") {
-        sentiment = 0.0;
-      }
-
-      const graphWeight = computeFeedbackGraphWeight(giver, targetCredId, graph);
+      const sentiment = sentimentOf(op.payload);
+      const graphWeight = computeFeedbackGraphWeight(giver, targetCredId, graph, repeated);
       if (graphWeight < 1.0) {
         flags.add("feedback_downweighted");
       }
@@ -546,7 +572,7 @@ function summarize(
         );
       } else if (graphWeight === 0) {
         explanation.push(
-          `STIX Opinion from ${giver} down-weighted to 0.00 due to dense mutual endorsement clustering.`
+          `STIX Opinion from ${giver} down-weighted to 0.00: it always endorses this reporter, or its group only endorses itself and is already counted.`
         );
       }
     }

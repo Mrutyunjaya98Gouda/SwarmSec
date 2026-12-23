@@ -83,11 +83,13 @@ Version 1 and version 2 do not talk to each other. After the update, a node or a
 Three graph signals determine `graph_weight` in `feedback_graph.py`:
 1. **Repeat endorsement penalty:** `(endorsements_to_target - 1) / (total_endorsements - 1)` when a giver endorses the same target more than once.
 2. **Mutual endorsement amplification:** Amplifies `repeat_penalty` when `target -> giver` also exists (a single mutual edge contributes `0.1`).
-3. **Cluster density penalty:** Fraction of the giver's other endorsement targets that also endorse the same target, multiplied by `1.0`.
+3. **Repeated voice:** A giver belongs to a group if it endorsed at least two other members besides the reporters of this indicator, and every one of them endorsed it back and gives the same verdict (for or against) on this indicator. One voice of a group counts, the others get `0.0`. If a reporter of the indicator endorsed the giver and the giver endorsed it, the group is already heard and none counts. Givers with the fewest links are counted first, then the lowest ID.
 
 ```
-graph_weight = max(0.0, 1.0 - repeat_penalty - mutual_amplification - cluster_penalty)
+graph_weight = 0.0 for a repeated voice, otherwise max(0.0, 1.0 - repeat_penalty - mutual_amplification)
 ```
+
+Version 0.4.0 used a "cluster density" instead: the fraction of the giver's other targets that also gave an opinion on the same target. That had two faults. One hostile member could take the weight from everybody who had endorsed both it and the target, with a single opinion. And honest members lost their weight over time: in simulated communities of 30 members, the average agreement weighed 0.06 after 300 reports.
 
 Only `graph_weight < 1.0` raises the `feedback_downweighted` flag. Two additional temporal multipliers scale feedback weight cleanly (using RFC 3339 UTC timestamps via `swarmsec.crypto.timeutil`):
 - **Vesting (`time_decay`):** Starts at `0.5` for feedback within 5 minutes of publication and linearly vests to `1.0` after 7 days.
@@ -99,7 +101,7 @@ final_feedback_weight = graph_weight * time_decay * burst_penalty
 
 ### Dense Cluster Attack Results
 
-The dense cluster scenario (4+ pseudonyms densely cross-endorsing each other's indicators) is **reliably caught and down-weighted** (`graph_weight` drops to `0.0`, raising `feedback_downweighted`).
+A group of four or more that only endorses itself counts as one voice (`feedback_downweighted`). A group that also endorses one outsider, or does not endorse itself, is not noticed. Neither are three members, because one more voice could make any two look like a group.
 
 ### Colluding Members Are Not Stopped
 
@@ -126,13 +128,13 @@ Run via `python -m swarmsec.evaluation.report` (or `swarmsec-eval`), comparing *
 
 | Method | Legitimate (5 SHA-256) | Dense Multi-Reporter (6 IPv4) | Staggered Multi-Reporter (6 Domains) | Dense Endorsement-Boost (1 + 6 Cluster) | Overall Attack FAR | Legitimate TTA |
 |---|---|---|---|---|---|---|
-| **SwarmSec** | ACCEPTED (score 4.0) | REJECTED (score 2.5 < 3.0) | ACCEPTED (score 3.5) | REJECTED (score 0.0, `feedback_downweighted`) | **33%** | **4 msgs** |
+| **SwarmSec** | ACCEPTED (score 4.0) | REJECTED (score 2.5 < 3.0) | ACCEPTED (score 3.5) | REJECTED (score 0.46, `feedback_downweighted`) | **33%** | **4 msgs** |
 | **Quorum (3)** | ACCEPTED (5/3) | ACCEPTED (6/3) | ACCEPTED (6/3) | REJECTED (1/3 — ignores feedback) | **67%** | **3 msgs** |
 | **PlainReputation** | REJECTED (cold-start rep 0.5/2.0) | ACCEPTED (3.6/2.0) | ACCEPTED (2.1/2.0) | REJECTED (0.1/2.0) | **67%** | **Never (cold start)** |
 
 The 33% is not a success rate. There are only three attacks, and the outcome depends on how they were written: the dense group fails here because it reports an address, which has a low weight. With a file hash it would be accepted. The [collusion study](docs/collusion-study/README.md) measures this with many random communities and an attacker who knows the rules: the current formula then accepts every false indicator that four members report.
 
-What the comparison does show: endorsements from a group that endorses itself add nothing, and PlainReputation accepts nobody at the start.
+What the comparison does show: endorsements from a group that endorses itself add little, and PlainReputation accepts nobody at the start.
 
 ## Sprint 7
 

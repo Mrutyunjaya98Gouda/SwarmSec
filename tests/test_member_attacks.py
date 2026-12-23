@@ -84,6 +84,29 @@ def test_ten_members_who_copy_one_source_count_once(swarm):  # noqa: F811
     assert (result["independent_sources"], result["local_corroboration_score"]) == (1, 0)
 
 
+@pytest.mark.parametrize("verdict", ["agree", "neutral", "disagree"])
+def test_one_member_can_not_take_away_what_others_confirm(swarm, verdict):  # noqa: F811
+    """Until 0.4 whoever endorsed the hostile member and the target counted nothing, after one opinion
+    of the hostile member about any report of the target."""
+    pattern = "[file:hashes.'SHA-256' = 'aa']"
+    target, hostile, *givers = swarm[:5]  # a sender may send five messages per minute
+    with TestClient(node.app) as client:
+        report = target.message(indicator(pattern))
+        another = target.message(indicator("[domain-name:value = 'b.net']"))
+        bait = hostile.message(indicator("[domain-name:value = 'c.net']"))
+        send(client, report, another, bait)
+        for giver in givers:
+            send(client, giver.message(opinion(bait["payload"]["id"])), giver.message(opinion(report["payload"]["id"])))
+        before = score(client, pattern).json()
+        assert before["independent_sources"] == 4
+        send(client, hostile.message(opinion(another["payload"]["id"], opinion=verdict)))
+        # Also with links to all of them.
+        for giver in givers:
+            own = giver.message(indicator(f"[url:value = '{giver.sent}']"))
+            send(client, own, hostile.message(opinion(own["payload"]["id"])))
+        assert score(client, pattern).json() == before
+
+
 def test_the_endorsements_of_a_revoked_member_have_no_effect_at_all(swarm):  # noqa: F811
     pattern = "[file:hashes.'SHA-256' = 'aa']"
     target, giver, revoked = swarm[:3]
@@ -92,7 +115,7 @@ def test_the_endorsements_of_a_revoked_member_have_no_effect_at_all(swarm):  # n
         send(client, report, other)
         send(client, giver.message(opinion(report["payload"]["id"])))
         before = score(client, pattern).json()
-        # The giver now endorses somebody who endorses the target, which looks like a group.
+        # The giver has now endorsed two reports of the revoked member, and that member agrees too.
         send(client, giver.message(opinion(other["payload"]["id"])), revoked.message(opinion(report["payload"]["id"])))
         assert score(client, pattern).json() != before
         revoke(client, swarm, revoked)
