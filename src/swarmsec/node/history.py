@@ -13,6 +13,8 @@ logger = logging.getLogger(__name__)
 
 #: How many messages one request may ask for. The IDs fit in the limit for request bodies.
 MAX_FETCH = 500
+MAX_ID_LENGTH = 100  # ours have 68 characters
+MAX_IDS = 100_000
 MAX_ANSWER_BYTES = 32 * 1024 * 1024
 RETRY_REFUSED_SECONDS = 3600
 
@@ -40,7 +42,10 @@ class HistorySync:
         """Get what this peer has and we don't. Returns how many messages were new."""
         now = time.monotonic()
         self._refused = {m: t for m, t in self._refused.items() if now - t < RETRY_REFUSED_SECONDS}
+        if len(self._refused) > 5 * MAX_IDS:
+            self._refused.clear()
         ids = await _request(client, "GET", f"{peer}/messages/ids")
+        ids = [i for i in ids[:MAX_IDS] if isinstance(i, str) and len(i) <= MAX_ID_LENGTH]
         missing = [i for i in ids if i not in self._known and i not in self._refused]
         added = refused = 0
         for start in range(0, len(missing), MAX_FETCH):
@@ -52,7 +57,7 @@ class HistorySync:
                     if message.envelope.message_id in self._known:
                         continue
                     valid = await self._offer(message)
-                except (TypeError, ValueError):
+                except (AttributeError, TypeError, ValueError):
                     valid = False
                 added += valid
                 refused += not valid

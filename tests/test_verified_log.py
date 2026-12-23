@@ -14,6 +14,7 @@ from swarmsec.registrar.verified_log import (
     VerifiedLog,
     entry_hash,
     fingerprints,
+    first_keys,
 )
 
 from .registrar_helpers import FakeRegistrar, encode, new_public_key
@@ -270,3 +271,16 @@ def test_a_log_without_keys_is_refused(registrar):
 
 def test_the_helper_and_the_registrar_encode_keys_the_same_way(registrar):
     assert registrar.keys[0] == encode(registrar.private[0].public_key())
+
+
+@pytest.mark.parametrize("payload", [b"[]", b'"x"', b"{", b'{"a":1' + b"0" * 30 + b"}", b'{"a":"\\ud800"}', b"[" * 9999])
+def test_an_entry_that_is_not_an_object_is_refused(payload):
+    registrar = FakeRegistrar()
+    good = registrar.log.load()
+    entry = TransparencyLogEntry(
+        index=1, prev_hash=good[0].entry_hash, payload_canonical=base64.b64encode(payload).decode(),
+        entry_hash=entry_hash(good[0].entry_hash, payload), 
+    )
+    view = VerifiedLog(first_keys(good)).extended(good)
+    with pytest.raises(LogError):
+        view.extended([entry])

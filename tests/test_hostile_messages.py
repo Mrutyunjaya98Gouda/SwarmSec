@@ -55,6 +55,10 @@ class Org:
         return {"envelope": envelope, "signature": signature, "payload": payload}
 
 
+class Orgs(list):
+    registrar: FakeRegistrar
+
+
 def indicator(pattern, **changes):
     now = "2026-10-01T00:00:00Z"
     return {
@@ -76,7 +80,8 @@ def opinion(target, **changes):
 def swarm(monkeypatch):
     """A node that has read the registrar's log with eight organizations. The registrar is down."""
     registrar = FakeRegistrar()
-    orgs = [Org(registrar) for _ in range(8)]
+    orgs = Orgs(Org(registrar) for _ in range(8))
+    orgs.registrar = registrar
     StoredRegistrarLog(NodeStore()).add(registrar.log.load())
     monkeypatch.setenv("REGISTRAR_URL", "http://127.0.0.1:9")
     return orgs

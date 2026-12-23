@@ -16,7 +16,7 @@ from swarmsec.node.models import (
 )
 from swarmsec.node.scoring import compute_corroboration_score
 from swarmsec.node.verify import pinned_fingerprints
-from swarmsec.settings import ConfigurationError, require_safe_url, tls_verify
+from swarmsec.settings import ConfigurationError, require_safe_url, tls_client_kwargs, tls_verify
 
 
 def test_tls_is_checked_unless_dev_mode_is_on(monkeypatch, tmp_path):
@@ -28,9 +28,25 @@ def test_tls_is_checked_unless_dev_mode_is_on(monkeypatch, tmp_path):
         tls_verify()
 
 
+def test_tls_files_must_be_there(monkeypatch, tmp_path):
+    ca, cert, key = (tmp_path / name for name in ("ca.pem", "cert.pem", "key.pem"))
+    ca.touch(), cert.touch()
+    monkeypatch.setenv("TLS_CA_PATH", str(ca))
+    assert tls_client_kwargs() == {"verify": str(ca), "cert": None}
+    monkeypatch.setenv("TLS_CERT_PATH", str(cert))
+    with pytest.raises(ConfigurationError, match="both"):
+        tls_client_kwargs()
+    monkeypatch.setenv("TLS_KEY_PATH", str(key))
+    with pytest.raises(ConfigurationError, match="does not exist"):
+        tls_client_kwargs()
+    key.touch()
+    assert tls_client_kwargs()["cert"] == (str(cert), str(key))
+
+
 def test_plain_http_is_refused_except_on_this_machine(monkeypatch):
     monkeypatch.delenv("SWARMSEC_DEV_MODE")
     assert require_safe_url("https://r.example/", "x") == "https://r.example"
+    assert require_safe_url("http://localhost:8000", "x") == "http://localhost:8000"
     assert require_safe_url("http://127.0.0.1:8000", "x") == "http://127.0.0.1:8000"
     for bad in ("http://r.example", "http://127.0.0.1.r.example", "ftp://r", "r.example", "https://u:p@r"):
         with pytest.raises(ConfigurationError):

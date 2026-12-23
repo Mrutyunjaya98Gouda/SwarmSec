@@ -15,10 +15,10 @@ MAX_ISSUED_PER_DAY = 5
 
 
 class OrgStore:
-    def __init__(self, path: str | None):
+    def __init__(self, path: str):
         self._path = path
         self._orgs: dict[str, list[dict[str, str]]] = {}
-        if path and os.path.exists(path):
+        if os.path.exists(path):
             with open(path, encoding="utf-8") as f:
                 self._orgs = json.load(f)
 
@@ -51,8 +51,6 @@ class OrgStore:
         self._save()
 
     def _save(self) -> None:
-        if not self._path:
-            return
         directory = os.path.dirname(self._path) or "."
         # mkstemp creates the file for the owner only. The rename is atomic.
         fd, temporary = tempfile.mkstemp(dir=directory, prefix=".orgs-")

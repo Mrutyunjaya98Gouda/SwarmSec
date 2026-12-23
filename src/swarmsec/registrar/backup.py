@@ -66,6 +66,8 @@ def restore_backup(source: Path, files: RegistrarFiles, passphrase: str) -> Regi
     if not raw.startswith(_MAGIC):
         raise ConfigurationError(f"{source} is not a registrar backup.")
     body = raw[len(_MAGIC):]
+    if len(body) < 16 + 12 + 16:
+        raise ConfigurationError(f"{source} is cut off.")
     try:
         plain = _cipher(passphrase, body[:16]).decrypt(body[16:28], body[28:], _MAGIC)
     except InvalidTag as e:

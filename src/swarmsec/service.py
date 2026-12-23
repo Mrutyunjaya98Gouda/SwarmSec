@@ -7,6 +7,10 @@ import tempfile
 import time
 from datetime import UTC, datetime
 
+from fastapi import Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
+
 logger = logging.getLogger(__name__)
 
 _STANDARD_FIELDS = set(vars(logging.makeLogRecord({}))) | {"message", "asctime", "color_message"}
@@ -112,3 +116,9 @@ class LimitRequestSize:
             return {"type": "http.request", "body": body, "more_body": False}
 
         await self.app(scope, replay, send)
+
+
+async def refuse_invalid_request(_: Request, error: RequestValidationError) -> JSONResponse:
+    """Say what is wrong without the input. It may be a secret, or text that JSON can't hold."""
+    problems = [{"type": e["type"], "loc": [str(part) for part in e["loc"]], "msg": e["msg"]} for e in error.errors()]
+    return JSONResponse({"detail": problems}, status_code=422)

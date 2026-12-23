@@ -51,15 +51,11 @@ class RateLimiter:
 
     def is_replay(self, message_id: str) -> bool:
         """Return True if this message_id has already been processed."""
-        if not message_id:
-            return False
         with sqlite3.connect(_replay_db_path()) as conn:
             cursor = conn.execute("SELECT 1 FROM seen_messages WHERE message_id = ?", (message_id,))
             return cursor.fetchone() is not None
 
-    def check_and_consume(
-        self, credential_id: str, timestamp_str: str, message_id: str = ""
-    ) -> bool:
+    def check_and_consume(self, credential_id: str, message_id: str) -> bool:
         """
         Check if the credential has exceeded its rate limit in the current epoch.
 
@@ -67,12 +63,11 @@ class RateLimiter:
         of epoch). Returns True if the message is allowed, False if it should be
         dropped.
 
-        In a real system, we base the epoch on the node's local time (not the
-        message timestamp) to prevent future-dating attacks — this is intentional
-        and documented in NOTES.md.
+        The epoch follows the node's own clock, because a sender could choose the message's
+        timestamp.
         """
         # Replay check: reject any message_id we have already seen
-        if message_id and self.is_replay(message_id):
+        if self.is_replay(message_id):
             return False
 
         epoch_id = self._get_current_epoch()
@@ -85,24 +80,16 @@ class RateLimiter:
         self.epochs[epoch_id][credential_id] += 1
 
         # Record the message_id to prevent future replays
-        if message_id:
-            current_time = int(time.time())
-            with sqlite3.connect(_replay_db_path()) as conn:
-                try:
-                    conn.execute(
-                        "INSERT INTO seen_messages (message_id, timestamp_recorded) VALUES (?, ?)",
-                        (message_id, current_time)
-                    )
-                except sqlite3.IntegrityError:
-                    pass  # Race condition safeguard
+        now = int(time.time())
+        with sqlite3.connect(_replay_db_path()) as conn:
+            conn.execute(
+                "INSERT OR IGNORE INTO seen_messages (message_id, timestamp_recorded) VALUES (?, ?)",
+                (message_id, now),
+            )
+            conn.execute(
+                "DELETE FROM seen_messages WHERE timestamp_recorded < ?", (now - MESSAGE_TTL_SECONDS,)
+            )
 
-                # Cleanup old messages periodically (TTL based)
-                # We do this probabilistically or just every time for simplicity at demo scale
-                if current_time % 100 == 0:  # ~1% of the time
-                    cutoff = current_time - MESSAGE_TTL_SECONDS
-                    conn.execute("DELETE FROM seen_messages WHERE timestamp_recorded < ?", (cutoff,))
-
-        # Cleanup old epochs periodically (naive implementation for demo)
         old_epochs = [e for e in self.epochs.keys() if e < epoch_id - 2]
         for e in old_epochs:
             del self.epochs[e]

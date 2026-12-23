@@ -12,6 +12,7 @@ import threading
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Header, HTTPException, Query, Response
+from fastapi.exceptions import RequestValidationError
 
 from swarmsec.crypto.timeutil import utc_now_iso
 from swarmsec.registrar.allowlist import is_enrolled, load_enrolments
@@ -25,7 +26,7 @@ from swarmsec.registrar.models import (
 )
 from swarmsec.registrar.state import RegistrarFiles, RegistrarState
 from swarmsec.registrar.verified_log import fingerprints
-from swarmsec.service import DiskCheck, LimitRequestSize, configure_logging
+from swarmsec.service import DiskCheck, LimitRequestSize, configure_logging, refuse_invalid_request
 from swarmsec.settings import dev_mode
 
 logger = logging.getLogger(__name__)
@@ -60,6 +61,7 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(title="SwarmSec Registrar", lifespan=lifespan)
 app.add_middleware(LimitRequestSize, limit=MAX_REQUEST_BYTES)
+app.add_exception_handler(RequestValidationError, refuse_invalid_request)
 
 
 def _revoke(credential_id: str) -> CredentialStatusUpdate:

@@ -14,6 +14,7 @@ from uuid import uuid4
 
 import httpx
 from fastapi import Depends, FastAPI, HTTPException, Response, WebSocket, WebSocketDisconnect
+from fastapi.exceptions import RequestValidationError
 from pydantic import BaseModel, Field
 
 from swarmsec.crypto.keys import load_private_key, serialize_public_key
@@ -40,7 +41,7 @@ from swarmsec.registrar.credential import is_credential_expired, verify_status_u
 from swarmsec.registrar.log_follower import LogFollower
 from swarmsec.registrar.models import Credential, CredentialStatusUpdate
 from swarmsec.registrar.verified_log import LogError
-from swarmsec.service import DiskCheck, LimitRequestSize, configure_logging
+from swarmsec.service import DiskCheck, LimitRequestSize, configure_logging, refuse_invalid_request
 from swarmsec.settings import ConfigurationError, require_safe_url, tls_client_kwargs
 
 logger = logging.getLogger(__name__)
@@ -126,6 +127,7 @@ def _revoked(credentials: Iterable[str]) -> None:
     if not _REVOKED_CREDENTIALS.issuperset(credentials):
         _REVOKED_CREDENTIALS.update(credentials)
         _FEED = None
+        _in_background(_broadcast_feed_update())
 
 
 def _apply_revocation(update: CredentialStatusUpdate) -> bool:
@@ -245,6 +247,7 @@ async def lifespan(app: FastAPI):
 # No CORS headers: browsers must not reach a node from another site.
 app = FastAPI(title="SwarmSec Node", lifespan=lifespan)
 app.add_middleware(LimitRequestSize, limit=MAX_REQUEST_BYTES)
+app.add_exception_handler(RequestValidationError, refuse_invalid_request)
 operator = [Depends(require_operator)]
 
 
@@ -307,8 +310,6 @@ async def receive_gossip(message: SwarmSecMessage):
     """Receive a message from the P2P network."""
     if message.envelope.message_id in _MESSAGES:
         return {"status": "already_seen"}
-    if message.envelope.sequence_number <= 0:
-        raise HTTPException(status_code=400, detail="Rejected: invalid sequence number")
     if message.envelope.credential_id in _REVOKED_CREDENTIALS:
         raise HTTPException(status_code=400, detail="Rejected: Credential revoked")
 
@@ -656,7 +657,7 @@ def register_webhook(req: WebhookRequest):
 
 @app.get("/analytics/peers", dependencies=operator)
 def get_peer_analytics():
-    """Generate a reputation scorecard for all known peers based on the local graph."""
+    """Count what each peer reported. These counts are not a score and change no ranking."""
     peers = {}
 
     data = get_feed(format="json").get("ranked_indicators", [])
@@ -680,14 +681,6 @@ def get_peer_analytics():
             cred = msg.envelope.credential_id
             if cred not in peers:
                 peers[cred] = {"reports": 0, "high_trust_contributions": 0, "flagged_contributions": 0}
-
-    # Calculate an informal local reputation score (not used for consensus, just UI)
-    for stats in peers.values():
-        score = 100
-        if stats["reports"] > 0:
-            score += (stats["high_trust_contributions"] * 10)
-            score -= (stats["flagged_contributions"] * 50)
-        stats["reputation_score"] = max(0, min(100, score)) if stats["reports"] == 0 else max(0, min(100, score))
 
     return peers
 

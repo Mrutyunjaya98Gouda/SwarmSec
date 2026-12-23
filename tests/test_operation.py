@@ -9,13 +9,18 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
+from swarmsec.crypto.keys import generate_keypair
+from swarmsec.node import access
 from swarmsec.node import app as node
 from swarmsec.node.history import HistorySync
+from swarmsec.node.rate_limit import RateLimiter
 from swarmsec.registrar.app import app as registrar_app
-from swarmsec.service import JsonFormatter, LimitRequestSize
+from swarmsec.service import JsonFormatter, LimitRequestSize, configure_logging
 from swarmsec.settings import ConfigurationError
 
+from .conftest import OPERATOR
 from .processes import Network, free_port
+from .registrar_helpers import update_status
 from .test_hostile_messages import indicator, swarm  # noqa: F401
 from .test_registrar_failures import register
 
@@ -58,6 +63,27 @@ def test_a_log_line_can_not_be_forged_and_keeps_its_fields():
     assert entry["message"] == 'Refused x"\n{"level": "info"}'
 
 
+def test_logs_can_be_plain_text_and_keep_errors(monkeypatch, capsys):
+    root = logging.getLogger()
+    before = root.handlers, root.level
+    try:
+        monkeypatch.setenv("SWARMSEC_LOG_LEVEL", "error")
+        configure_logging()
+        root.warning("not shown")
+        try:
+            raise RuntimeError("why")
+        except RuntimeError:
+            root.exception("failed")
+        monkeypatch.setenv("SWARMSEC_LOG_FORMAT", "text")
+        configure_logging()
+        root.error("one\ntwo")
+    finally:
+        root.handlers, root.level = before
+    first, second = capsys.readouterr().err.splitlines()
+    assert "RuntimeError: why" in json.loads(first)["error"]
+    assert second == r"ERROR root: 'one\ntwo'"
+
+
 # ---- Limits ----
 
 
@@ -95,6 +121,33 @@ def test_a_large_request_is_not_read_to_its_end():
     assert sent[0]["status"] == 413
 
 
+def test_a_caller_that_hangs_up_reaches_nothing():
+    import asyncio
+
+    async def receive():
+        return {"type": "http.disconnect"}
+
+    async def never(*_):
+        raise AssertionError("there is no request to answer")
+
+    asyncio.run(LimitRequestSize(never, 5000)({"type": "http"}, receive, never))
+
+
+def test_the_rate_limit_forgets_old_minutes_and_old_ids(monkeypatch):
+    now = 1_800_000_000
+    monkeypatch.setattr("swarmsec.node.rate_limit.time.time", lambda: now)
+    limiter = RateLimiter()
+    assert [limiter.check_and_consume("a", f"m{i}") for i in range(6)] == [True] * 5 + [False]
+    assert limiter.check_and_consume("b", "other")
+    now += 60
+    assert not limiter.check_and_consume("a", "m0")  # a replay
+    assert limiter.check_and_consume("a", "m5")
+    now += 8 * 86400
+    assert limiter.check_and_consume("a", "m6")
+    assert not limiter.is_replay("m0")
+    assert len(limiter.epochs) == 1
+
+
 def test_one_sender_can_not_fill_the_node(swarm, monkeypatch):
     monkeypatch.setattr(node, "MAX_MESSAGES_PER_SENDER", 3)
     loud, other = swarm[:2]
@@ -114,6 +167,102 @@ def test_one_sender_can_not_fill_the_node(swarm, monkeypatch):
 def test_a_wrong_poll_interval_stops_the_node(value, monkeypatch):
     monkeypatch.setenv("SWARMSEC_POLL_SECONDS", value)
     with pytest.raises(ConfigurationError), TestClient(node.app):
+        pass
+
+
+def test_a_refused_request_does_not_repeat_the_secret(swarm):
+    with TestClient(registrar_app) as client:
+        reply = client.post("/register", json={"org_id": 1, "enrolment_secret": "s3cret"})
+        assert reply.status_code == 422
+        assert "s3cret" not in reply.text
+
+
+# ---- What an operator connects to the node ----
+
+
+def test_webhooks_and_the_stream_hear_of_new_reports(swarm, monkeypatch):
+    calls = []
+
+    class Client(httpx.AsyncClient):
+        def __init__(self, **_):
+            super().__init__(transport=httpx.MockTransport(self.answer))
+
+        @staticmethod
+        def answer(request):
+            if request.url.host == "down.example":
+                raise httpx.ConnectError("down")
+            calls.append(json.loads(request.content))
+            return httpx.Response(200)
+
+    monkeypatch.setattr(node, "_WEBHOOKS", set())
+    pattern = "[url:value = 'https://evil.example/stage2']"  # each further source adds 1.2
+    with TestClient(node.app, headers=OPERATOR) as client:
+        monkeypatch.setattr(node.httpx, "AsyncClient", Client)
+        for url in ("https://down.example/", "https://soar.example/hook"):
+            assert client.post("/webhooks", json={"url": url}).status_code == 200
+        with client.websocket_connect("/feed/stream") as stream:
+            assert stream.receive_json()["total_messages"] == 0
+            for i, org in enumerate(swarm[:4], start=1):
+                assert client.post("/gossip", json=org.message(indicator(pattern))).status_code == 200
+                assert stream.receive_json()["total_messages"] == i
+        assert [c["data"]["local_corroboration_score"] for c in calls] == [3.6]
+        assert "ADVISORY ONLY" in calls[0]["advisory_disclaimer"]
+        peers = client.get("/analytics/peers").json().values()
+        assert [p["high_trust_contributions"] for p in peers] == [1, 1, 1, 1]
+        monkeypatch.setattr(node, "MAX_WEBHOOKS", 2)
+        assert client.post("/webhooks", json={"url": "https://third.example"}).status_code == 409
+
+
+def test_a_revocation_from_a_peer_counts_only_with_the_registrars_signatures(swarm, monkeypatch):
+    registrar = swarm.registrar
+    credentials = [org.credential.credential_id for org in swarm]
+    with TestClient(node.app, headers=OPERATOR) as client:
+        for org in swarm[:2]:
+            client.post("/gossip", json=org.message(indicator("[url:value = 'x']")))
+
+        def score():
+            return client.get("/feed").json()["ranked_indicators"][0]["independent_sources"]
+
+        assert score() == 2
+
+        def send(update):
+            return client.post("/gossip/revocation", json=update.model_dump(mode="json"))
+
+        forged = [
+            update_status(credentials[0], "revoked", registrar.private[0]),
+            update_status(credentials[0], "revoked", generate_keypair()[0], generate_keypair()[0]),
+            update_status(credentials[0], "active", *registrar.private[:2]),
+        ]
+        assert [send(update).status_code for update in forged] == [400, 400, 400]
+        real = update_status(credentials[0], "revoked", *registrar.private[:2])
+        assert send(real).json() == {"status": "revoked_locally"}
+        assert send(real).json() == {"status": "already_revoked"}
+        assert score() == 1  # the feed kept in memory is renewed
+        again = client.post("/gossip", json=swarm[0].message(indicator("[url:value = 'y']")))
+        assert "revoked" in again.json()["detail"]
+        node._VERIFIER.registrar.view = None
+        assert send(update_status(credentials[1], "revoked", *registrar.private[:2])).status_code == 503
+
+
+def test_peers_can_not_grow_without_a_limit(monkeypatch):
+    monkeypatch.setenv("SWARMSEC_ACCEPT_PEER_ANNOUNCEMENTS", "1")
+    monkeypatch.setattr(node, "_PEERS", [])
+    monkeypatch.setattr(node, "MAX_PEERS", 1)
+    client = TestClient(node.app)
+    codes = [
+        client.post("/peers/register", json={"peer_url": f"https://{name}.example"}).status_code
+        for name in "aab"
+    ]
+    assert codes == [200, 200, 409]
+
+
+def test_an_empty_token_file_never_opens_the_node(tmp_path, monkeypatch):
+    monkeypatch.delenv("SWARMSEC_NODE_TOKEN")
+    monkeypatch.setattr(access, "_token", None)
+    client = TestClient(node.app)  # without its start
+    assert client.get("/feed", headers={"Authorization": "Bearer None"}).status_code == 401
+    (tmp_path / "swarmsec_node.token").write_text(" \n")
+    with pytest.raises(RuntimeError, match="empty"), TestClient(node.app):
         pass
 
 
@@ -150,6 +299,22 @@ def test_a_refused_message_is_not_asked_for_again(swarm):
 
     assert sync(peer, offer=refuse, rounds=3) == [0, 0, 0]
     assert asked == [[message["envelope"]["message_id"], "never-sent"]]
+
+
+def test_a_peer_can_not_make_us_ask_for_junk(swarm):
+    message = swarm[0].message(indicator("[url:value = 'x']"))
+    wanted = message["envelope"]["message_id"]
+    asked = []
+
+    def peer(request):
+        if request.url.path == "/messages/ids":
+            return httpx.Response(200, json=[wanted, "known", 7, None, ["x"], "y" * 101])
+        asked.append(json.loads(request.content)["ids"])
+        known = {**message, "envelope": {**message["envelope"], "message_id": "known"}}
+        return httpx.Response(200, json=[known, message])
+
+    assert sync(peer, known={"known"}) == [1]
+    assert asked == [[wanted]]
 
 
 def test_an_endless_answer_is_cut_off(monkeypatch):
