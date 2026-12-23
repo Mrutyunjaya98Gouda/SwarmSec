@@ -8,6 +8,7 @@
 
 const { spawn } = require("node:child_process");
 const fs = require("node:fs");
+const http = require("node:http");
 const net = require("node:net");
 const os = require("node:os");
 const path = require("node:path");
@@ -47,6 +48,22 @@ async function waitFor(what, check, seconds = 30) {
   throw new Error(`Timed out waiting for ${what}${cause}`);
 }
 
+// Everything that the browser engine wants from the outside goes to this proxy, which only notes it.
+const outside = { port: 0, requests: [] };
+async function watchTheOutside() {
+  const proxy = http.createServer((request, response) => {
+    outside.requests.push(request.url);
+    response.writeHead(502).end();
+  });
+  proxy.on("connect", (request, socket) => {
+    outside.requests.push(request.url);
+    socket.destroy();
+  });
+  await new Promise((resolve) => proxy.listen(0, "127.0.0.1", resolve));
+  proxy.unref();
+  outside.port = proxy.address().port;
+}
+
 async function start(name) {
   const port = await freePort();
   const app = { name, log: "" };
@@ -57,6 +74,7 @@ async function start(name) {
       "--insecure-test-keystore",
       `--user-data-dir=${path.join(root, name)}`,
       `--remote-debugging-port=${port}`,
+      `--proxy-server=http://127.0.0.1:${outside.port}`,
     ],
     { stdio: ["ignore", "pipe", "pipe"], detached: process.platform !== "win32" }
   );
@@ -138,6 +156,7 @@ function assert(ok, message) {
 }
 
 async function main() {
+  await watchTheOutside();
   const host = await start("host");
   const guest = await start("guest");
   await host.sees("Start LAN Host Session");
@@ -191,6 +210,8 @@ async function main() {
   await host.sees("203.0.113.77");
   await host.screenshot("report");
   assert(true, "the host shows the report");
+  await new Promise((resolve) => setTimeout(resolve, 5000));
+  assert(outside.requests.length === 0, `the app asks nobody outside (${outside.requests})`);
 }
 
 function stopAll() {

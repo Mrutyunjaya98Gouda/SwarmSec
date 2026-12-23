@@ -25,6 +25,10 @@ protocol.registerSchemesAsPrivileged([
 ]);
 
 function restrictSession(): void {
+  // Otherwise the app downloads a dictionary from Google, even with "spellcheck: false" below.
+  session.defaultSession.setSpellCheckerEnabled(false);
+  session.defaultSession.setSpellCheckerLanguages([]);
+
   const root = path.resolve(__dirname, "..", "..", "dist");
   protocol.handle(APP_SCHEME, (request) => serveAppFile(root, request.url));
 
