@@ -6,7 +6,7 @@ SwarmSec lets organizations that trust each other to some degree exchange report
 
 ![Three members have reported the same domain, and the app shows what they wrote and how the score came about](docs/images/reports.png)
 
-**State: beta.** What is open is in [docs/READINESS.md](docs/READINESS.md): the packages are not signed, and nobody has tested the app on two real laptops. There has been no independent security review.
+**State: beta.** What was checked and what was not is in [docs/READINESS.md](docs/READINESS.md). The packages are not signed. There has been no independent security review.
 
 > SwarmSec only advises. The score says how many members agree, not that they are right. It never blocks anything by itself.
 

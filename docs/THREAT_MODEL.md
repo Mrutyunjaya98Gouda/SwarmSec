@@ -67,4 +67,4 @@ Each test fails without the protection. Names of Python tests begin with `test_`
 
 ## Not tested
 
-Two real laptops in a real Wi-Fi with their firewalls ([how to](TWO_LAPTOP_LAN_TEST.md)), a relay behind the proxy of a hosting company, a real power cut, and Windows and macOS beyond one exchange between two copies of the app in CI.
+More than one pair of real laptops ([how to](TWO_LAPTOP_LAN_TEST.md)), a relay behind the proxy of a hosting company, a real power cut, and Windows and macOS beyond one exchange between two copies of the app in CI.
