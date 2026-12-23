@@ -54,8 +54,11 @@ function derUtcTime(date: Date): Buffer {
 }
 
 function derInteger(raw: Buffer): Buffer {
-  const unsigned = (raw[0] & 0x80) !== 0 ? Buffer.concat([Buffer.from([0x00]), raw]) : raw;
-  return derTlv(0x02, unsigned);
+  // DER wants the shortest form: no leading zeros, except one that keeps the number positive.
+  let start = 0;
+  while (start < raw.length - 1 && raw[start] === 0) start += 1;
+  const digits = raw.subarray(start);
+  return derTlv(0x02, digits[0] & 0x80 ? Buffer.concat([Buffer.from([0]), digits]) : digits);
 }
 
 function derBitString(raw: Buffer): Buffer {
