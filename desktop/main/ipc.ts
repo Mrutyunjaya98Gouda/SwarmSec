@@ -2,11 +2,9 @@
  * Narrow, Zod-validated IPC handler registry for Electron Main Process.
  */
 
-import crypto from "node:crypto";
 import { ipcMain, type BrowserWindow } from "electron";
 import { z } from "zod";
 import type { ConnectionState, ConnectionTransport, LinkMode } from "../shared/events";
-import { derivePeerId } from "../shared/identity";
 import {
   detectInviteKind,
   parseInternetInviteToken,
@@ -23,28 +21,25 @@ import {
   type RegistrarCredential,
 } from "../shared/registrar";
 import {
-  computePayloadHash,
   formatAsStixPattern,
   IndicatorTypeSchema,
   normalizeIndicator,
   OpinionVerdictSchema,
-  REPORT_SCHEMA_VERSION,
   ReportCategorySchema,
   ReportSeveritySchema,
   SignedThreatMessageSchema,
   TlpLabelSchema,
   tlpLabelToMarkingRef,
-  validateSignedMessageStructure,
   type SignedThreatMessage,
   type StixIndicator,
   type StixOpinion,
   type StixSighting,
 } from "../shared/reports";
-import { isFromTheFuture } from "../shared/trust";
 import type { SwarmSecDatabase } from "./database";
-import { verifyCanonicalSignature, type IdentityKeyStore } from "./keyStore";
+import type { IdentityKeyStore } from "./keyStore";
 import { LanSignalingClient } from "./lanClient";
 import { createLogger } from "./logger";
+import { createSignedMessage, verifyMessage, type NewObject } from "./messages";
 import { RegistrarClient } from "./registrarClient";
 import { isCredentialExpired, spkiDerB64ToRaw32B64 } from "./registrarCrypto";
 import { InternetRelayClient } from "./relayClient";
@@ -521,25 +516,14 @@ export function registerIpcHandlers(deps: {
     }
   });
 
-  const signAndStore = (
-    payload: StixIndicator | StixSighting | StixOpinion,
-    nowIso: string
-  ): SignedThreatMessage => {
+  const signAndStore = (object: NewObject, nowIso: string): SignedThreatMessage => {
     const ks = requireKeyStore();
-    const identity = ks.getSummary();
     const localCred = getLocalActiveCredential();
-    const envelope = {
-      schema_version: REPORT_SCHEMA_VERSION,
-      credential_id: identity.peerId,
-      sender_public_key_b64: identity.publicKeyB64,
-      sequence_number: database.nextSequenceNumber(identity.peerId),
+    const signed = createSignedMessage(ks, object, {
+      sequenceNumber: database.nextSequenceNumber(ks.getSummary().peerId),
       timestamp: nowIso,
-      message_id: `msg-${crypto.randomUUID()}`,
-      payload_hash: computePayloadHash(payload),
-      ...(localCred ? { registrar_credential_id: localCred.credential_id } : {}),
-    };
-    const signature = ks.signCanonical(envelope);
-    const signed: SignedThreatMessage = { envelope, signature, payload };
+      registrarCredentialId: localCred?.credential_id,
+    });
     database.saveMessage(signed, true, "local", localCred ? "verified" : "unregistered");
     return signed;
   };
@@ -555,10 +539,9 @@ export function registerIpcHandlers(deps: {
     const validUntil = new Date(now.getTime() + input.ttlHours * 3600_000).toISOString();
     const trimmedRef = input.externalRef?.trim();
 
-    const payload: StixIndicator = {
+    const payload: Omit<StixIndicator, "id"> = {
       spec_version: "2.1",
       type: "indicator",
-      id: `indicator--${crypto.randomUUID()}`,
       created: nowIso,
       modified: nowIso,
       name: `${input.category.toUpperCase()} (${input.severity}): ${normalized.value}`,
@@ -582,10 +565,9 @@ export function registerIpcHandlers(deps: {
     const nowIso = new Date().toISOString();
     const trimmedRef = input.externalRef?.trim();
 
-    const payload: StixSighting = {
+    const payload: Omit<StixSighting, "id"> = {
       spec_version: "2.1",
       type: "sighting",
-      id: `sighting--${crypto.randomUUID()}`,
       created: nowIso,
       modified: nowIso,
       sighting_of_ref: input.sightingOfRef,
@@ -606,10 +588,9 @@ export function registerIpcHandlers(deps: {
     const input = CreateOpinionSchema.parse(raw);
     const nowIso = new Date().toISOString();
 
-    const payload: StixOpinion = {
+    const payload: Omit<StixOpinion, "id"> = {
       spec_version: "2.1",
       type: "opinion",
-      id: `opinion--${crypto.randomUUID()}`,
       created: nowIso,
       modified: nowIso,
       opinion: input.verdict,
@@ -627,24 +608,11 @@ export function registerIpcHandlers(deps: {
       transportMode: LinkMode | "local" | "simulation";
     };
 
-    const structureCheck = validateSignedMessageStructure(message);
-    let signatureValid = false;
-    if (structureCheck.ok) {
-      const derived = derivePeerId(message.envelope.sender_public_key_b64);
-      if (derived === message.envelope.credential_id) {
-        signatureValid = verifyCanonicalSignature(
-          message.envelope.sender_public_key_b64,
-          message.envelope,
-          message.signature
-        );
-      }
-    } else {
-      logger.warn("Rejected malformed STIX threat message", { reason: structureCheck.reason });
+    const check = verifyMessage(message);
+    if (!check.ok) {
+      logger.warn("Refused a threat message", { reason: check.reason });
     }
-    if (signatureValid && isFromTheFuture(message.envelope.timestamp)) {
-      logger.warn("Rejected threat message dated in the future");
-      signatureValid = false;
-    }
+    let signatureValid = check.ok;
 
     const settings = database.getSettings();
     const localReg = getActiveLocalRegistrarRecord();

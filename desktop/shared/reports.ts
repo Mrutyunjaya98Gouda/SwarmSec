@@ -11,9 +11,11 @@
 
 import { z } from "zod";
 import { canonicalizeBytes } from "./canonicalize";
-import { sha256Hex } from "./hash";
+import { sha256Bytes, sha256Hex } from "./hash";
+import { PEER_ID_REGEX } from "./identity";
 
-export const REPORT_SCHEMA_VERSION = 1 as const;
+/** 2: the IDs of messages and objects are derived from their content. */
+export const REPORT_SCHEMA_VERSION = 2 as const;
 
 // Official STIX 2.1 TLP Marking-Definition UUIDs (CLEAR & GREEN only — AGENTS.md constraint)
 export const TLP_CLEAR_MARKING_ID =
@@ -198,7 +200,7 @@ export const StixIdentitySchema = z.object({
   id: z.string().regex(/^identity--[0-9a-zA-Z_-]{4,80}$/),
   created: IsoTimestampSchema,
   modified: IsoTimestampSchema,
-  name: z.string().regex(/^peer-[a-f0-9]{12}$/),
+  name: z.string().regex(PEER_ID_REGEX),
   identity_class: z.literal("organization"),
 });
 export type StixIdentity = z.infer<typeof StixIdentitySchema>;
@@ -328,6 +330,31 @@ export function computePayloadHash(payload: CtiPayload): string {
   return sha256Hex(canonicalizeBytes(payload));
 }
 
+type WithoutId<T> = T extends unknown ? Omit<T, "id"> : never;
+
+/**
+ * The ID that this sender must give to this object. Opinions and sightings name a report by its
+ * ID. If the sender could choose it, one ID could stand for different reports on different peers.
+ * The sender is part of it, so a copy of a report under another key can't take its ID.
+ */
+export function deriveObjectId(senderPublicKeyB64: string, object: WithoutId<CtiPayload>): string {
+  const { id: _ignored, ...content } = object as CtiPayload;
+  const hash = sha256Bytes(
+    canonicalizeBytes({ type: "swarmsec-object-v2", sender: senderPublicKeyB64, object: content })
+  ).slice(0, 16);
+  // STIX needs a UUID. Version 8 is the one for custom hashes (RFC 9562).
+  hash[6] = (hash[6] & 0x0f) | 0x80;
+  hash[8] = (hash[8] & 0x3f) | 0x80;
+  const hex = Array.from(hash, (b) => b.toString(16).padStart(2, "0")).join("");
+  const uuid = hex.replace(/^(.{8})(.{4})(.{4})(.{4})(.{12})$/, "$1-$2-$3-$4-$5");
+  return `${object.type}--${uuid}`;
+}
+
+export function deriveMessageId(envelope: Omit<SignableEnvelope, "message_id">): string {
+  const { message_id: _ignored, ...content } = envelope as SignableEnvelope;
+  return `msg-${sha256Hex(canonicalizeBytes(content))}`;
+}
+
 export function validateSignedMessageStructure(
   msg: SignedThreatMessage
 ): { ok: true } | { ok: false; reason: string } {
@@ -342,6 +369,12 @@ export function validateSignedMessageStructure(
   const computedHash = computePayloadHash(msg.payload);
   if (computedHash !== msg.envelope.payload_hash.toLowerCase()) {
     return { ok: false, reason: "Payload hash mismatch (possible tampering)." };
+  }
+  if (
+    msg.payload.id !== deriveObjectId(msg.envelope.sender_public_key_b64, msg.payload) ||
+    msg.envelope.message_id !== deriveMessageId(msg.envelope)
+  ) {
+    return { ok: false, reason: "ID does not belong to this content." };
   }
 
   return { ok: true };

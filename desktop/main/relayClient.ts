@@ -14,6 +14,7 @@ import { sha256Hex } from "../shared/hash";
 import { derivePeerId } from "../shared/identity";
 import {
   HEARTBEAT_INTERVAL_MS,
+  joinProof,
   MAX_SIGNALING_MESSAGE_BYTES,
   parseInternetInviteToken,
   PROTOCOL_VERSION,
@@ -90,6 +91,9 @@ export class InternetRelayClient {
   private ws: WebSocket | null = null;
   private authenticated = false;
   private intentionalClose = false;
+  /** Only a session that once worked is worth reconnecting to without being asked. */
+  private wasConnected = false;
+  private abortPendingConnect: (() => void) | null = null;
 
   private lastInviteCode = "";
   private lastRelayUrl = "";
@@ -125,7 +129,13 @@ export class InternetRelayClient {
   }
 
   public async connect(inviteCode: string, explicitRelayUrl?: string): Promise<InternetJoinResult> {
-    await this.disconnectInternal(true);
+    this.wasConnected = false;
+    this.reconnectAttempt = 0;
+    return this.open(inviteCode, explicitRelayUrl);
+  }
+
+  private async open(inviteCode: string, explicitRelayUrl?: string): Promise<InternetJoinResult> {
+    this.disconnectInternal();
 
     const parsedInvite = parseInternetInviteToken(inviteCode);
     if (!parsedInvite.ok) {
@@ -140,7 +150,6 @@ export class InternetRelayClient {
     this.lastInviteCode = parsedInvite.normalizedToken;
     this.lastRelayUrl = normalizedRelayUrl;
     this.roomId = parsedInvite.roomId;
-    this.reconnectAttempt = 0;
 
     return this.openAndAuthenticate(
       normalizedRelayUrl,
@@ -214,12 +223,13 @@ export class InternetRelayClient {
   }
 
   public async disconnect(): Promise<void> {
-    await this.disconnectInternal(true);
+    this.disconnectInternal();
     this.callbacks.onStateChange("disconnected", "Left internet relay session");
   }
 
-  private async disconnectInternal(intentional: boolean): Promise<void> {
-    this.intentionalClose = intentional;
+  private disconnectInternal(): void {
+    this.intentionalClose = true;
+    this.abortPendingConnect?.();
     this.authenticated = false;
     if (this.heartbeatTimer) {
       clearInterval(this.heartbeatTimer);
@@ -234,6 +244,8 @@ export class InternetRelayClient {
     if (ws) {
       try {
         ws.removeAllListeners();
+        // Closing a socket that is still connecting emits an error, which must not be fatal.
+        ws.on("error", () => {});
         if (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING) {
           ws.close(1000, "Client disconnect");
         }
@@ -287,8 +299,15 @@ export class InternetRelayClient {
         } catch {
           // ignore
         }
+        this.abortPendingConnect = null;
         this.callbacks.onStateChange("error", message);
         reject(new Error(message));
+      };
+      this.abortPendingConnect = () => {
+        this.abortPendingConnect = null;
+        settled = true;
+        clearTimeout(timeout);
+        reject(new Error("The connection attempt was cancelled."));
       };
 
       const timeout = setTimeout(() => {
@@ -411,11 +430,15 @@ export class InternetRelayClient {
           this.pairwiseKey = pairwiseKey;
 
           // 4. Sign nonce with Joiner Ed25519 key & send encrypted auth_response
-          const nonceSignature = this.keyStore.signCanonical({
-            nonce: wire.nonce,
-            sessionId: wire.sessionId,
-            peerId: identity.peerId,
-          });
+          const nonceSignature = this.keyStore.signCanonical(
+            joinProof({
+              nonce: wire.nonce,
+              sessionId: wire.sessionId,
+              peerId: identity.peerId,
+              hostPeerId: wire.hostPeerId,
+              channel: roomId,
+            })
+          );
           const registrarCredential = this.callbacks.getLocalRegistrarCredential?.();
           const authResponse: SignalingMessage = {
             v: PROTOCOL_VERSION,
@@ -451,7 +474,9 @@ export class InternetRelayClient {
             if (!settled) {
               settled = true;
               clearTimeout(timeout);
+              this.abortPendingConnect = null;
               this.authenticated = true;
+              this.wasConnected = true;
               this.reconnectAttempt = 0;
               this.startHeartbeat();
               this.callbacks.onStateChange(
@@ -466,7 +491,7 @@ export class InternetRelayClient {
         }
       });
 
-      ws.once("error", (err) => {
+      ws.on("error", (err) => {
         if (!settled) {
           fail(`Could not connect to internet relay (${relayUrl}): ${err.message}`);
         } else {
@@ -478,14 +503,13 @@ export class InternetRelayClient {
         if (!settled) {
           const reason = reasonBuf.toString("utf8") || "Relay closed connection";
           fail(`Internet relay connection closed: ${reason}`);
-          return;
         }
         this.authenticated = false;
         if (this.heartbeatTimer) {
           clearInterval(this.heartbeatTimer);
           this.heartbeatTimer = null;
         }
-        if (!this.intentionalClose) {
+        if (!this.intentionalClose && this.wasConnected) {
           this.scheduleReconnect();
         }
       });
@@ -622,11 +646,11 @@ export class InternetRelayClient {
     this.reconnectAttempt += 1;
     this.callbacks.onStateChange(
       "reconnecting",
-      `Relay connection lost — retrying in ${Math.round(delay / 1000)}s (attempt ${this.reconnectAttempt})…`
+      `Relay connection lost — retrying in ${delay / 1000}s (attempt ${this.reconnectAttempt})…`
     );
     this.reconnectTimer = setTimeout(() => {
       if (this.intentionalClose) return;
-      void this.connect(this.lastInviteCode, this.lastRelayUrl).catch((err) => {
+      void this.open(this.lastInviteCode, this.lastRelayUrl).catch((err) => {
         logger.warn("Internet relay reconnect attempt failed", {
           error: err instanceof Error ? err.message : String(err),
         });

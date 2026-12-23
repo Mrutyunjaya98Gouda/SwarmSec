@@ -24,6 +24,7 @@ import { derivePeerId } from "../shared/identity";
 import {
   HEARTBEAT_INTERVAL_MS,
   HEARTBEAT_TIMEOUT_MS,
+  joinProof,
   MAX_DIRECT_MESH_PEERS,
   MAX_FAILED_JOINS_PER_MINUTE,
   MAX_SESSION_PEERS,
@@ -443,31 +444,18 @@ export class LanSignalingServer {
 
         const sigValid = verifyCanonicalSignature(
           msg.publicKeyB64,
-          { nonce, sessionId: this.sessionId, peerId: msg.peerId },
+          joinProof({
+            nonce,
+            sessionId: this.sessionId,
+            peerId: msg.peerId,
+            hostPeerId: this.hostPeer.peerId,
+            channel: this.tlsIdentity.fingerprintHex,
+          }),
           msg.nonceSignature
         );
         if (!sigValid) {
           this.recordFailedAttempt(remoteIp);
           this.sendAuthErrorAndClose(ws, "INVALID_SIGNATURE", "Ed25519 challenge signature verification failed.");
-          return;
-        }
-
-        if (msg.peerId === this.hostPeer.peerId || this.clients.has(msg.peerId)) {
-          this.sendAuthErrorAndClose(
-            ws,
-            "DUPLICATE_PEER",
-            "A peer with this cryptographic identity is already connected to this session."
-          );
-          return;
-        }
-
-        // Total session capacity INCLUDING the host
-        if (1 + this.clients.size >= MAX_SESSION_PEERS) {
-          this.sendAuthErrorAndClose(
-            ws,
-            "SESSION_FULL",
-            `Session reached maximum participant limit (${MAX_SESSION_PEERS} total including host).`
-          );
           return;
         }
 
@@ -495,6 +483,31 @@ export class LanSignalingServer {
           } finally {
             authInProgress = false;
           }
+        }
+
+        // Checked last, because things change while the credential is being verified: this socket may
+        // have closed, the same peer may have joined through another one, or the host may have stopped.
+        if (ws.readyState !== WebSocket.OPEN || !this.wss) {
+          ws.terminate();
+          return;
+        }
+        if (msg.peerId === this.hostPeer.peerId || this.clients.has(msg.peerId)) {
+          this.sendAuthErrorAndClose(
+            ws,
+            "DUPLICATE_PEER",
+            "A peer with this cryptographic identity is already connected to this session."
+          );
+          return;
+        }
+
+        // Total session capacity INCLUDING the host
+        if (1 + this.clients.size >= MAX_SESSION_PEERS) {
+          this.sendAuthErrorAndClose(
+            ws,
+            "SESSION_FULL",
+            `Session reached maximum participant limit (${MAX_SESSION_PEERS} total including host).`
+          );
+          return;
         }
 
         clearTimeout(authTimer);

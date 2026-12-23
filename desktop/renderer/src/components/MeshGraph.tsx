@@ -1,3 +1,4 @@
+import { shortPeerId } from "@shared/identity";
 import { useEffect, useRef, useState } from "react";
 import * as d3 from "d3";
 import { ZoomIn, ZoomOut, Maximize2, RotateCcw, Play, Pause } from "lucide-react";
@@ -202,7 +203,7 @@ export function MeshGraph({
       .attr("font-family", "JetBrains Mono, monospace")
       .attr("font-size", 10)
       .style("pointer-events", "none")
-      .text((d) => (d.isLocal ? `${d.id} (you)` : d.id));
+      .text((d) => (d.isLocal ? `${shortPeerId(d.id)} (you)` : shortPeerId(d.id)));
 
     const simulation = d3
       .forceSimulation<MeshNode>(simNodes)

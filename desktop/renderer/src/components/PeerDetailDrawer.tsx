@@ -53,7 +53,7 @@ export function PeerDetailDrawer({
             </Badge>
             {peer.peerId === localPeerId && <Badge variant="info">LOCAL DEVICE</Badge>}
           </div>
-          <h3 className="mt-2 font-mono text-sm font-bold text-foreground">{peer.peerId}</h3>
+          <h3 className="mt-2 break-all font-mono text-sm font-bold text-foreground">{peer.peerId}</h3>
         </div>
         <Button variant="ghost" size="icon" onClick={onClose} aria-label="Close peer details">
           <X className="h-4 w-4" />

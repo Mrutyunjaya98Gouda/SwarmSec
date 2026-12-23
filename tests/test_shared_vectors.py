@@ -92,3 +92,17 @@ def test_shared_scoring_vectors():
             first_seen={m["message_id"]: m["first_seen"] for m in vec["messages"] if "first_seen" in m},
         )
         assert result == vec["expected"], f"Vector {vec['name']} mismatched Python oracle"
+
+
+def test_shared_content_ids():
+    examples = json.loads(VECTORS_PATH.with_name("content_ids.json").read_text(encoding="utf-8"))
+    envelope = examples["messages"][0]["envelope"]
+    for example in examples["objects"]:
+        message = SwarmSecMessage(
+            envelope=envelope, payload=example["object"]
+        )
+        message.envelope.credential_id = example["sender"]
+        assert message.derive_object_id() == example["object"]["id"]
+    message = SwarmSecMessage(envelope=envelope, payload=examples["objects"][-1]["object"])
+    assert message.derive_message_id() == envelope["message_id"]
+    assert message.compute_payload_hash() == envelope["payload_hash"]

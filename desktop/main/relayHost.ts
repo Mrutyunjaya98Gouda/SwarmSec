@@ -22,6 +22,7 @@ import {
   HEARTBEAT_INTERVAL_MS,
   HEARTBEAT_TIMEOUT_MS,
   hexDigestToBase64Url,
+  joinProof,
   MAX_DIRECT_MESH_PEERS,
   MAX_FAILED_JOINS_PER_MINUTE,
   MAX_SESSION_PEERS,
@@ -268,7 +269,7 @@ export class InternetRelayHost {
         this.handleWireMessage(wire);
       });
 
-      ws.once("error", (err) => {
+      ws.on("error", (err) => {
         if (!settled) {
           fail(new Error(`Could not connect to internet relay (${normalizedUrl}): ${err.message}`));
         } else {
@@ -801,20 +802,17 @@ export class InternetRelayHost {
 
     const nonceValid = verifyCanonicalSignature(
       auth.publicKeyB64,
-      { nonce: entry.nonce, sessionId: this.sessionId, peerId: auth.peerId },
+      joinProof({
+        nonce: entry.nonce,
+        sessionId: this.sessionId,
+        peerId: auth.peerId,
+        hostPeerId: this.hostPeer.peerId,
+        channel: this.roomId,
+      }),
       auth.nonceSignature
     );
     if (!nonceValid) {
       this.rejectPending(entry, "INVALID_SIGNATURE", "Invalid Ed25519 challenge signature.");
-      return;
-    }
-
-    if (this.admitted.size + 1 >= MAX_SESSION_PEERS && !this.admitted.has(auth.peerId)) {
-      this.rejectPending(
-        entry,
-        "SESSION_FULL",
-        `Session reached maximum capacity (${MAX_SESSION_PEERS} peers including host).`
-      );
       return;
     }
 
@@ -839,6 +837,15 @@ export class InternetRelayHost {
 
     // Ensure pending entry was not evicted/timed out during async verification
     if (this.pending.get(entry.peerId) !== entry || !this.isRunning()) {
+      return;
+    }
+    // Checked last: others may have joined while the credential was being verified.
+    if (this.admitted.size + 1 >= MAX_SESSION_PEERS && !this.admitted.has(auth.peerId)) {
+      this.rejectPending(
+        entry,
+        "SESSION_FULL",
+        `Session reached maximum capacity (${MAX_SESSION_PEERS} peers including host).`
+      );
       return;
     }
 

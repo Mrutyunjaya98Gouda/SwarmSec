@@ -1,16 +1,24 @@
 """Pydantic models for SwarmSec node messages and STIX 2.1 objects."""
 
+import base64
 import hashlib
 from enum import Enum
 from typing import Annotated, Any, Literal
-from uuid import uuid4
+from uuid import UUID, uuid4
 
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from pydantic import BaseModel, Field
 
+from swarmsec.crypto.canonicalize import canonicalize
+from swarmsec.crypto.keys import sign
 from swarmsec.crypto.timeutil import utc_now_iso
 
 # Receivers index messages by these IDs and ask the registrar about credential IDs.
 WireId = Annotated[str, Field(pattern=r"^[A-Za-z0-9_-]{1,128}$")]
+
+# 2: the IDs of messages and objects are derived from their content.
+MESSAGE_VERSION = 2
+
 
 # -------------------------------------------------------------------------
 # Constrained STIX 2.1 Models
@@ -64,6 +72,7 @@ class StixOpinion(BaseModel):
 
 class SignableEnvelopeFields(BaseModel):
     """The fields of the envelope that are canonicalized and signed."""
+    schema_version: Literal[1, 2] = MESSAGE_VERSION
     credential_id: WireId
     sequence_number: int
     timestamp: str = Field(default_factory=utc_now_iso)
@@ -86,6 +95,35 @@ class SwarmSecMessage(BaseModel):
 
     def compute_payload_hash(self) -> str:
         """Compute the SHA-256 hash of the canonicalized payload."""
-        from swarmsec.crypto.canonicalize import canonicalize
         payload_bytes = canonicalize(self.payload.model_dump(mode="json"))
         return hashlib.sha256(payload_bytes).hexdigest()
+
+    def derive_object_id(self) -> str:
+        """The ID that this sender must give to this object.
+
+        Opinions name a report by its ID. If the sender could choose it, one ID could stand for
+        different reports on different nodes. The sender is part of it, so a copy of a report
+        from another sender can't take its ID.
+        """
+        digest = bytearray(hashlib.sha256(canonicalize({
+            "type": "swarmsec-object-v2",
+            "sender": self.envelope.credential_id,
+            "object": self.payload.model_dump(mode="json", exclude={"id"}),
+        })).digest()[:16])
+        # STIX needs a UUID. Version 8 is the one for custom hashes (RFC 9562).
+        digest[6] = digest[6] & 0x0F | 0x80
+        digest[8] = digest[8] & 0x3F | 0x80
+        return f"{self.payload.type}--{UUID(bytes=bytes(digest))}"
+
+    def derive_message_id(self) -> str:
+        envelope = self.envelope.model_dump(mode="json", exclude={"message_id"})
+        return f"msg-{hashlib.sha256(canonicalize(envelope)).hexdigest()}"
+
+    def seal(self, key: Ed25519PrivateKey) -> "SwarmSecMessage":
+        """Fill in both IDs and the payload hash, and sign."""
+        self.payload.id = self.derive_object_id()
+        self.envelope.payload_hash = self.compute_payload_hash()
+        self.envelope.message_id = self.derive_message_id()
+        signature = sign(key, canonicalize(self.envelope.model_dump_for_signature()))
+        self.signature = base64.b64encode(signature).decode("ascii")
+        return self

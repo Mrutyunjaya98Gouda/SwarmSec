@@ -19,6 +19,7 @@ import type {
   LinkMode,
   StoredThreatRecord,
 } from "../shared/events";
+import { derivePeerId } from "../shared/identity";
 import type { LocalRegistrarRecord, PeerRegistrarStatus } from "../shared/registrar";
 import type { SignedThreatMessage } from "../shared/reports";
 import { DEFAULT_TRUST_THRESHOLDS } from "../shared/trust";
@@ -335,8 +336,13 @@ export class SwarmSecDatabase {
     while (stmt.step()) {
       const row = stmt.get();
       try {
+        const message = JSON.parse(String(row[0])) as SignedThreatMessage;
+        // Version 1 had shorter sender IDs. Without this, an organization counts twice after the update.
+        if ((message.envelope.schema_version as number) === 1) {
+          message.envelope.credential_id = derivePeerId(message.envelope.sender_public_key_b64);
+        }
         out.push({
-          message: JSON.parse(String(row[0])) as SignedThreatMessage,
+          message,
           signatureValid: Number(row[1]) === 1,
           receivedAt: String(row[2]),
           transportMode: String(row[3]) as StoredThreatRecord["transportMode"],

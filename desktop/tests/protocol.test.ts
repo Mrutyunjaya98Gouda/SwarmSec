@@ -26,7 +26,7 @@ describe("Signaling message & invite token validation", () => {
     const raw = JSON.stringify({
       v: PROTOCOL_VERSION,
       type: "heartbeat",
-      peerId: "peer-0123456789ab",
+      peerId: "peer-0123456789ab00000000000000000000",
       timestamp: new Date().toISOString(),
     });
     const res = parseSignalingMessage(raw);
@@ -88,12 +88,12 @@ describe("Secret redaction", () => {
     const obj = redactValue({
       inviteCode: `SWARM-ABCD-EF23-GH45-JK67.${pin}`,
       privateKeyPem: "-----BEGIN PRIVATE KEY-----\nSECRET\n-----END PRIVATE KEY-----",
-      peerId: "peer-0123456789ab",
+      peerId: "peer-0123456789ab00000000000000000000",
     }) as Record<string, unknown>;
 
     expect(obj.inviteCode).toBe("[REDACTED]");
     expect(obj.privateKeyPem).toBe("[REDACTED]");
-    expect(obj.peerId).toBe("peer-0123456789ab");
+    expect(obj.peerId).toBe("peer-0123456789ab00000000000000000000");
   });
 
   it("redacts internet invite tokens and E2EE/TURN secret keys", () => {
@@ -114,11 +114,11 @@ describe("Secret redaction", () => {
     const obj = redactValue({
       groupKeyB64: "SUPER_SECRET_GROUP_KEY",
       credential: "turn-secret-pass",
-      peerId: "peer-0123456789ab",
+      peerId: "peer-0123456789ab00000000000000000000",
     }) as Record<string, unknown>;
     expect(obj.groupKeyB64).toBe("[REDACTED]");
     expect(obj.credential).toBe("[REDACTED]");
-    expect(obj.peerId).toBe("peer-0123456789ab");
+    expect(obj.peerId).toBe("peer-0123456789ab00000000000000000000");
   });
 });
 
@@ -181,7 +181,7 @@ describe("Internet invite tokens and relay wire protocol", () => {
         v: RELAY_PROTOCOL_VERSION,
         type: "relay_encrypted_frame",
         roomId: "room-0123456789abcdef0123456789abcdef",
-        fromPeerId: "peer-0123456789ab",
+        fromPeerId: "peer-0123456789ab00000000000000000000",
         scope: "group",
         keyEpoch: 1,
         ivB64: "AAAAAAAAAAAAAAAA",

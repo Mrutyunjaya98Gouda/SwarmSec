@@ -13,7 +13,7 @@ import httpx
 from swarmsec.crypto.canonicalize import canonicalize
 from swarmsec.crypto.keys import deserialize_public_key, verify
 from swarmsec.crypto.timeutil import parse_iso8601
-from swarmsec.node.models import SwarmSecMessage
+from swarmsec.node.models import MESSAGE_VERSION, SwarmSecMessage
 from swarmsec.node.rate_limit import RateLimiter
 from swarmsec.registrar.credential import (
     is_credential_expired,
@@ -126,7 +126,7 @@ class MessageVerifier:
         which skips the rate limit.
 
         Checks (in order):
-          1. Payload hash matches envelope (tamper detection)
+          1. Payload hash matches envelope, and both IDs are derived from the content
           2. Credential ID is known in the registrar's transparency log
           3. Registrar Ed25519 2-of-3 signatures on the credential are valid
           4. Pseudonym's Ed25519 signature on the envelope is valid
@@ -134,10 +134,18 @@ class MessageVerifier:
           6. Timestamp is not in the future (beyond a small clock skew)
           7. Rate limit is not exceeded (and message_id is not a replay)
         """
+        if message.envelope.schema_version != MESSAGE_VERSION:
+            return False, "Unsupported message version"
+
         # 1. Verify payload hash matches envelope
         expected_hash = message.compute_payload_hash()
         if expected_hash != message.envelope.payload_hash:
             return False, "Payload hash mismatch"
+        if (
+            message.payload.id != message.derive_object_id()
+            or message.envelope.message_id != message.derive_message_id()
+        ):
+            return False, "ID does not belong to this content"
 
         # 2. Fetch credential info from log
         cred_info = await self._get_credential_from_log(message.envelope.credential_id)

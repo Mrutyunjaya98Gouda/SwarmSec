@@ -11,9 +11,9 @@ import type { SignedThreatMessage } from "@shared/reports";
 import { canonicalLinkId } from "./meshState";
 
 const SIM_PEERS: { peerId: string; publicKeyB64: string; mode: "direct" | "relayed" }[] = [
-  { peerId: "peer-a1b2c3d4e501", publicKeyB64: "SIMULATED_KEY_01_NOT_REAL_CRYPTO_PLACEHOLDER_0001", mode: "direct" },
-  { peerId: "peer-a1b2c3d4e502", publicKeyB64: "SIMULATED_KEY_02_NOT_REAL_CRYPTO_PLACEHOLDER_0002", mode: "direct" },
-  { peerId: "peer-a1b2c3d4e503", publicKeyB64: "SIMULATED_KEY_03_NOT_REAL_CRYPTO_PLACEHOLDER_0003", mode: "relayed" },
+  { peerId: "peer-a1b2c3d4e50100000000000000000000", publicKeyB64: "SIMULATED_KEY_01_NOT_REAL_CRYPTO_PLACEHOLDER_0001", mode: "direct" },
+  { peerId: "peer-a1b2c3d4e50200000000000000000000", publicKeyB64: "SIMULATED_KEY_02_NOT_REAL_CRYPTO_PLACEHOLDER_0002", mode: "direct" },
+  { peerId: "peer-a1b2c3d4e50300000000000000000000", publicKeyB64: "SIMULATED_KEY_03_NOT_REAL_CRYPTO_PLACEHOLDER_0003", mode: "relayed" },
 ];
 
 export class OfflineSimulationAdapter implements TransportAdapter {

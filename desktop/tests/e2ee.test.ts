@@ -18,22 +18,22 @@ describe("Host-Blind E2EE (X25519 + HKDF-SHA256 + AES-256-GCM)", () => {
       host.privateKey,
       joiner.publicKeyB64,
       roomA,
-      "peer-aaaaaaaaaaaa",
-      "peer-bbbbbbbbbbbb"
+      "peer-aaaaaaaaaaaa00000000000000000000",
+      "peer-bbbbbbbbbbbb00000000000000000000"
     );
     const kJoiner = derivePairwiseKey(
       joiner.privateKey,
       host.publicKeyB64,
       roomA,
-      "peer-bbbbbbbbbbbb",
-      "peer-aaaaaaaaaaaa"
+      "peer-bbbbbbbbbbbb00000000000000000000",
+      "peer-aaaaaaaaaaaa00000000000000000000"
     );
     const kOtherRoom = derivePairwiseKey(
       host.privateKey,
       joiner.publicKeyB64,
       roomB,
-      "peer-aaaaaaaaaaaa",
-      "peer-bbbbbbbbbbbb"
+      "peer-aaaaaaaaaaaa00000000000000000000",
+      "peer-bbbbbbbbbbbb00000000000000000000"
     );
 
     expect(kHost).toHaveLength(32);
@@ -45,7 +45,7 @@ describe("Host-Blind E2EE (X25519 + HKDF-SHA256 + AES-256-GCM)", () => {
     const groupKey = generateGroupKey();
     const aad = {
       roomId: "room-0123456789abcdef0123456789abcdef",
-      fromPeerId: "peer-111111111111",
+      fromPeerId: "peer-11111111111100000000000000000000",
       toPeerId: "*",
       scope: "group" as const,
       keyEpoch: 1,
@@ -63,7 +63,7 @@ describe("Host-Blind E2EE (X25519 + HKDF-SHA256 + AES-256-GCM)", () => {
       decryptFramePayload(groupKey, enc, { ...aad, keyEpoch: 2 })
     ).toThrow();
     expect(() =>
-      decryptFramePayload(groupKey, enc, { ...aad, fromPeerId: "peer-222222222222" })
+      decryptFramePayload(groupKey, enc, { ...aad, fromPeerId: "peer-22222222222200000000000000000000" })
     ).toThrow();
 
     // Tampered ciphertext must fail authentication
