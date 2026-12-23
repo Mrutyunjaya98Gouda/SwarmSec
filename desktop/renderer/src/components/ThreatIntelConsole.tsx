@@ -56,7 +56,7 @@ interface ThreatIntelConsoleProps {
 const MAX_LISTED_REPORTS = 20;
 
 /** What the reporters of one indicator wrote. It is text of other people: never a link. */
-function ReportList({ messages, pattern }: { messages: StoredThreatRecord[]; pattern: string }) {
+function ReportList({ messages, pattern }: Readonly<{ messages: StoredThreatRecord[]; pattern: string }>) {
   const reports = messages.flatMap(({ message, counts }) =>
     message.payload.type === "indicator" && message.payload.pattern === pattern
       ? [{ sender: message.envelope.credential_id, counts, ...message.payload }]
@@ -77,9 +77,11 @@ function ReportList({ messages, pattern }: { messages: StoredThreatRecord[]; pat
             ].join(" · ")}
           </div>
           {(report.description || report.name) && <div>{report.description || report.name}</div>}
-          {report.external_references.map((reference, i) => (
-            <div key={i}>Reference: {reference.url ?? reference.source_name}</div>
-          ))}
+          {report.external_references.length > 0 && (
+            <div>
+              Reference: {report.external_references.map((r) => r.url ?? r.source_name).join(", ")}
+            </div>
+          )}
         </li>
       ))}
       {reports.length > MAX_LISTED_REPORTS && (

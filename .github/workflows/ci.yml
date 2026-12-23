@@ -50,10 +50,9 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "22"
-      - run: python3 scripts/quick_start.py "registrar and node"
       # Electron's sandbox needs this on Ubuntu, unless its helper belongs to root.
       - run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-      - run: python3 scripts/quick_start.py "the desktop app"
+      - run: python3 scripts/quick_start.py
 
   packages:
     name: Package for ${{ matrix.name }}

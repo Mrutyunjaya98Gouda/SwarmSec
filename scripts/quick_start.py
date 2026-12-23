@@ -1,9 +1,6 @@
-"""Runs the commands of a quick start in the README exactly as they are written there.
+"""Runs the commands of both quick starts in the README exactly as they are written there.
 
-    python scripts/quick_start.py "registrar and node"
-    python scripts/quick_start.py "the desktop app"
-
-CI runs both from a fresh copy. What the reader's shell already did (git clone, cd) is left out.
+CI runs them from a fresh copy. What the reader's shell already did (git clone, cd) is left out.
 """
 
 import os
@@ -24,7 +21,7 @@ def commands(title: str) -> str:
     )
 
 
-def main(title: str) -> int:
+def run(title: str) -> int:
     script = commands(title)
     if title == "the desktop app":
         # The last command opens a window. The smoke test starts the same program and uses it.
@@ -45,4 +42,4 @@ def main(title: str) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv[1]))
+    sys.exit(run("registrar and node") or run("the desktop app"))
