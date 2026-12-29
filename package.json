@@ -81,7 +81,7 @@
     "autoprefixer": "^10.4.21",
     "electron-builder": "^26.18.0",
     "esbuild": "^0.28.2",
-    "eslint": "^9.26.0",
+    "eslint": "^10.17.0",
     "eslint-plugin-react-hooks": "^5.2.0",
     "fast-check": "^5.0.1",
     "globals": "^16.1.0",
